@@ -205,6 +205,15 @@ def serve(root, input_roots=()):
         store.close()
 
 
+def _operator_confirmed():
+    if not sys.stdin.isatty():
+        return False
+    try:
+        return input("确认本机操作，请输入 YES：").strip() == "YES"
+    except (EOFError, KeyboardInterrupt):
+        return False
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="study-path MCP server")
     parser.add_argument("--root", default=str(ROOT if (ROOT / "verify_mvp.py").is_file()
@@ -220,7 +229,7 @@ def main(argv=None):
         print("%s %s" % (SERVER_NAME, SERVER_VERSION))
         return 0
     if args.restore or args.human_judge:
-        if not sys.stdin.isatty() or input("确认本机操作，请输入 YES：").strip() != "YES":
+        if not _operator_confirmed():
             print("操作已取消，需要本机终端确认。", file=sys.stderr)
             return 2
         try:

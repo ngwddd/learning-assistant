@@ -304,3 +304,9 @@ class RestoreValidationTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "表结构"):
                 store.restore(snapshot["snapshot"])
             self.assertEqual(store.template_io("load", key="keep")["body"], {"retained": True})
+
+
+    def test_local_confirmation_cancels_when_terminal_closes(self):
+        import server
+        with patch.object(server.sys.stdin, "isatty", return_value=True), patch("builtins.input", side_effect=EOFError):
+            self.assertFalse(server._operator_confirmed())
