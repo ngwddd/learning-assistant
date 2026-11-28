@@ -274,6 +274,10 @@ class PracticeRecords:
         )
         return interval
 
+    def latest_attempt_id(self, sid):
+        row = self.main.execute("SELECT id FROM attempt WHERE session_id=? ORDER BY rowid DESC LIMIT 1", (sid,)).fetchone()
+        return row["id"] if row else None
+
     def attempts(self, sid: str):
         """带上所属节点和题目口径，支持归因与当前考试进度判定。"""
         rows = self.main.execute(

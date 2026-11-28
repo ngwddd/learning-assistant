@@ -1502,7 +1502,7 @@ class LearningMVPTest(unittest.TestCase):
             self.cli = Client(self.root)
             info = self.cli.rpc("initialize", {"protocolVersion": version})["result"]
             self.assertEqual(info["protocolVersion"], version)
-            self.assertEqual(info["serverInfo"]["version"], "0.0.4-alpha")
+            self.assertEqual(info["serverInfo"]["version"], "0.0.5-alpha")
         for name, args in [("learning_state", {"session_id": self.sid}), ("day_start", {"minutes": 4})]:
             result = self.cli.rpc("tools/call", {"name": name, "arguments": args})["result"]
             self.assertEqual(result["structuredContent"], json.loads(result["content"][0]["text"]))
@@ -1767,4 +1767,69 @@ class LearningMVPTest(unittest.TestCase):
         for value in range(100):
             questions.add("%d+3=?" % value)
         self.assertEqual(len(questions.recent), 8)
+        self.assertEqual(questions.add(right), "review")
         self.assertEqual(questions.add(left), "duplicate")
+
+
+    def test_graduation_validity_tracks_goal_and_assessment_changes(self):
+        self.prepare()
+        args = {"session_id": self.sid}
+        draft = spreadsheet_plan(self.sid)
+        draft["bands"] = draft["bands"][:1]
+        draft["bands"][0]["skills"] = draft["bands"][0]["skills"][:1]
+        root = self.cli.ok("plan_launch", draft)["first_session"]["tasks"][0]["id"]
+        extra = self.cli.ok("task_add", {**args, "node_code": "n01", "prompt": "把午饭和交通费分别登记"})["task_id"]
+        for task in (root, extra):
+            self.cli.ok("finish", {"task_id": task, "result": "ok",
+                                   "judge_reason": "独立核对两笔应登记的金额和分类"})
+        checkpoint = {**args, "band_code": "B1", "submission": "已提交一份可读取的逐笔费用登记",
+                      "results": [{"id": "c%d" % index, "status": "pass", "evidence": "已经逐笔核对原有记录和金额列"}
+                                  for index in (1, 2, 3)]}
+        self.cli.ok("checkpoint_record", checkpoint)
+        self.cli.ok("week_report", args)
+        self.cli.ok("band_gate", args)
+        before = self.cli.ok("graduation", args)
+        self.assertEqual(before["graduation_validity"]["status"], "valid")
+        goal = self.cli.ok("learning_state", args)["goal"]["terminal"]
+        self.cli.ok("goal_confirm", {**args, "terminal": "比较三个不同月份的支出结构"})
+        for extra in ({}, {"summary_only": True}):
+            state = self.cli.ok("learning_state", {**args, **extra})
+            self.assertEqual(state["graduation_validity"]["status"], "needs_review")
+            self.assertTrue(state["graduation_validity"]["plan_issues"]["goal_changed"])
+            self.assertEqual(state["graduation_validity"]["last_confirmation"]["eval_id"],
+                             before["graduation_history"][0]["eval_id"])
+        preview = self.cli.ok("graduation", {**args, "preview": True})
+        self.assertEqual(preview["graduation_validity"]["status"], "needs_review")
+        self.assertEqual(self.cli.call("graduation", args)[1]["code"], "E_CONFLICT")
+        profile = {"units": ["A"], "language": "en", "format": "written"}
+        self.cli.ok("goal_confirm", {**args, "terminal": goal, "constraints": {"assessment_profile": profile}})
+        state = self.cli.ok("learning_state", args)
+        self.assertEqual(state["next_action"], "plan_launch")
+        self.assertTrue(state["graduation_validity"]["plan_issues"]["assessment_changed"])
+        self.cli.ok("goal_confirm", {**args, "terminal": goal, "constraints": {"assessment_profile": None}})
+        self.assertEqual(self.cli.ok("learning_state", args)["graduation_validity"]["status"], "valid")
+        with closing(sqlite3.connect(self.root / "data" / "study.db")) as db, db:
+            db.execute("UPDATE review SET due_at=? WHERE session_id=?", ("2000-01-01T00:00:00", self.sid))
+        retest = self.cli.ok("task_add", {**args, "node_code": "n01", "kind": "review",
+                                          "prompt": "核对一个新样本的两笔旅游支出"})["task_id"]
+        self.cli.ok("finish", {"task_id": retest, "result": "ok",
+                               "judge_reason": "新样例金额符合记录且每笔各成一行"})
+        self.assertEqual(self.cli.ok("learning_state", args)["graduation_validity"]["status"], "needs_confirmation")
+        self.assertEqual(len(self.cli.ok("graduation", args)["graduation_history"]), 2)
+
+    def test_assessment_sources_are_rechecked_on_use(self):
+        from planning_workflow import _current_assessment_research
+        from store import Store
+        from hashlib import sha256
+        folder = self.root / "materials"
+        folder.mkdir()
+        file = folder / "exam.txt"
+        content = b"Written scope and example."
+        file.write_bytes(content)
+        source = {"path": file.name, "source_sha256": sha256(content).hexdigest()}
+        scans = {"scan": {"id": "scan", "root": str(folder), "matched_paths": [file.name]}}
+        research = [{"dig_id": "scan", "sources": [source]}]
+        with closing(Store(self.root)) as store:
+            self.assertEqual(_current_assessment_research(store, research, scans), research)
+            file.write_bytes(b"Revised examination scope.")
+            self.assertEqual(_current_assessment_research(store, research, scans)[0]["sources"], [])

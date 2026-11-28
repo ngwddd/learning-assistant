@@ -6,6 +6,8 @@ from datetime import datetime, timedelta
 import json
 
 import learning_clock
+from assessment_policy import assessment_needs_recompile, plan_goal_changed
+from plan_upgrade import path_upgrade_status
 from answer_verification import assurance
 from problem_identity import QuestionSet, changed_context
 
@@ -75,7 +77,7 @@ class LearningProgress:
         return next((band for band in bands if band["code"] not in manual
                      and (require_checkpoint or not set(band["nodes"]) <= done)), None)
 
-    def practice_scope(self, sid, spec, *, passed=None):
+    def practice_scope(self, sid, spec, *, passed=None, mastery=None):
         """返回可出新题与待复习的节点，前置与阶段检查约束新路径。"""
         if not spec.get("launch"):
             return None
@@ -102,7 +104,7 @@ class LearningProgress:
                 ready.append(code)
         review = [row["node_code"] for row in self.st.review_due(sid)
                   if row["node_code"] in nodes and row["node_code"] in completed | set(ready)]
-        mastery_practice = self.mastery_practice(sid, spec) if band is None else {}
+        mastery_practice = self.mastery_practice(sid, spec, mastery) if band is None else {}
         review = list(dict.fromkeys([*(code for code, item in mastery_practice.items() if item["available"]), *review]))
         return {"band_code": band["code"] if band else None, "ready_nodes": ready, "locked_nodes": locked,
                 "review_nodes": review, "checkpoint_ready": bool(band) and current <= completed and not missing_recheck,
@@ -152,13 +154,13 @@ class LearningProgress:
             if attempt.get("node_code") and grade != "undecidable":
                 yield attempt, grade
 
-    def mastery(self, sid, spec):
+    def mastery(self, sid, spec, *, evaluated=None):
         """Expose retention evidence independently from the practice unlock threshold."""
         launch = spec.get("launch")
         if not launch:
             return {}
         observed, assessed, identities, disputed = {}, set(), {}, {}
-        for attempt, grade in self._guided_assessments(sid, launch):
+        for attempt, grade in (self._guided_assessments(sid, launch) if evaluated is None else evaluated):
             node = attempt["node_code"]
             assessed.add(node)
             if grade != "ok":
@@ -209,10 +211,10 @@ class LearningProgress:
                             "assurance": sorted({assurance(attempt["evidence"]) for attempt in attempts})}
         return result
 
-    def mastery_practice(self, sid, spec):
+    def mastery_practice(self, sid, spec, mastery=None):
         if not ((self.st.goal_get(sid) or {}).get("constraints") or {}).get("required_mastery"):
             return {}
-        mastery = self.mastery(sid, spec)
+        mastery = self.mastery(sid, spec) if mastery is None else mastery
         now = learning_clock.current()
         items = {}
         for code, gap in self.mastery_gaps(sid, spec, mastery).items():
@@ -226,17 +228,40 @@ class LearningProgress:
                            else "independent"}
         return items
 
+    def graduation_plan_issues(self, sid, path, *, goal=None, upgrade=None):
+        spec = path["spec"]
+        if goal is None:
+            goal = self.st.goal_get(sid)
+        if upgrade is None:
+            upgrade = path_upgrade_status(path, self.st.checkpoint_results(sid, path["id"]))
+        issues = {}
+        if plan_goal_changed(goal, spec):
+            issues["goal_changed"] = True
+        if assessment_needs_recompile(goal, spec):
+            issues["assessment_changed"] = True
+        if upgrade["measurement_recheck_bands"]:
+            issues["measurement_recheck_bands"] = upgrade["measurement_recheck_bands"]
+        if spec.get("launch") and upgrade["older_contract"]:
+            issues["plan_upgrade_required"] = True
+        return issues
+
     def graduation_basis(self, sid, path):
         checkpoints = self.st.checkpoint_results(sid, path["id"])
         latest = self.st.latest_score_revision(sid)
+        attempt = self.st.latest_attempt_id(sid)
         return {"path_id": path["id"],
+                **({"latest_attempt_id": attempt} if attempt else {}),
                 "checkpoints": {code: item["eval_id"] for code, item in checkpoints.items() if item["status"] == "pass"},
                 "manual_passes": {row["band_code"]: row["created_at"] for row in self.st.manual_passes(sid)},
                 **({"latest_score_revision": latest} if latest else {})}
 
-    def graduation_validity(self, sid, path, *, complete, mastery_gaps, stage):
+    def graduation_validity(self, sid, path, *, complete, mastery_gaps, stage, plan_issues=None):
         last = next(iter(self.st.graduation_history(sid, 1)), None)
-        if stage != "G":
+        if plan_issues is None:
+            plan_issues = self.graduation_plan_issues(sid, path)
+        if last and plan_issues:
+            status = "needs_review"
+        elif stage != "G":
             status = "not_confirmed"
         elif not complete or mastery_gaps:
             status = "needs_review"
@@ -244,7 +269,7 @@ class LearningProgress:
             status = "needs_confirmation"
         else:
             status = "valid"
-        return {"status": status, "last_confirmation": last}
+        return {"status": status, "last_confirmation": last, "plan_issues": plan_issues}
 
     def mastery_gaps(self, sid, spec, mastery=None):
         required = ((self.st.goal_get(sid) or {}).get("constraints") or {}).get("required_mastery")
@@ -256,9 +281,9 @@ class LearningProgress:
                 if levels.index(status := current.get(node["code"], {}).get("status", "unassessed"))
                 < levels.index(required)}
 
-    def practice_evidence(self, sid, launch):
+    def practice_evidence(self, sid, launch, *, evaluated=None):
         streak, identities = {}, {}
-        for attempt, grade in self._guided_assessments(sid, launch):
+        for attempt, grade in (self._guided_assessments(sid, launch) if evaluated is None else evaluated):
             code = attempt["node_code"]
             if grade != "ok" or attempt["hint_level"] > PASS_HINT_MAX:
                 streak.pop(code, None)

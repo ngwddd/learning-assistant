@@ -1,12 +1,15 @@
 """Publish a model draft and recover the learner-facing state without MCP dependencies."""
 
 from collections import Counter
+from hashlib import sha256
+from pathlib import Path
 
 import cards
 from assessment_policy import assessment_needs_recompile, plan_goal_changed
 from coach import Coach
 from errors import ToolError
 from learning_policy import optional_plan_inputs
+from local_inputs import open_checked
 from path_compiler import compile_path
 from plan_upgrade import path_upgrade_status
 from planner import build_plan
@@ -19,8 +22,11 @@ def launch_plan(st, session, args):
         raise ToolError("E_CONFLICT", "先确认学习目标，再提交模型生成的教学路径")
     research = st.research_list(sid)
     profile = goal["constraints"].get("assessment_profile")
-    scans = {row["id"]: row["matched_paths"] for row in st.digs(sid)} if profile else {}
-    spec, starters = build_plan(sid, goal, args, research, scans)
+    scans = {row["id"]: row for row in st.digs(sid)} if profile else {}
+    if profile:
+        research = _current_assessment_research(st, research, scans)
+    spec, starters = build_plan(sid, goal, args, research,
+                                {key: row["matched_paths"] for key, row in scans.items()})
     gate = next((gate for gate in reversed(st.gates(sid)) if gate["stage"] == "C"), None)
     _attach_launch_notes(st, sid, spec, gate)
     options = {"brief_audience": (args.get("brief_audience") or "").strip(), "preview": args.get("preview", False)}
@@ -35,6 +41,31 @@ def launch_plan(st, session, args):
     return {"ok": True, **result, "path": state["path"], "card": state["card"],
             "practice": state["practice"], "checkpoints": _criteria(state["path"]["spec"]),
             "first_session": Coach(st).daily_study(sid)}
+
+
+def _current_assessment_research(st, records, scans):
+    hashes = {}
+
+    def current(source, scan):
+        if not isinstance(source, dict) or "source_sha256" not in source:
+            return True
+        name = source.get("path")
+        if not scan or not isinstance(name, str) or name not in scan["matched_paths"]:
+            return False
+        identifier = (scan["id"], name)
+        if identifier not in hashes:
+            try:
+                path = st.local_input(Path(scan["root"]) / name)
+                with open_checked(path) as file:
+                    content = file.read(1_000_001)
+                hashes[identifier] = sha256(content).hexdigest() if len(content) <= 1_000_000 else None
+            except (OSError, ToolError):
+                hashes[identifier] = None
+        return hashes[identifier] == source["source_sha256"]
+
+    return [{**record, "sources": [source for source in record["sources"]
+                                   if current(source, scans.get(record.get("dig_id")))]}
+            for record in records]
 
 
 def _criteria(spec):
@@ -100,18 +131,22 @@ def learning_state(st, session, *, summary_only=False):
     changed_goal = plan_goal_changed(goal, spec)
     coach = Coach(st)
     status = path_upgrade_status(active, st.checkpoint_results(sid, active["id"]))
-    passed = coach.passed_nodes(sid)
-    practice = coach.practice_scope(sid, spec, passed=passed)
+    evaluated = list(coach._guided_assessments(sid, launch)) if launch else None
+    passed = sorted(coach.practice_evidence(sid, launch, evaluated=evaluated)) if launch else coach.passed_nodes(sid)
+    mastery = coach.mastery(sid, spec, evaluated=evaluated)
+    practice = coach.practice_scope(sid, spec, passed=passed, mastery=mastery)
     stale_assessment = assessment_needs_recompile(goal, spec)
     action = _next_action(session["stage"], practice, status, stale_assessment or changed_goal)
     pending = coach.pending_for_scope(sid, practice)
-    mastery = coach.mastery(sid, spec)
     mastery_gaps = coach.mastery_gaps(sid, spec, mastery)
     if action == "graduation" and mastery_gaps:
         action = "day_start"
+    plan_issues = coach.graduation_plan_issues(sid, active, goal=goal, upgrade=status)
+    if plan_issues.get("plan_upgrade_required") and action not in ("plan_launch", "plan_upgrade_preview"):
+        action = "plan_upgrade_preview"
     validity = coach.graduation_validity(sid, active,
                                          complete=practice["complete"] if practice else coach._all_bands_closed(sid),
-                                         mastery_gaps=mastery_gaps, stage=session["stage"])
+                                         mastery_gaps=mastery_gaps, stage=session["stage"], plan_issues=plan_issues)
     if summary_only:
         legacy_band = coach.current_band(sid) if practice is None else None
         summary = _resume_summary(st, session, goal, active, practice, passed, pending, action, legacy_band)

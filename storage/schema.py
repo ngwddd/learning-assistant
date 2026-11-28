@@ -118,6 +118,8 @@ CREATE TABLE IF NOT EXISTS eval(
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_task_state ON task(session_id, state);
+CREATE INDEX IF NOT EXISTS idx_attempt_session ON attempt(session_id);
+CREATE INDEX IF NOT EXISTS idx_eval_session_kind ON eval(session_id, kind);
 CREATE INDEX IF NOT EXISTS idx_review_due ON review(session_id, due_at);
 """
 
@@ -153,6 +155,8 @@ def migrate_tpl(conn):
 
 def migrate_main(conn):
     """给老库补列（SQLite 没有 ADD COLUMN IF NOT EXISTS，只能自己查）。"""
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_attempt_session ON attempt(session_id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_eval_session_kind ON eval(session_id, kind)")
     cols = {r[1] for r in conn.execute("PRAGMA table_info(task)").fetchall()}
     for name in ("hint1", "hint2", "hint3"):
         if name not in cols:

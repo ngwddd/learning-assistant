@@ -147,17 +147,106 @@ def _check_main_references(conn):
         if conn.execute(f"SELECT 1 FROM {table} AS entry LEFT JOIN task t ON t.id=entry.task_id "
                         f"WHERE {condition} LIMIT 1").fetchone():
             raise ValueError("快照含无效或跨会话的题目引用：" + table)
-    paths = dict(conn.execute("SELECT id, session_id FROM path"))
-    for path_id, session_id in conn.execute("SELECT path_id, session_id FROM manual_pass WHERE path_id<>''"):
-        if paths.get(path_id) != session_id:
-            raise ValueError("快照含无效的人工放行引用")
-    for id_, sid, encoded in conn.execute(
-        "SELECT id, session_id, body FROM eval WHERE kind IN "
-        "('checkpoint','checkpoint_review','lesson','lesson_completed','term_review')"
-    ):
-        try:
-            path_id = json.loads(encoded)["path_id"]
-            if paths.get(path_id) != sid:
-                raise ValueError()
-        except (ValueError, TypeError, KeyError, RecursionError) as exc:
-            raise ValueError("快照含无效或跨会话的学习路径引用：" + id_) from exc
+    if conn.execute(
+        "SELECT 1 FROM edge e LEFT JOIN node src ON src.session_id=e.session_id AND src.code=e.src "
+        "LEFT JOIN node dst ON dst.session_id=e.session_id AND dst.code=e.dst "
+        "WHERE src.code IS NULL OR dst.code IS NULL LIMIT 1"
+    ).fetchone():
+        raise ValueError("快照含无效或跨会话的导图边引用")
+    _check_event_references(conn)
+
+
+def _check_event_references(conn):
+    paths = {}
+    for path_id, sid, encoded in conn.execute("SELECT id, session_id, spec FROM path"):
+        spec = _reference_object(encoded, "学习路径")
+        paths[path_id] = (sid, {band["code"] for band in spec.get("bands", [])
+                                if isinstance(band, dict) and isinstance(band.get("code"), str)})
+    attempts = {attempt_id: (sid, task_id, node) for attempt_id, sid, task_id, node in conn.execute(
+        "SELECT a.id, a.session_id, a.task_id, t.node_code FROM attempt a JOIN task t ON a.task_id=t.id"
+    )}
+    for path_id, sid in conn.execute("SELECT path_id, session_id FROM manual_pass WHERE path_id<>''"):
+        _require_owned(paths, path_id, sid, "人工放行的学习路径")
+    events = {eid: (sid, kind, _reference_object(body, kind)) for eid, sid, kind, body in conn.execute(
+        "SELECT id, session_id, kind, body FROM eval WHERE kind IN "
+        "('checkpoint','checkpoint_review','judgment_revision','graduation','lesson','lesson_completed','term_review')"
+    )}
+    for sid, kind, body in events.values():
+        if kind == "judgment_revision":
+            owner = _require_owned(attempts, body.get("attempt_id"), sid, "改判历史的作答")
+            if owner[1:] != (body.get("task_id"), body.get("node_code")):
+                raise ValueError("快照改判历史与作答的题目或能力点不一致")
+        elif kind == "graduation":
+            if body.get("basis") is not None:
+                _check_graduation_basis(body["basis"], sid, paths, attempts, events)
+        else:
+            path_id = body.get("path_id")
+            _, bands = _require_owned(paths, path_id, sid, "学习事件的路径")
+            band = body.get("band_code")
+            if kind in ("checkpoint", "checkpoint_review") and (not isinstance(band, str) or band not in bands):
+                raise ValueError("快照含未知阶段的检查记录")
+            if kind == "checkpoint":
+                _check_practice_evidence(body, sid, attempts)
+            elif kind == "checkpoint_review":
+                _require_checkpoint(events, body.get("checkpoint_id"), sid, path_id, band)
+                attempt_id = body.get("attempt_id")
+                owner = _require_owned(attempts, attempt_id, sid, "阶段复核的作答")
+                revision = _require_owned(events, body.get("judgment_revision_id"), sid, "阶段复核的改判记录")
+                if (owner[2] != body.get("node_code") or revision[1] != "judgment_revision"
+                        or revision[2].get("attempt_id") != attempt_id):
+                    raise ValueError("快照阶段复核的作答与改判记录不匹配")
+
+
+def _reference_object(encoded, label):
+    try:
+        value = json.loads(encoded)
+        if isinstance(value, dict):
+            return value
+    except (ValueError, TypeError, RecursionError) as exc:
+        raise ValueError("快照业务记录不可读取：" + label) from exc
+    raise ValueError("快照业务记录须为对象：" + label)
+
+
+def _require_owned(records, id_, sid, label):
+    record = records.get(id_) if isinstance(id_, str) else None
+    if record is None or record[0] != sid:
+        raise ValueError("快照含无效或跨会话引用：" + label)
+    return record
+
+
+def _require_checkpoint(events, id_, sid, path_id, band):
+    _, kind, record = _require_owned(events, id_, sid, "阶段检查")
+    if (kind != "checkpoint" or record.get("path_id") != path_id or record.get("band_code") != band
+            or record.get("status") != "pass"):
+        raise ValueError("快照阶段检查与引用的路径、阶段或结果不匹配")
+
+
+def _check_practice_evidence(body, sid, attempts):
+    evidence = body.get("practice_evidence", {})
+    if not isinstance(evidence, dict):
+        raise ValueError("快照阶段证据结构无效")
+    for node, ids in evidence.items():
+        if not isinstance(ids, list):
+            raise ValueError("快照阶段证据的作答列表无效")
+        for attempt_id in ids:
+            owner = _require_owned(attempts, attempt_id, sid, "阶段证据的作答")
+            if owner[2] != node:
+                raise ValueError("快照阶段证据的能力点与作答不匹配")
+
+
+def _check_graduation_basis(basis, sid, paths, attempts, events):
+    if not isinstance(basis, dict):
+        raise ValueError("快照结课依据结构无效")
+    path_id = basis.get("path_id")
+    _require_owned(paths, path_id, sid, "结课依据的学习路径")
+    checkpoints = basis.get("checkpoints", {})
+    if not isinstance(checkpoints, dict):
+        raise ValueError("快照结课依据的阶段列表无效")
+    for band, checkpoint_id in checkpoints.items():
+        _require_checkpoint(events, checkpoint_id, sid, path_id, band)
+    if "latest_attempt_id" in basis:
+        _require_owned(attempts, basis["latest_attempt_id"], sid, "结课依据的作答")
+    if "latest_score_revision" in basis:
+        _, kind, _ = _require_owned(events, basis["latest_score_revision"], sid, "结课依据的改判")
+        if kind != "judgment_revision":
+            raise ValueError("快照结课依据的改判记录类型不匹配")

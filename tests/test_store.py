@@ -352,3 +352,47 @@ class RestoreValidationTest(unittest.TestCase):
             self.assertEqual(store.goal_get(sid)["terminal"], "复习原来的路线")
             with closing(sqlite3.connect(backup["path"])) as db:
                 self.assertEqual(db.execute("SELECT COUNT(*) FROM goal WHERE session_id='obsolete'").fetchone()[0], 1)
+
+
+    def test_restore_rejects_broken_map_and_nested_evidence_links(self):
+        from test_mvp import spreadsheet_plan
+        from planner import build_plan
+        from storage.common import _json
+        with tempfile.TemporaryDirectory() as root, closing(Store(root)) as store:
+            sid = store.session_open("正常课程", "验证各类业务引用")["session_id"]
+            store.goal_confirm(sid, "复核账单")
+            goal = store.goal_get(sid)
+            spec, starters = build_plan(sid, goal, spreadsheet_plan(sid), [])
+            path_id = store.path_compile(sid, spec, starters=starters, expected_goal=goal)["path_id"]
+            task = store.tasks_for_node(sid, "n01")[0]["id"]
+            attempt = store.attempt_log(task, None, 5, "ok", answer="登记两笔支出")["attempt_id"]
+            revision = store.judge_answer(task, "ok", "检查已登记的明细和参考要求一致")["revision_id"]
+            checkpoint = store.checkpoint_save(sid, path_id, "B1",
+                                                {"status": "pass", "practice_evidence": {"n01": [attempt]}})["eval_id"]
+            graduation = store.eval_save(sid, "graduation",
+                                         {"basis": {"path_id": path_id, "checkpoints": {"B1": checkpoint}}})["eval_id"]
+            review = store.eval_save(sid, "checkpoint_review",
+                    {"path_id": path_id, "band_code": "B1", "checkpoint_id": checkpoint,
+                     "attempt_id": attempt, "node_code": "n01", "judgment_revision_id": revision})["eval_id"]
+            corruptions = [
+                ("导图边", "UPDATE edge SET dst='missing' WHERE session_id=?", (sid,)),
+                ("改判历史的作答", "UPDATE eval SET body=? WHERE id=?",
+                 (_json({"attempt_id": "missing", "task_id": task, "node_code": "n01"}), revision)),
+                ("阶段证据的作答", "UPDATE eval SET body=? WHERE id=?",
+                 (_json({"path_id": path_id, "band_code": "B1", "status": "pass",
+                         "practice_evidence": {"n01": ["missing"]}}), checkpoint)),
+                ("阶段检查", "UPDATE eval SET body=? WHERE id=?",
+                 (_json({"basis": {"path_id": path_id, "checkpoints": {"B1": "missing"}}}), graduation)),
+                ("阶段复核的改判记录", "UPDATE eval SET body=? WHERE id=?",
+                 (_json({"path_id": path_id, "band_code": "B1", "checkpoint_id": checkpoint,
+                         "attempt_id": attempt, "node_code": "n01", "judgment_revision_id": "missing"}), review)),
+            ]
+            self.assertEqual(store.restore(store.snapshot()["snapshot"])["scope"], "main")
+            for error, statement, params in corruptions:
+                with self.subTest(error=error):
+                    backup = store.snapshot()
+                    with closing(sqlite3.connect(backup["path"])) as damaged, damaged:
+                        damaged.execute(statement, params)
+                    with self.assertRaisesRegex(ValueError, error):
+                        store.restore(backup["snapshot"])
+                    self.assertEqual(store.path_active(sid)["id"], path_id)

@@ -136,6 +136,9 @@ class LearningReports:
         stage = self.st.get_session(sid)["stage"]
         if not spec or (not preview and stage not in ("F", "G")):
             raise ToolError("E_CONFLICT", "先完成当前路径的各带，再用 band_gate 确认进入 F 段")
+        plan_issues = self.graduation_plan_issues(sid, spec)
+        if plan_issues and not preview:
+            raise ToolError("E_CONFLICT", "学习目标、考核要求或路径已变，请更新或复核后再确认结课")
         if not preview and stage in ("F", "G"):
             if self._unfinished_band(spec["spec"]["bands"], self._node_passed(sid), self._closed_bands(sid, spec),
                                      bool(spec["spec"].get("launch"))):
@@ -170,7 +173,7 @@ class LearningReports:
         if not preview and stage in ("F", "G"):
             stage = self.st.complete_session(sid, stats, basis=self.graduation_basis(sid, spec))
         validity = self.graduation_validity(sid, spec, complete=self._all_bands_closed(sid),
-                                             mastery_gaps=mastery_gaps, stage=stage)
+                                             mastery_gaps=mastery_gaps, stage=stage, plan_issues=plan_issues)
         return {"card": card, "stage": stage, "stats": stats, "preview": preview,
                 "mastery_gaps": mastery_gaps, "graduation_validity": validity,
                 "graduation_history": self.st.graduation_history(sid)}

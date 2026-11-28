@@ -1,6 +1,6 @@
 """Question identity and transfer metadata. Similarity is a conservative heuristic."""
 
-from collections import deque
+from collections import OrderedDict, deque
 from difflib import SequenceMatcher
 from functools import lru_cache
 from hashlib import sha256
@@ -85,13 +85,24 @@ class QuestionSet:
     def __init__(self):
         self.seen = set()
         self.recent = deque(maxlen=8)
+        self.earlier_by_signature = OrderedDict()
 
     def add(self, prompt):
         item = question_identity(prompt)
         if item.digest in self.seen:
             return "duplicate"
-        if any(_compare(item, previous) == "review" for previous in self.recent):
+        signature = (item.kind, item.tokens) if item.kind in ("prose", "choice") and 24 <= len(item.text) <= 512 else None
+        representative = self.earlier_by_signature.get(signature)
+        candidates = list(self.recent)[-(7 if representative else 8):]
+        if representative and representative not in candidates:
+            candidates.append(representative)
+        if any(_compare(item, previous) == "review" for previous in candidates):
             return "review"
+        if signature:
+            self.earlier_by_signature.setdefault(signature, item)
+            self.earlier_by_signature.move_to_end(signature)
+            if len(self.earlier_by_signature) > 512:
+                self.earlier_by_signature.popitem(last=False)
         self.seen.add(item.digest)
         self.recent.append(item)
         return "distinct"
