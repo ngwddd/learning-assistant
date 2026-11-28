@@ -121,12 +121,16 @@ def merge_replacement(store, sid, active, anchor, chosen, segment):
     segment_skills = [skill for band in segment["bands"] for skill in band["skills"]]
     local_codes = {skill["code"] for skill in segment_skills}
     insert = next(i for i, band in enumerate(spec["bands"]) if band["code"] in chosen)
-    earlier_codes = {code for band in spec["bands"][:insert] for code in band["nodes"]}
+    earlier = {band["code"]: band["nodes"] for band in spec["bands"][:insert]}
+    earlier_codes = {code for nodes in earlier.values() for code in nodes}
     external = {}
     for skill in segment_skills:
         dependencies = skill.get("requires", [])
-        external[skill["code"]] = [code for code in dependencies if code not in local_codes and code in earlier_codes]
-        skill["requires"] = [code for code in dependencies if code not in external[skill["code"]]]
+        references = [code for code in dependencies if code not in local_codes
+                      and (code in earlier_codes or code in earlier)]
+        external[skill["code"]] = list(dict.fromkeys(
+            node for code in references for node in earlier.get(code, [code])))
+        skill["requires"] = [code for code in dependencies if code not in references]
     replacement, _ = build_plan(sid, goal, segment, [])
     old_codes = {node["code"] for node in spec["nodes"]}
     version = active["version"] + 1

@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from copy import deepcopy
 from decimal import Decimal
+from hashlib import sha256
 from pathlib import Path
 from socket import create_connection
 from tempfile import TemporaryDirectory
@@ -28,10 +29,13 @@ class WebModel(FixtureModel):
                                       max_output_tokens=max_output_tokens, on_request=on_request)
             value = deepcopy(sample.value)
             if task == "replan_segment":
-                value["bands"][0]["name"] = "应用：核对月度账单"
-                value["bands"][0]["checkpoint"].update(minutes=3, retest_minutes=2)
-                value["bands"][0]["skills"][0]["requires"] = ["n02"]
-                value = {"bands": value["bands"]}
+                band = value["bands"][0]
+                skill = band["skills"][0]
+                lesson = skill.pop("teaching")
+                skill.update(requires=["B2", "n02"], lesson_minutes=lesson["minutes"], explanation=lesson["explanation"],
+                             example_prompt=lesson["example"]["prompt"], walkthrough=lesson["example"]["walkthrough"])
+                value = {"bands": [{"name": "应用：核对月度账单", "skills": [skill],
+                                   **band["checkpoint"], "checkpoint_minutes": 3, "retest_minutes": 2}]}
             else:
                 base = value["bands"][0]
                 for n, title, dependency in ((2, "按类别核对支出", "n01"), (3, "整理季度记录", "n02"),
@@ -158,6 +162,34 @@ class Phase2Test(unittest.TestCase):
                 self.assertEqual([row["id"] for row in store.attempts(sid)], first_attempts + v2_attempts)
                 snapshot = store.snapshot()
                 self.assertEqual(store.restore(snapshot["snapshot"])["scope"], "main")
+
+    def test_replan_drafts_track_pause_and_current_source_revision(self):
+        with TemporaryDirectory() as root, running(root, WebModel()) as call:
+            scope, _ = create(call)
+            sid = scope["session_id"]
+            directory = Path(root) / "alpha"
+            source = directory / "notes.txt"
+            contents = "用专业类别分行登记，保留原始金额用于核对。"
+            source.write_bytes(contents.encode())
+            with closing(Store(directory)) as store:
+                scan = store.dig_save(sid, str(directory), "支出登记", 1, [source.name])
+                store.research_add(sid, "如何核对记录", ["按类别分别登记"], [{
+                    "title": "记录说明", "path": source.name, "quote": contents,
+                    "source_sha256": sha256(contents.encode()).hexdigest(),
+                }], dig_id=scan["dig_id"])
+            body = {**scope, "after_band": "B2", "band_codes": ["B3"], "instruction": "改成月度账单实战"}
+            self.assertEqual(expect(call, "learning/sources", scope)["sources"][0]["status"], "current")
+            draft = expect(call, "plans/replan", body)
+            with closing(Store(directory)) as store:
+                store.set_pause(sid, "2099-01-01")
+            expect(call, "plans/apply_replan", {"draft_id": draft["draft_id"]}, 409)
+            with closing(Store(directory)) as store:
+                store.clear_pause(sid)
+            draft = expect(call, "plans/replan", body)
+            source.write_bytes("另一份已更新的材料".encode())
+            self.assertEqual(expect(call, "learning/sources", scope)["sources"][0]["status"], "historical")
+            expect(call, "plans/apply_replan", {"draft_id": draft["draft_id"]}, 409)
+            self.assertEqual(expect(call, "learning/state", scope)["path"]["version"], 1)
 
     def test_mastery_gap_remains_actionable_after_last_checkpoint(self):
         model = WebModel()

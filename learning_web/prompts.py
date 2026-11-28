@@ -71,9 +71,25 @@ REPLAN = """你根据学习者的调节指令规划替换段落。学习记录�
 首次检查分钟和复测分钟。新能力点用 new_01、new_02 等独立编号。requires 可引用该段落更早的能力点，
 或 scope 中更早且保留的能力点编号。起始能力点可以留空，由系统接上锚点。使用学习者的语言，字段值为单行纯文本。
 用书名括号代替文字中的半角双引号，示例使用单引号和纯文本，避免反斜线。"""
-_REPLAN_BAND = _object(name=_TEXT, skills=_array(_SKILL), checkpoint=_object(
-    task=_TEXT, criteria=_array(_TEXT), minutes=_MINUTES, retest_minutes=_MINUTES))
+_REPLAN_SKILL = _object(code=_TEXT, name=_TEXT, practice=_TEXT, minutes=_MINUTES, requires=_array(_TEXT),
+                        lesson_minutes=_MINUTES, explanation=_TEXT, example_prompt=_TEXT, walkthrough=_TEXT)
+_REPLAN_BAND = _object(name=_TEXT, skills=_array(_REPLAN_SKILL), task=_TEXT, criteria=_array(_TEXT),
+                       checkpoint_minutes=_MINUTES, retest_minutes=_MINUTES)
 REPLAN_SCHEMA = _object(bands=_array(_REPLAN_BAND))
+
+def replan_segment(answer, first_session_minutes):
+    bands = []
+    for band in answer["bands"]:
+        skills = [{**{key: item[key] for key in ("code", "name", "practice", "minutes", "requires")},
+                   "teaching": {"minutes": item["lesson_minutes"], "explanation": item["explanation"],
+                                "example": {"prompt": item["example_prompt"], "walkthrough": item["walkthrough"]}}}
+                  for item in band["skills"]]
+        bands.append({"name": band["name"], "skills": skills,
+                      "checkpoint": {"task": band["task"], "criteria": band["criteria"],
+                                     "minutes": band["checkpoint_minutes"], "retest_minutes": band["retest_minutes"]}})
+    return {"bands": bands, "first_exercises": [], "first_session_minutes": first_session_minutes}
+
+
 TRANSFER = PRACTICE + """\n本题验证迁移，在新情境中要求学习者选择并应用旧技能。
 transfer_context 描述题目新情境，transfer_criterion 给出应观察到的应用行为，两者均具体可复核。"""
 TRANSFER_SCHEMA = _object(**EXERCISE_SCHEMA["properties"], transfer_context=_TEXT, transfer_criterion=_TEXT)

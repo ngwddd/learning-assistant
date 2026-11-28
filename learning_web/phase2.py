@@ -171,8 +171,7 @@ def prepare_model(app, route, args):
     alignment = None
     if route == "plans/replan":
         answer, usage = app._model("replan_segment", prompts.REPLAN, context, prompts.REPLAN_SCHEMA, 4500)
-        segment = {"bands": answer["bands"], "first_exercises": [],
-                   "first_session_minutes": active["spec"]["launch"]["first_session_minutes"]}
+        segment = prompts.replan_segment(answer, active["spec"]["launch"]["first_session_minutes"])
     elif route == "learning/next_exercise":
         answer, usage = app._model("practice_question", prompts.TRANSFER if transfer else prompts.PRACTICE, context,
                                    prompts.TRANSFER_SCHEMA if transfer else prompts.EXERCISE_SCHEMA, 1000)
