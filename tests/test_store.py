@@ -310,3 +310,16 @@ class RestoreValidationTest(unittest.TestCase):
         import server
         with patch.object(server.sys.stdin, "isatty", return_value=True), patch("builtins.input", side_effect=EOFError):
             self.assertFalse(server._operator_confirmed())
+
+
+    def test_configured_root_alias_maps_to_canonical_directory(self):
+        from local_inputs import input_path
+        from errors import ToolError
+        with tempfile.TemporaryDirectory() as root:
+            canonical = Path(root).resolve()
+            alias = canonical.with_name(canonical.name + "-configured-alias")
+            data = canonical / "practice.txt"
+            data.write_text("exercise", encoding="utf-8")
+            self.assertEqual(input_path(alias / data.name, {alias: canonical}), data)
+            with self.assertRaises(ToolError):
+                input_path(alias / ".." / data.name, {alias: canonical})

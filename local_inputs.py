@@ -32,7 +32,7 @@ def input_path(value, roots, excluded=()):
     if not candidates or ".." in absolute.parts:
         raise ToolError("E_SCHEMA", "此路径不在项目或已授权的本地资料目录中")
     root = max(candidates, key=lambda item: len(item.parts))
-    resolved = root
+    resolved = roots[root]
     for part in absolute.relative_to(root).parts:
         resolved = resolved / part
         if should_skip(resolved, excluded):

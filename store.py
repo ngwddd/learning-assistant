@@ -22,7 +22,11 @@ class Store(SessionRecords, PlanRecords, PracticeRecords, AssessmentRecords, Evi
     def __init__(self, root, *, input_roots=()):
         self.root = Path(root).resolve()
         configured = [part for part in os.environ.get("STUDY_PATH_INPUT_ROOTS", "").split(os.pathsep) if part]
-        self.input_roots = (self.root, *(_local_path(item).resolve() for item in (*input_roots, *configured)))
+        self.input_roots = {self.root: self.root, Path(root).absolute(): self.root}
+        for entry in (*input_roots, *configured):
+            requested = _local_path(entry).absolute()
+            canonical = requested.resolve()
+            self.input_roots.update({requested: canonical, canonical: canonical})
         self.data_dir = self.root / "data"
         self.backup_dir = self.data_dir / "backups"
         self.data_dir.mkdir(parents=True, exist_ok=True)
