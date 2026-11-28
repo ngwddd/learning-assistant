@@ -124,6 +124,14 @@ class PhaseOneHTTPTest(unittest.TestCase):
                 self.assertEqual(call("learning/submit", answer, key="task-one"), submitted)
                 self.assertEqual(call("plans/generate", args)[1]["code"], "E_MODEL_CONFIG")
 
+            with running(root, model) as call:
+                stale = call("plans/generate", args)[1]["draft_id"]
+                self.assertEqual(call("goals/confirm", {**args, "terminal": "改为登记公司月度报销"})[0], 200)
+                self.assertEqual(call("plans/publish", {"draft_id": stale})[0], 409)
+                self.assertEqual(call("learning/day", args)[1]["code"], "E_CONFLICT")
+                with client(Path(root) / "alpha") as mcp:
+                    self.assertEqual(mcp.call("day_start", args)[1]["code"], "E_CONFLICT")
+
     def test_model_failure_preserves_active_path_and_pending_answer(self):
         with TemporaryDirectory() as root:
             model = FixtureModel()
