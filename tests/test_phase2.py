@@ -4,7 +4,6 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from copy import deepcopy
 from decimal import Decimal
-from hashlib import sha256
 from pathlib import Path
 from socket import create_connection
 from tempfile import TemporaryDirectory
@@ -15,6 +14,7 @@ from errors import ToolError
 from learning_web.application import Application
 from learning_web.http import make_server
 from learning_web.provider import Generation
+from mcp_tools.research import t_research_log, t_source_dig
 from store import Store
 from tests.test_phase1_http import FixtureModel, running
 
@@ -172,11 +172,11 @@ class Phase2Test(unittest.TestCase):
             contents = "用专业类别分行登记，保留原始金额用于核对。"
             source.write_bytes(contents.encode())
             with closing(Store(directory)) as store:
-                scan = store.dig_save(sid, str(directory), "支出登记", 1, [source.name])
-                store.research_add(sid, "如何核对记录", ["按类别分别登记"], [{
-                    "title": "记录说明", "path": source.name, "quote": contents,
-                    "source_sha256": sha256(contents.encode()).hexdigest(),
-                }], dig_id=scan["dig_id"])
+                scan = t_source_dig(store, {**scope, "root": str(directory), "keywords": ["登记"]})
+                self.assertEqual(scan["hits"], 1)
+                t_research_log(store, {**scope, "question": "如何核对记录", "findings": ["按类别分别登记"],
+                                       "dig_id": scan["dig_id"], "sources": [{"title": "记录说明", "path": source.name,
+                                       "locator": "首行", "quote": contents}]})
             body = {**scope, "after_band": "B2", "band_codes": ["B3"], "instruction": "改成月度账单实战"}
             self.assertEqual(expect(call, "learning/sources", scope)["sources"][0]["status"], "current")
             draft = expect(call, "plans/replan", body)
@@ -189,6 +189,8 @@ class Phase2Test(unittest.TestCase):
             source.write_bytes("另一份已更新的材料".encode())
             self.assertEqual(expect(call, "learning/sources", scope)["sources"][0]["status"], "historical")
             expect(call, "plans/apply_replan", {"draft_id": draft["draft_id"]}, 409)
+            source.unlink()
+            self.assertEqual(expect(call, "learning/sources", scope)["sources"][0]["status"], "historical")
             self.assertEqual(expect(call, "learning/state", scope)["path"]["version"], 1)
 
     def test_mastery_gap_remains_actionable_after_last_checkpoint(self):
