@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 import json
 from queue import Empty, Queue
-from threading import Thread
+from threading import BoundedSemaphore, Lock, Thread
 import socket
 import time
 from typing import Protocol
@@ -33,6 +33,18 @@ class ModelProvider(Protocol):
 class _NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
+
+
+_NETWORK_LIMIT = 8
+_NETWORK_SLOTS = BoundedSemaphore(_NETWORK_LIMIT)
+_NETWORK_LOCK = Lock()
+_NETWORK_STATE = {"active": 0, "past_deadline": 0}
+
+
+def network_status():
+    with _NETWORK_LOCK:
+        return {"active": _NETWORK_STATE["active"], "past_deadline": _NETWORK_STATE["past_deadline"],
+                "capacity": _NETWORK_LIMIT}
 
 
 class _HTTPFailure(Exception):
@@ -90,13 +102,8 @@ class OpenAIResponses:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 self._timeout()
-            if on_request:
-                on_request()
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    self._timeout()
             try:
-                return self._exchange(opener, request, deadline, remaining)
+                return self._exchange(opener, request, deadline, on_request)
             except _HTTPFailure as error:
                 usage_error = error.body
                 if b'insufficient_quota' in usage_error or error.code == 402:
@@ -119,10 +126,24 @@ class OpenAIResponses:
             except (ValueError, UnicodeError):
                 raise ToolError("E_MODEL_OUTPUT", "模型响应格式无效") from None
 
-    def _exchange(self, opener, request, deadline, remaining):
+    def _exchange(self, opener, request, deadline, on_request):
         # Enforce the caller's wall-clock deadline even during DNS, TLS and slow headers.
         # The in-flight provider request may still be billable after the caller stops waiting.
         result = Queue(maxsize=1)
+        if not _NETWORK_SLOTS.acquire(blocking=False):
+            raise ToolError("E_MODEL_BUSY", "模型连接容量已满，请稍后重试")
+        try:
+            if on_request:
+                on_request()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                self._timeout()
+        except BaseException:
+            _NETWORK_SLOTS.release()
+            raise
+        state = {"done": False, "expired": False}
+        with _NETWORK_LOCK:
+            _NETWORK_STATE["active"] += 1
 
         def receive():
             try:
@@ -148,11 +169,28 @@ class OpenAIResponses:
                     result.put((False, read_error))
             except Exception as error:
                 result.put((False, error))
+            finally:
+                with _NETWORK_LOCK:
+                    state["done"] = True
+                    _NETWORK_STATE["active"] -= 1
+                    if state["expired"]:
+                        _NETWORK_STATE["past_deadline"] -= 1
+                _NETWORK_SLOTS.release()
 
-        Thread(target=receive, daemon=True).start()
+        try:
+            Thread(target=receive, daemon=True).start()
+        except BaseException:
+            with _NETWORK_LOCK:
+                _NETWORK_STATE["active"] -= 1
+            _NETWORK_SLOTS.release()
+            raise
         try:
             success, value = result.get(timeout=max(0, deadline - time.monotonic()))
         except Empty:
+            with _NETWORK_LOCK:
+                if not state["done"]:
+                    state["expired"] = True
+                    _NETWORK_STATE["past_deadline"] += 1
             self._timeout()
         if time.monotonic() >= deadline:
             self._timeout()

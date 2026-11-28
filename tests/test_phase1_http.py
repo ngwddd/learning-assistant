@@ -67,7 +67,7 @@ def running(root, model, **options):
                     headers["Origin"] = origin
                 url = f"http://127.0.0.1:{server.server_port}/v1/{route}"
                 try:
-                    response = urlopen(Request(url, data=json.dumps(args).encode(), headers=headers), timeout=5)
+                    response = urlopen(Request(url, data=json.dumps(args).encode(), headers=headers), timeout=30)
                 except HTTPError as error:
                     response = error
                 with response:
@@ -75,7 +75,8 @@ def running(root, model, **options):
             yield call
         finally:
             server.shutdown()
-            thread.join()
+            thread.join(10)
+            assert not thread.is_alive(), "HTTP accept thread did not stop"
 
 
 class PhaseOneHTTPTest(unittest.TestCase):

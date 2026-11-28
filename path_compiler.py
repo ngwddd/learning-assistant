@@ -11,7 +11,7 @@ from validate import validate
 
 
 def compile_path(st, sid, spec, options, *, starters=None, base_version=0, expected_goal=None,
-                 advisory_gate=None, keep_pending=None, inherit_bands=()):
+                 advisory_gate=None, keep_pending=None, inherit_bands=(), historical=False):
     session = st.get_session(sid)
     guided = starters is not None
     stages = ("B", "C", "D", "E", "F", "G") if guided else ("C", "D", "E", "F", "G")
@@ -55,7 +55,7 @@ def compile_path(st, sid, spec, options, *, starters=None, base_version=0, expec
         limit = 3 if starters is None and not options.get("force") else None
         res = st.path_compile(sid, spec, version_limit=limit,
                               starters=starters, base_version=base_version, expected_goal=expected_goal,
-                              keep_pending=keep_pending, inherit_bands=inherit_bands)
+                              keep_pending=keep_pending, inherit_bands=inherit_bands, historical=historical)
     except ValueError as exc:
         raise ToolError("E_CONFLICT", str(exc)) from exc
     return {"ok": True, **res, **details}

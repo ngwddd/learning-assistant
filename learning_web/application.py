@@ -1,6 +1,7 @@
 """Private web use cases over the same learning services used by MCP."""
 
 from contextlib import closing, contextmanager
+import json
 from pathlib import Path
 from time import monotonic
 
@@ -114,7 +115,10 @@ class Application:
 
     def _mutate(self, store, route, args):
         if route in phase2.ROUTES:
-            return phase2.execute_local(store, route, args)
+            value = phase2.execute_local(store, route, args)
+            if route == "model/status":
+                value.update(call_limit=self.call_limit, token_limit=self.token_limit)
+            return value
         if route == "plans/publish":
             plan, bound_goal = records.read_draft(store.main, args["draft_id"])
             if plan.get("kind") == "replan":
@@ -205,7 +209,9 @@ class Application:
 
     def check_alignment(self, context, exercises):
         context = {key: context[key] for key in ("node", "practice", "lesson")}
-        context["exercises"] = [{"prompt": item["prompt"], "reference": item["reference"]} for item in exercises]
+        context["exercises"] = [{"prompt": item["prompt"], "reference": item["reference"],
+                                 "answer_key": ({"type": item["answer_type"], "expected": item["expected"]}
+                                                if item["answer_type"] != "open" else None)} for item in exercises]
         verdict, usage = self._model("practice_alignment", prompts.ALIGN, context, prompts.ALIGN_SCHEMA, 500)
         if not verdict["aligned"]:
             raise ToolError("E_EXERCISE_ALIGNMENT", "练习与当前能力点未能对齐，请重新生成")
@@ -220,6 +226,8 @@ class Application:
             answer, revision, evidence = _pending_answer(store, sid, tid, attempt_id)
         context = {"prompt": task["prompt"][:8000], "reference": (task.get("ref_answer") or "")[:8000],
                    "answer": answer[:8000], "supporting_evidence": [*evidence, extra] if extra else evidence}
+        if task.get("practice_role") == "transfer":
+            context["transfer_rubric"] = json.loads(task["problem_context"] or "{}")
         result, usage = self._model("answer_review", prompts.EVALUATE, context, prompts.EVALUATION_SCHEMA, 900)
 
         def finalize(store):
