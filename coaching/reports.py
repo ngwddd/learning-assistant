@@ -136,7 +136,7 @@ class LearningReports:
         stage = self.st.get_session(sid)["stage"]
         if not spec or (not preview and stage not in ("F", "G")):
             raise ToolError("E_CONFLICT", "先完成当前路径的各带，再用 band_gate 确认进入 F 段")
-        if not preview and stage == "F":
+        if not preview and stage in ("F", "G"):
             if self._unfinished_band(spec["spec"]["bands"], self._node_passed(sid), self._closed_bands(sid, spec),
                                      bool(spec["spec"].get("launch"))):
                 raise ToolError("E_CONFLICT", "有阶段带仍待复测或确认，先查看 band_gate")
@@ -160,10 +160,17 @@ class LearningReports:
             review=review,
             preview=preview,
         )
+        mastery = self.mastery(sid, spec["spec"])
+        mastery_gaps = self.mastery_gaps(sid, spec["spec"], mastery)
+        if mastery_gaps and not preview:
+            raise ToolError("E_CONFLICT", "以下能力尚未达到已确认的结课掌握度：" + "、".join(mastery_gaps))
         stats = {"attempts": len(all_a), "ok": len(ok)}
+        if mastery:
+            stats["mastery_counts"] = dict(Counter(item["status"] for item in mastery.values()))
         if not preview and stage == "F":
             stage = self.st.complete_session(sid, stats)
-        return {"card": card, "stage": stage, "stats": stats, "preview": preview}
+        return {"card": card, "stage": stage, "stats": stats, "preview": preview,
+                "mastery_gaps": mastery_gaps}
 
     def _weakest(self, sid):
         fails = {}

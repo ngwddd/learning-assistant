@@ -3,6 +3,7 @@
 from collections import Counter
 
 from answer_verification import validate_key
+from problem_identity import same_problem
 from assessment_policy import check_assessment_tags
 from domain_graph import check_dependencies
 from errors import ToolError
@@ -125,15 +126,15 @@ def compile_starters(draft, profile, lessons):
     if excess := [code for code, count in counts.items() if count > PENDING_PER_NODE]:
         raise ToolError("E_SCHEMA", "每个能力点合计最多 %d 题：%s"
                         % (PENDING_PER_NODE, "、".join(excess)))
-    seen = set()
+    seen = {}
     for index, exercise in enumerate([*first, *extra]):
         code = exercise["node_code"]
         if code not in names:
             raise ToolError("E_EDGE", "练习引用了不存在的能力点：%s" % code)
-        key = " ".join(exercise["prompt"].split()).casefold()
-        if key in seen and index >= len(first):
-            raise ToolError("E_SCHEMA", "%s 的备用题与另一道题重复" % code)
-        seen.add(key)
+        prior = seen.setdefault(code, [])
+        if any(same_problem(prompt, exercise["prompt"]) for prompt in prior):
+            raise ToolError("E_SCHEMA", "%s 的练习与另一道题重复或过于相似" % code)
+        prior.append(exercise["prompt"])
         check_assessment_tags(profile, exercise.get("assessment"), exercise["prompt"])
         validate_key(exercise.get("verification"))
         if index < len(first) and code not in ready:
@@ -147,6 +148,7 @@ def compile_starters(draft, profile, lessons):
             "est_minutes": exercise["minutes"], "task_kind": exercise.get("task_kind", "solve"),
             "assessment": exercise.get("assessment"), "verification": exercise.get("verification"),
             "practice_role": exercise.get("practice_role", "practice"),
+            "problem_family": exercise.get("problem_family"), "transfer_context": exercise.get("transfer_context"),
         })
     first_nodes = {exercise["node_code"] for exercise in first}
     lesson_minutes = sum(lessons.get(code, {}).get("minutes", 0) for code in first_nodes)

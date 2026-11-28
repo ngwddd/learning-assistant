@@ -81,9 +81,16 @@ def t_checkpoint_record(st, args):
         return {"ok": True, **latest}
     if latest and latest["status"] == "pass":
         raise ToolError("E_CONFLICT", "该阶段已判定通过，既有记录不可覆盖")
-    practice = Coach(st).practice_scope(sid, path["spec"])
+    coach = Coach(st)
+    practice = coach.practice_scope(sid, path["spec"])
     if practice["band_code"] != code or not practice["checkpoint_ready"]:
         raise ToolError("E_CONFLICT", "先完成当前阶段的能力练习，再提交该阶段检查")
+    if body["status"] == "pass":
+        source_nodes = set(band["nodes"])
+        for check in band["gate"].get("measure", {}).get("checks", []):
+            source_nodes.update(check.get("from_nodes", []))
+        evidence = coach.practice_evidence(sid, path["spec"]["launch"])
+        body["practice_evidence"] = {node: evidence[node] for node in sorted(source_nodes & evidence.keys())}
     recorded = st.checkpoint_save(sid, path["id"], code, body)
     return {"ok": True, **recorded}
 
@@ -242,6 +249,8 @@ def t_pass_band_manual(st, args):
         scope = Coach(st).practice_scope(sid, path["spec"])
         if scope["band_code"] != band_code:
             raise ToolError("E_CONFLICT", "人工确认只能作用于当前阶段带")
+    if st.checkpoint_results(sid, path["id"]).get(band_code, {}).get("status") == "needs_review":
+        raise ToolError("E_CONFLICT", "此阶段的学习证据有判分修正，请用 checkpoint_record 重新复核")
     res = st.manual_pass(sid, band_code, args.get("note", ""), path_id=path["id"])
     return {"ok": True, **res,
             "note": "人工放行已留痕：band_gate 会跳过这一段，但节点本身仍记为没稳"}

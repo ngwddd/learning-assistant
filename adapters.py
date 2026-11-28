@@ -46,7 +46,7 @@ class ManualAdapter:
                 continue
             try:
                 stamp = datetime.fromisoformat(item["observed_at"])
-                if stamp.tzinfo is None:
+                if stamp.utcoffset() is None or stamp > datetime.now(stamp.tzinfo):
                     continue
             except (KeyError, TypeError, ValueError):
                 continue

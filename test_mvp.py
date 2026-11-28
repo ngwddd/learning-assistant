@@ -202,7 +202,7 @@ class LearningMVPTest(unittest.TestCase):
         broken["first_exercises"] = [exercise, exercise]
         rejected, data = self.cli.call("plan_launch", broken)
         self.assertTrue(rejected)
-        self.assertEqual(data["code"], "E_CONFLICT")
+        self.assertEqual(data["code"], "E_SCHEMA")
         active = self.cli.ok("learning_state", {"session_id": self.sid})["path"]
         self.assertEqual(active["path_id"], launched["path"]["path_id"])
         self.assertEqual(self.cli.ok("day_start", {"session_id": self.sid})["tasks"][0]["id"], first)
@@ -1502,7 +1502,7 @@ class LearningMVPTest(unittest.TestCase):
             self.cli = Client(self.root)
             info = self.cli.rpc("initialize", {"protocolVersion": version})["result"]
             self.assertEqual(info["protocolVersion"], version)
-            self.assertEqual(info["serverInfo"]["version"], "0.0.2-alpha")
+            self.assertEqual(info["serverInfo"]["version"], "0.0.3-alpha")
         for name, args in [("learning_state", {"session_id": self.sid}), ("day_start", {"minutes": 4})]:
             result = self.cli.rpc("tools/call", {"name": name, "arguments": args})["result"]
             self.assertEqual(result["structuredContent"], json.loads(result["content"][0]["text"]))
@@ -1539,7 +1539,8 @@ class LearningMVPTest(unittest.TestCase):
         draft["bands"][0]["skills"] = draft["bands"][0]["skills"][:1]
         tasks = [*draft["first_exercises"], {**draft["first_exercises"][0], "prompt": "把 8 元与 3 元相加。"}]
         for task, expected in zip(tasks, ("22", "11")):
-            task.update(verification={"type": "numeric", "expected": expected, "tolerance": 0.01}, minutes=3)
+            task.update(verification={"type": "numeric", "expected": expected, "tolerance": 0.01}, minutes=3,
+                        problem_family="合计", transfer_context="家庭支出")
         draft["first_exercises"] = tasks
         launched = self.cli.ok("plan_launch", draft)
         first, second = launched["first_session"]["tasks"]
@@ -1563,6 +1564,8 @@ class LearningMVPTest(unittest.TestCase):
                 db.execute("UPDATE review SET due_at=? WHERE session_id=?", (earlier, self.sid))
             task = self.cli.ok("task_add", {**args, "node_code": "n01", "kind": "review", "practice_role": role,
                                            "prompt": "另一种支出情境，合计应填多少？题号 " + answer,
+                                           "problem_family": "合计",
+                                           "transfer_context": "交通票价" if role == "transfer" else "家庭支出",
                                            "verification": {"type": "numeric", "expected": answer}})
             outcome = self.cli.ok("finish", {"task_id": task["task_id"], "result": "ok", "answer": answer})
             self.assertEqual(outcome["mastery"]["status"], status)
@@ -1601,3 +1604,118 @@ class LearningMVPTest(unittest.TestCase):
         self.cli.notify("notifications/initialized")
         self.assertEqual(len(raw("tools/list", 13)["result"]["tools"]), 42)
         self.assertIn("result", raw("ping", 14))
+
+
+    def test_human_grade_revision_reopens_only_affected_checkpoint(self):
+        from store import Store
+        self.prepare()
+        args = {"session_id": self.sid}
+        draft = spreadsheet_plan(self.sid)
+        draft["bands"] = draft["bands"][:1]
+        band = draft["bands"][0]
+        band["skills"] = band["skills"][:1]
+        band["checkpoint"]["criteria"] = ["逐笔核对费用金额"]
+        draft["first_exercises"][0]["verification"] = {"type": "numeric", "expected": "12"}
+        first = self.cli.ok("plan_launch", draft)["first_session"]["tasks"][0]["id"]
+        failed = self.cli.ok("finish", {"task_id": first, "answer": "1.1e1"})
+        self.assertEqual((failed["result"], failed["mastery"]["assessment_outcome"]), ("fail", "needs_practice"))
+        with closing(Store(self.root)) as st, st.operation():
+            fixed = st.judge_answer(first, "ok", "按题面重算，两项费用的和应是十一",
+                                    human=True, corrected_key={"type": "numeric", "expected": "11"})
+            revision = st.judgment_history(self.sid)[0]
+            self.assertEqual((revision["previous"]["assurance"], revision["previous"]["result"]),
+                             ("deterministic", "fail"))
+            self.assertEqual(revision["previous_key"]["expected"], "12")
+            self.assertEqual(revision["corrected_key"]["expected"], "11")
+        self.assertEqual(fixed["assurance"], "human_review")
+        visible = self.cli.ok("evidence_read", {**args, "kinds": ["judgment_history"]})["items"][0]["payload"][0]
+        self.assertNotIn("corrected_key", visible)
+        repeated = self.cli.ok("task_add", {**args, "node_code": "n01", "prompt": draft["first_exercises"][0]["prompt"] + "？"})
+        self.cli.ok("finish", {"task_id": repeated["task_id"], "result": "ok", "answer": "演示答题",
+                               "judge_reason": "检查答案金额和行数无误"})
+        state = self.cli.ok("learning_state", args)
+        self.assertEqual(state["mastery"]["n01"]["independent_tasks"], 1)
+        self.assertFalse(state["practice"]["checkpoint_ready"])
+        distinct = self.cli.ok("task_add", {**args, "node_code": "n01", "prompt": "另外整理地铁和午餐的两项开支"})
+        self.cli.ok("finish", {"task_id": distinct["task_id"], "result": "ok", "answer": "地铁四元，午餐二十五元",
+                               "judge_reason": "检查参考记录和学习者提供的两项费用一致"})
+        checkpoint = {**args, "band_code": "B1", "submission": "已提交两行原始账单和费用表",
+                      "results": [{"id": "c1", "status": "pass", "evidence": "两笔花费逐项核对并保留了费用行"}]}
+        approved = self.cli.ok("checkpoint_record", checkpoint)
+        self.assertIn(failed["attempt_id"], approved["practice_evidence"]["n01"])
+        self.cli.ok("week_report", args)
+        self.cli.ok("band_gate", args)
+        self.assertEqual(self.cli.ok("graduation", args)["stage"], "G")
+        with closing(Store(self.root)) as st, st.operation():
+            invalid = st.judge_answer(distinct["task_id"], "fail", "确认迁移作答漏了单独登记交通支出这一步", human=True)
+        self.assertEqual(invalid["checkpoint_reviews"], ["B1"])
+        gate = self.cli.ok("band_gate", args)
+        review = gate["checkpoint_results"]["B1"]
+        self.assertEqual((review["status"], review["original_status"], review["eval_id"]),
+                         ("needs_review", "pass", approved["eval_id"]))
+        self.assertEqual(self.cli.call("graduation", args)[1]["code"], "E_CONFLICT")
+        self.assertEqual(self.cli.ok("learning_state", args)["next_action"], "day_start")
+        self.assertEqual(self.cli.call("checkpoint_record", checkpoint)[1]["code"], "E_CONFLICT")
+        for prompt in ("重新把午餐和方便面费用分行登记", "用另一份购物记录写出两笔单独账目"):
+            extra = self.cli.ok("task_add", {**args, "node_code": "n01", "prompt": prompt})
+            self.cli.ok("finish", {"task_id": extra["task_id"], "result": "ok",
+                                   "judge_reason": "每项费用在不同记录行，金额已经核对正确"})
+        self.assertNotEqual(self.cli.ok("checkpoint_record", checkpoint)["eval_id"], approved["eval_id"])
+        terminal = self.cli.ok("learning_state", args)["goal"]["terminal"]
+        self.cli.ok("goal_confirm", {**args, "terminal": terminal, "constraints": {"required_mastery": "delayed"}})
+        self.assertEqual(self.cli.call("graduation", args)[1]["code"], "E_CONFLICT")
+        self.assertEqual(self.cli.ok("graduation", {**args, "preview": True})["mastery_gaps"]["n01"]["required"],
+                         "delayed")
+        self.cli.ok("goal_confirm", {**args, "terminal": terminal, "constraints": {"required_mastery": None}})
+        self.assertEqual(self.cli.ok("graduation", args)["stage"], "G")
+
+    def test_transfer_requires_a_documented_new_context(self):
+        from problem_identity import changed_context, check_problem_context, same_problem
+        from errors import ToolError
+        from answer_verification import check_answer
+        self.assertTrue(same_problem("8 + 3 = ?", "８＋３＝？"))
+        self.assertFalse(same_problem("8 + 3 = ?", "8 + 4 = ?"))
+        with self.assertRaises(ToolError):
+            check_problem_context("transfer", "文字题", "")
+        source = {"problem_family": "合计", "transfer_context": "家用预算"}
+        self.assertFalse(changed_context(source, [source]))
+        self.assertTrue(changed_context({**source, "transfer_context": "公交票价"}, [source]))
+        self.assertEqual(check_answer({"type": "exact", "expected": "totalCost", "case_sensitive": True}, "totalcost")[0], "fail")
+        self.assertEqual(check_answer({"type": "numeric", "expected": "0.005"}, "5e-3")[0], "ok")
+
+
+    def test_grade_changes_are_trailed_and_practiced_node_scope_is_stable(self):
+        self.prepare()
+        args = {"session_id": self.sid}
+        draft = spreadsheet_plan(self.sid)
+        first = self.cli.ok("plan_launch", draft)["first_session"]["tasks"][0]["id"]
+        self.cli.ok("finish", {"task_id": first, "answer": "每笔支出使用一行"})
+        for version in ("ok", "partial"):
+            self.cli.ok("judge_answer", {**args, "task_id": first, "verdict": version,
+                                         "reason": "逐次记录评分的详细依据"})
+        history = self.cli.ok("evidence_read", {**args, "kinds": ["judgment_history"]})["items"][0]["payload"]
+        self.assertEqual((history[0]["previous"]["result"], history[0]["current"]["result"]), ("ok", "partial"))
+        self.assertEqual(len(history), 2)
+        updated = deepcopy(draft)
+        updated["base_version"] = 1
+        updated["bands"][0]["skills"][0]["practice"] = "改学费用图表设计"
+        error, result = self.cli.call("plan_launch", updated)
+        self.assertEqual((error, result["code"]), (True, "E_CONFLICT"))
+        state = self.cli.ok("learning_state", args)
+        self.assertEqual(state["mastery"]["n01"]["assessment_outcome"], "needs_practice")
+
+    def test_exam_sources_can_require_attributed_quotes(self):
+        from assessment_policy import assessment_sources
+        from errors import ToolError
+        profile = {"units": ["A"], "language": "en", "format": "written",
+                   "require_source_quotes": True}
+        scope = {"kind": "scope", "locator": "https://example.org/syllabus",
+                 "observed": "Unit A is in the scope", "units": ["A"]}
+        sample = {"kind": "question_style", "locator": "https://example.org/sample",
+                  "observed": "Example of written answers", "language": "en", "format": "written"}
+        with self.assertRaises(ToolError) as bad:
+            assessment_sources(profile, [{"sources": [scope, sample]}], {})
+        self.assertEqual(bad.exception.code, "E_NORESEARCH")
+        sources = [{**item, "quote": item["observed"], "source_assurance": "reported_quote"}
+                   for item in (scope, sample)]
+        self.assertIn("question_style", assessment_sources(profile, [{"sources": sources}], {}))

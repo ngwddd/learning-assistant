@@ -177,6 +177,8 @@ def migrate_main(conn):
             "ALTER TABLE task ADD COLUMN samples INTEGER NOT NULL DEFAULT 1")
     if "verification" not in cols:
         conn.execute("ALTER TABLE task ADD COLUMN verification TEXT")
+    if "problem_context" not in cols:
+        conn.execute("ALTER TABLE task ADD COLUMN problem_context TEXT")
     if "practice_role" not in cols:
         conn.execute("ALTER TABLE task ADD COLUMN practice_role TEXT")
     if "assessment" not in cols:

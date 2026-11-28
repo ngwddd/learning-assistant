@@ -38,6 +38,10 @@ def assessment_sources(profile, research, scanned_paths):
                     continue
                 if locator.scheme not in ("https", "http") or not locator.hostname:
                     continue
+            if profile.get("require_source_quotes"):
+                expected_assurance = {"matched_local_quote"} if src.get("path") else {"reported_quote"}
+                if _source_priority(src) == 0 or src.get("source_assurance") not in expected_assurance:
+                    continue
             kind = src["kind"]
             units = src.get("units")
             if kind == "scope" and isinstance(units, list) and all(isinstance(unit, str) for unit in units):
@@ -58,6 +62,8 @@ def assessment_sources(profile, research, scanned_paths):
         missing.append("scope")
     if "question_style" not in refs:
         missing.append("question_style")
+    if missing and profile.get("require_source_quotes"):
+        raise ToolError("E_NORESEARCH", "下列考试资料需附出处定位和原文引文：" + "、".join(sorted(missing)))
     if missing:
         raise ToolError("E_NORESEARCH", "考试路径缺少对应资料证据：%s。请用 research_log 记录对应范围和样题。在线可用链接；本地先用 source_dig。若只做通识学习，可用 goal_confirm 将 assessment_profile 设为 null"
                         % "、".join(sorted(missing)))

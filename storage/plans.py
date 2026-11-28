@@ -161,14 +161,21 @@ class PlanRecords:
             " WHERE a.session_id=?", (sid,))}
         if not practiced:
             return
-        new_nodes = {node["code"]: node["name"] for node in nodes if node["code"] in practiced}
+        new_nodes = {node["code"]: node for node in nodes if node["code"] in practiced}
         versions = self.main.execute(
             "SELECT spec FROM path WHERE session_id=? ORDER BY version DESC", (sid,))
         for row in versions:
             for node in _load(row["spec"], {}).get("nodes", []):
-                if node["code"] in new_nodes and new_nodes.pop(node["code"]) != node["name"]:
+                updated = new_nodes.pop(node["code"], None)
+                if updated is None:
+                    continue
+                if updated["name"] != node["name"]:
                     raise ToolError("E_CONFLICT", "已有作答的 %s 对应「%s」，新能力点请用新编号"
                                     % (node["code"], node["name"]))
+                if (str(updated.get("desc", "")).strip() != str(node.get("desc", "")).strip()
+                        or set(updated.get("requires", [])) != set(node.get("requires", []))):
+                    raise ToolError("E_CONFLICT", "%s 已有作答，练习范围或前置发生改变时请用新能力点编号"
+                                    % node["code"])
             if not new_nodes:
                 break
 

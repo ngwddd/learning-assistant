@@ -25,14 +25,56 @@ class AssessmentRecords:
             if not active:
                 return {}
             path_id = active["id"]
-        latest = {}
+        latest, reviews = {}, {}
         for row in self.main.execute(
-            "SELECT id, body FROM eval WHERE session_id=? AND kind='checkpoint' ORDER BY rowid DESC", (sid,)
+            "SELECT id, kind, body, created_at FROM eval WHERE session_id=?"
+            " AND kind IN ('checkpoint','checkpoint_review') ORDER BY rowid DESC", (sid,)
         ):
             body = _load(row["body"], {})
-            if body.get("path_id") == path_id:
-                latest.setdefault(body["band_code"], {"eval_id": row["id"], **body})
+            if body.get("path_id") != path_id:
+                continue
+            if row["kind"] == "checkpoint_review":
+                reviews.setdefault(body["checkpoint_id"], []).append({"eval_id": row["id"], **body})
+                continue
+            item = {"eval_id": row["id"], "recorded_at": row["created_at"], **body}
+            if row["id"] in reviews:
+                changes = reviews[row["id"]]
+                item.update(status="needs_review", original_status=body["status"], review=changes[0], reviews=changes)
+            latest.setdefault(body["band_code"], item)
         return latest
+
+    def _flag_checkpoint_reviews(self, sid, node, attempt, revision_id):
+        active = self.path_active(sid)
+        if not active or not active["spec"].get("launch"):
+            return []
+        latest = self.checkpoint_results(sid, active["id"])
+        flagged = []
+        for band in active["spec"]["bands"]:
+            code = band["code"]
+            item = latest.get(code, {})
+            if item.get("status") not in ("pass", "needs_review") or any(
+                    change["attempt_id"] == attempt["id"] for change in item.get("reviews", [])):
+                continue
+            if "practice_evidence" in item:
+                dependent = attempt["id"] in item["practice_evidence"].get(node, [])
+            else:
+                sources = set(band["nodes"])
+                for check in band["gate"].get("measure", {}).get("checks", []):
+                    sources.update(check.get("from_nodes", []))
+                dependent = node in sources and attempt["created_at"] <= item["recorded_at"]
+            if dependent:
+                self._insert_eval(sid, "checkpoint_review", {
+                    "path_id": active["id"], "band_code": code, "checkpoint_id": item["eval_id"],
+                    "node_code": node, "attempt_id": attempt["id"], "judgment_revision_id": revision_id,
+                })
+                flagged.append(code)
+        return flagged
+
+    def judgment_history(self, sid):
+        return [{"revision_id": row["id"], "recorded_at": row["created_at"], **_load(row["body"], {})}
+                for row in self.main.execute(
+                    "SELECT id, body, created_at FROM eval WHERE session_id=? AND kind='judgment_revision'"
+                    " ORDER BY rowid DESC LIMIT 50", (sid,))]
 
     def checkpoint_save(self, sid, path_id, band_code, body):
         body = {"path_id": path_id, "band_code": band_code, **body}

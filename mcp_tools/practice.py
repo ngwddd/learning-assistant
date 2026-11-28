@@ -44,7 +44,8 @@ def t_task_add(st, args):
                           args.get("due_at", ""), hints=args.get("hints") or [],
                           task_kind=task_kind, samples=samples,
                           est_minutes=float(args.get("est_minutes") or 0), assessment=args.get("assessment"),
-                          verification=args.get("verification"), practice_role=args.get("practice_role", "practice"))
+                          verification=args.get("verification"), practice_role=args.get("practice_role", "practice"),
+                          problem_family=args.get("problem_family"), transfer_context=args.get("transfer_context"))
     except ValueError as exc:
         raise ToolError("E_CONFLICT", str(exc))
     out = {"ok": True, **res}

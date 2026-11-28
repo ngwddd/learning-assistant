@@ -94,7 +94,7 @@ ASSESSMENT_PROFILE = {
         "units": {"type": "array", "minItems": 1, "items": TEXT},
         "excluded_units": {"type": "array", "items": TEXT},
         "language": TEXT, "format": TEXT,
-        "require_local_scan": {"type": "boolean"},
+        "require_local_scan": {"type": "boolean"}, "require_source_quotes": {"type": "boolean"},
     },
 }
 ASSESSMENT_TAGS = {
@@ -163,11 +163,13 @@ BAND_SCHEMA = {
 
 ANSWER_VERIFICATION = {
     "type": "object", "additionalProperties": False, "required": ["type", "expected"],
-    "properties": {"type": {"enum": ["numeric", "exact"]},
+    "properties": {"type": {"type": "string", "enum": ["numeric", "exact"]},
                    "expected": {**TEXT, "maxLength": 256},
-                   "tolerance": {"type": "number", "minimum": 0, "maximum": 1000000}},
+                   "tolerance": {"type": "number", "minimum": 0, "maximum": 1000000},
+                   "case_sensitive": {"type": "boolean"}},
 }
 PRACTICE_ROLE = {"type": "string", "enum": ["practice", "transfer"]}
+PROBLEM_LABEL = {**TEXT, "maxLength": 120}
 
 EXERCISE_SCHEMA = {
     "type": "object",
@@ -178,7 +180,7 @@ EXERCISE_SCHEMA = {
         "minutes": {"type": "integer", "minimum": 1},
         "hints": {"type": "array", "items": TEXT},
         "task_kind": {"type": "string", "enum": list(TASK_KINDS)},
-        "assessment": ASSESSMENT_TAGS, "verification": ANSWER_VERIFICATION, "practice_role": PRACTICE_ROLE,
+        "assessment": ASSESSMENT_TAGS, "verification": ANSWER_VERIFICATION, "practice_role": PRACTICE_ROLE, "problem_family": PROBLEM_LABEL, "transfer_context": PROBLEM_LABEL,
         "terms": {"type": "array", "items": TEXT, "description": "本题实际要用的已讲术语"},
     },
 }

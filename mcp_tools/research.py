@@ -20,6 +20,10 @@ def t_evidence_read(st, args):
             items.append({"source": kind, "available": bool(note),
                           "confidence": 0.6 if note else 0.0,
                           "payload": (note or {}).get("body_md", "")[:400]})
+        elif kind == "judgment_history":
+            history = [{key: value for key, value in row.items() if key not in ("previous_key", "corrected_key")}
+                       for row in st.judgment_history(sid)]
+            items.append({"source": kind, "available": bool(history), "payload": history})
         elif kind == "performance":
             attempts = st.attempts(sid)
             ok = sum(1 for a in attempts if a["result"] == "ok")

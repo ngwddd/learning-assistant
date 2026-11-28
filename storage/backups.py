@@ -96,6 +96,10 @@ def _check_database(conn, required, reference=None):
         actual = {row[1]: (row[2], row[5]) for row in conn.execute("PRAGMA table_info(" + name + ")")}
         if any(actual.get(column) != definition for column, definition in expected.items()):
             raise ValueError("快照表结构不兼容：" + name)
+        expected_refs = {tuple(row[2:8]) for row in reference.execute("PRAGMA foreign_key_list(" + name + ")")}
+        actual_refs = {tuple(row[2:8]) for row in conn.execute("PRAGMA foreign_key_list(" + name + ")")}
+        if not expected_refs <= actual_refs:
+            raise ValueError("快照数据关系不兼容：" + name)
     queries = ("SELECT spec FROM path", "SELECT constraints FROM goal") if "path" in required else (
         "SELECT body FROM template",)
     for query in queries:

@@ -6,7 +6,7 @@
 """
 
 
-from plan_contracts import ANSWER_VERIFICATION, PRACTICE_ROLE
+from plan_contracts import ANSWER_VERIFICATION, PRACTICE_ROLE, PROBLEM_LABEL
 from plan_contracts import ASSESSMENT_PROFILE, ASSESSMENT_TAGS, CHECKPOINT_RESULTS, PLAN_PROPERTIES, PLAN_REQUIRED
 from plan_contracts import LESSON, MEASUREMENT_DATA, REQUIRED_CRITERIA
 
@@ -18,6 +18,7 @@ def specs(env):
     return [
         ('session_open', '开一个学习项目（七段的 A 段）。存用户原话，不做任何解释。', 't_session_open', {'title': {'type': 'string', 'pattern': r'\S'}, 'raw_goal': {'type': 'string', 'pattern': r'\S'}}, ['raw_goal']),
         ('goal_confirm', '确认目标：终点 / 期限 / 每周小时 / 硬约束 / 备选判据。确认后自动 A→B。起点和时间可稍后补充。', 't_goal_confirm', {'session_id': {'type': 'string'}, 'terminal': {'type': 'string'}, 'baseline': {'type': 'string'}, 'deadline': {'type': 'string'}, 'hours_week': {'type': 'number', 'minimum': 0, 'maximum': 60}, 'constraints': {'type': 'object', 'properties': {'assessment_profile': {'anyOf': [ASSESSMENT_PROFILE, {'type': 'null'}]},
+          'required_mastery': {'enum': ['independent', 'delayed', 'transfer', None]},
           'daily_minutes': {'type': ['integer', 'null'], 'minimum': 1}, 'required_criteria': {'anyOf': [REQUIRED_CRITERIA, {'type': 'null'}]}, 'standard_based': {'type': ['boolean', 'null']}}}, 'success_backup': {'type': 'string'}}, ['session_id', 'terminal']),
         ('learning_state', '找回学习会话。无 session_id 时可按标题或目标搜索。有 session_id 时可用 summary_only=true，只取当前进度和下一步。', 't_learning_state',
          {'session_id': {'type': 'string', 'minLength': 1}, 'limit': {'type': 'integer', 'minimum': 1, 'maximum': 50},
@@ -34,7 +35,7 @@ def specs(env):
         ('map_get', '读当前导图。', 't_map_get', {'session_id': {'type': 'string'}}, ['session_id']),
         ('gate_record', '记录方案闸门五维分数 measurable、feasible、evidence、prereq、risk，各 0–5。只记录，不判定。', 't_gate_record', {'session_id': {'type': 'string'}, 'stage': {'type': 'string', 'enum': ['B', 'C', 'E', 'F']}, 'dims': {'type': 'object'}, 'reasons': {'type': 'object'}, 'risks': {'type': 'array', 'items': {'type': 'string'}}}, ['session_id', 'stage', 'dims']),
         ('path_compile', '编译正式路径：校验 schema / 边闭合 / 每节点有门 / 已有 C 段闸门，通过后自动 C→D。', 't_path_compile', {'session_id': {'type': 'string'}, 'spec': {'type': 'object'}, 'skip_baseline': {'type': ['string', 'boolean']}, 'skip_research': {'type': 'string', 'minLength': 1}, 'force': {'type': 'boolean'}}, ['session_id', 'spec']),
-        ('task_add', '出一道题（日常段的原料）。hints 给三级提示，只指方向不给答案。', 't_task_add', {'session_id': {'type': 'string'}, 'node_code': {'type': 'string'}, 'prompt': {'type': 'string'}, 'kind': {'type': 'string'}, 'task_kind': {'type': 'string', 'enum': list(TASK_KINDS)}, 'samples': {'type': 'integer', 'minimum': 1}, 'ref_answer': {'type': 'string'}, 'due_at': {'type': 'string'}, 'est_minutes': {'type': 'number', 'minimum': 0}, 'assessment': ASSESSMENT_TAGS, 'verification': ANSWER_VERIFICATION, 'practice_role': PRACTICE_ROLE, 'terms': {'type': 'array', 'items': {'type': 'string'}}, 'hints': {'type': 'array', 'items': {'type': 'string'}}}, ['session_id', 'node_code', 'prompt']),
+        ('task_add', '出一道题（日常段的原料）。hints 给三级提示，只指方向不给答案。', 't_task_add', {'session_id': {'type': 'string'}, 'node_code': {'type': 'string'}, 'prompt': {'type': 'string'}, 'kind': {'type': 'string'}, 'task_kind': {'type': 'string', 'enum': list(TASK_KINDS)}, 'samples': {'type': 'integer', 'minimum': 1}, 'ref_answer': {'type': 'string'}, 'due_at': {'type': 'string'}, 'est_minutes': {'type': 'number', 'minimum': 0}, 'assessment': ASSESSMENT_TAGS, 'verification': ANSWER_VERIFICATION, 'practice_role': PRACTICE_ROLE, 'problem_family': PROBLEM_LABEL, 'transfer_context': PROBLEM_LABEL, 'terms': {'type': 'array', 'items': {'type': 'string'}}, 'hints': {'type': 'array', 'items': {'type': 'string'}}}, ['session_id', 'node_code', 'prompt']),
         ('task_next', '取今天的题（先到期复习，再新题），按分钟预算限题量。', 't_task_next', daily_params, ['session_id']),
         ('attempt_log', '记一次作答：提示级 / 用时 / 结果。教练判分须提供独立的 judge_reason。', 't_attempt_log', {'task_id': {'type': 'string'}, 'answer': {'type': 'string'}, 'judge_reason': {'type': 'string'}, 'hint_level': {'type': 'integer', 'minimum': 0, 'maximum': 3}, 'elapsed_s': {'type': 'integer', 'minimum': 0}, 'result': {'type': 'string', 'enum': ['ok', 'partial', 'fail', 'undecidable']}, 'note': {'type': 'string'}, 'judged_by': {'type': 'string'}}, ['task_id', 'result']),
         ('evidence_read', '读证据：按 if 分支，有就读、没有就标记不可用（不影响路径成立）。', 't_evidence_read', {'session_id': {'type': 'string'}, 'kinds': {'type': 'array', 'items': {'type': 'string'}}}, ['session_id']),

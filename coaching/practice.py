@@ -19,6 +19,9 @@ def _public_task(task):
     t = dict(task)
     for key in ("hint1", "hint2", "hint3", "ref_answer"):
         t.pop(key, None)
+    context = t.pop("problem_context", None)
+    if context:
+        t.update({key: value for key, value in json.loads(context).items() if value})
     rule = t.pop("verification", None)
     if rule:
         t["verification_type"] = json.loads(rule)["type"]

@@ -112,6 +112,10 @@ class FeatureTest(unittest.TestCase):
         self.assertTrue(by_source["manual"]["available"])
         self.assertEqual(by_source["manual"]["payload"]["pct"], 87)
         self.assertFalse(by_source["coros"]["available"])
+        entry = json.loads(path.read_text(encoding="utf-8"))[0]
+        path.write_text(json.dumps([entry, {**entry, "observed_at": "9999-01-01T00:00:00+00:00",
+                                            "payload": {"pct": 100}}]), encoding="utf-8")
+        self.assertEqual(adapters.read_evidence(self.st, self.sid, ["score"])[0]["payload"]["pct"], 87)
         other = self.st.session_open("其他课程", "其他课程")["session_id"]
         self.assertFalse(adapters.read_evidence(self.st, other, ["score"])[0]["available"])
 

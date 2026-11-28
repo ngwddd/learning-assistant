@@ -30,7 +30,7 @@ def __getattr__(name):
 
 ROOT = Path(__file__).resolve().parent
 SERVER_NAME = "study-path-engine"
-SERVER_VERSION = "0.0.2-alpha"
+SERVER_VERSION = "0.0.3-alpha"
 MAX_MESSAGE_BYTES = 1_048_576
 MAX_NESTING = 64
 PROTOCOL_VERSION = "2025-11-25"
@@ -224,7 +224,19 @@ def main(argv=None):
     maintenance.add_argument("--restore", metavar="SNAPSHOT", help="在本机终端交互确认后恢复备份")
     maintenance.add_argument("--human-judge", nargs=3, metavar=("TASK_ID", "VERDICT", "REASON"),
                              help="在本机终端交互确认后记录人工审核")
+    parser.add_argument("--correct-key", metavar="JSON", help="人工审核时可同步修正预设答案键")
     args = parser.parse_args(argv)
+    corrected_key = None
+    if args.correct_key is not None:
+        if not args.human_judge:
+            parser.error("--correct-key 只能与 --human-judge 一起使用")
+        try:
+            from plan_contracts import ANSWER_VERIFICATION
+            corrected_key = _parse_message(args.correct_key.encode("utf-8"))
+            if validate(corrected_key, ANSWER_VERIFICATION):
+                raise ValueError()
+        except (ValueError, RecursionError):
+            parser.error("--correct-key 需要有效的答案键 JSON")
     if args.version:
         print("%s %s" % (SERVER_NAME, SERVER_VERSION))
         return 0
@@ -235,7 +247,7 @@ def main(argv=None):
         try:
             with closing(Store(args.root, input_roots=args.input_root)) as store, store.operation():
                 result = store.restore(args.restore) if args.restore else store.judge_answer(
-                    *args.human_judge, human=True)
+                    *args.human_judge, human=True, corrected_key=corrected_key)
         except (LookupError, ValueError, OSError, ToolError) as exc:
             print(str(exc), file=sys.stderr)
             return 2

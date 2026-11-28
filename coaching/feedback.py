@@ -76,6 +76,8 @@ class PracticeFeedback:
             reason = "独立做对：按当前复习系数延长间隔，封顶 60 天"
         res["interval_reason"] = reason
         res["answer_given"] = has_answer(answer)
+        if res["assurance"] == "deterministic":
+            res["verification_basis"] = "preset_answer_key"
         if res["evidence"] == "self-report" and res["review_interval_days"] is None and result != "undecidable":
             res["verdict"] = "自评已记录"
             res["next_action"] = "new_task"

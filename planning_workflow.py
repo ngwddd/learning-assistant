@@ -106,9 +106,14 @@ def learning_state(st, session, *, summary_only=False):
     action = _next_action(session["stage"], practice, status, stale_assessment or changed_goal)
     pending = coach.pending_for_scope(sid, practice)
     mastery = coach.mastery(sid, spec)
+    mastery_gaps = coach.mastery_gaps(sid, spec, mastery)
+    if action == "graduation" and mastery_gaps:
+        action = "day_start"
     if summary_only:
         legacy_band = coach.current_band(sid) if practice is None else None
         summary = _resume_summary(st, session, goal, active, practice, passed, pending, action, legacy_band)
+        if mastery_gaps:
+            summary["mastery_gaps"] = mastery_gaps
         if mastery:
             summary["mastery_counts"] = dict(Counter(item["status"] for item in mastery.values()))
         return summary
@@ -121,7 +126,7 @@ def learning_state(st, session, *, summary_only=False):
                                       "打开今天的学习任务。") if launch else "")
     return {"ok": True, "session_id": sid, "session": session, "goal": goal, "card": card,
             "path": {"path_id": active["id"], "version": active["version"], "spec": spec},
-            "practice": practice, "passed_nodes": passed, "mastery": mastery,
+            "practice": practice, "passed_nodes": passed, "mastery": mastery, "mastery_gaps": mastery_gaps,
             "next_action": action, "assessment_needs_recompile": stale_assessment,
             "goal_changed": changed_goal, "upgrade": status,
             "pending_judgments": [{"task_id": row["task_id"], "answer": row["answer"]}
@@ -168,7 +173,7 @@ def _next_action(stage, practice, status, stale):
         return "plan_upgrade_preview"
     if stale:
         return "plan_launch"
-    if stage == "G" or stage == "F" and practice and practice["complete"]:
+    if (stage in ("F", "G") and practice and practice["complete"]) or (stage == "G" and practice is None):
         return "graduation"
     if practice and practice["complete"] and stage == "D":
         return "week_report"

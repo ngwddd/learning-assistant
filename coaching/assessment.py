@@ -196,7 +196,8 @@ class BandAssessment:
         has_data = bool(self._attempts(sid))
         if not has_data:
             rules.insert(0, "这一段还没有任何作答记录，放行前建议先做一次测评")
-        checkpoint_ready = set(band["nodes"]) <= done if payload.get("launch") else None
+        scope = self.practice_scope(sid, payload, passed=done) if payload.get("launch") else None
+        checkpoint_ready = scope["checkpoint_ready"] if scope else None
         stage = self.st.get_session(sid)["stage"]
         card = cards.gate_run(band, items, rules, complete=complete, ready=checkpoint_ready,
                               review_required=complete and stage == "D")
@@ -210,6 +211,11 @@ class BandAssessment:
                           "covers": gate.get("covers", {}),
                           "sensory_evidence": gate.get("sensory_evidence", {})}
             previous_check = checkpoint["latest"] or {}
+            if previous_check.get("status") == "needs_review":
+                changed = list(dict.fromkeys(item["node_code"] for item in previous_check["reviews"]))
+                card["fields"].append({"label": "阶段待复核",
+                                       "value": "以下判定已修正，原通过记录仍留档：" + "、".join(names.get(code, code)
+                                                                                        for code in changed)})
             if previous_check.get("status") == "fail":
                 remediation = self._checkpoint_remediation(band, previous_check)
                 checkpoint["remedial_nodes"] = remediation

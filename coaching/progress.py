@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 import json
 
 from answer_verification import assurance
+from problem_identity import changed_context, same_problem
 
 from learning_policy import (
     PASS_HINT_MAX, assessment_tag_issue, checkpoint_requires_record, has_answer, has_observation, verified_attempt,
@@ -54,10 +55,11 @@ class LearningProgress:
             manual = self._accepted_manual_passes(sid, path["spec"])
         if results is None:
             results = self.st.checkpoint_results(sid, path["id"])
+        pending = {code for code, item in results.items() if item["status"] == "needs_review"}
         passed = {band["code"] for band in path["spec"].get("bands", [])
                   if (entry := results.get(band["code"])) and entry["status"] == "pass"
                   and not checkpoint_requires_recheck(band, entry)}
-        return manual.keys() | passed
+        return (manual.keys() | passed) - pending
 
     def _all_bands_closed(self, sid):
         path = self.st.path_active(sid)
@@ -88,7 +90,9 @@ class LearningProgress:
         remedial = self._checkpoint_remediation(band, latest) if band else []
         nodes = {node["code"]: node for node in spec["nodes"]}
         ready, locked = [], {}
+        missing_recheck = [item["node_code"] for item in latest.get("reviews", []) if item["node_code"] not in done]
         unfinished = [code for code in (band["nodes"] if band else []) if code not in completed]
+        unfinished.extend(missing_recheck)
         for code in dict.fromkeys([*unfinished, *remedial]):
             missing = [req for req in nodes[code]["requires"] if req not in completed]
             if missing:
@@ -98,8 +102,9 @@ class LearningProgress:
         review = [row["node_code"] for row in self.st.review_due(sid)
                   if row["node_code"] in nodes and row["node_code"] in completed | set(ready)]
         return {"band_code": band["code"] if band else None, "ready_nodes": ready, "locked_nodes": locked,
-                "review_nodes": review, "checkpoint_ready": bool(band) and current <= completed,
-                "complete": band is None, "remedial_nodes": remedial}
+                "review_nodes": review, "checkpoint_ready": bool(band) and current <= completed and not missing_recheck,
+                "complete": band is None, "remedial_nodes": remedial,
+                "checkpoint_reviews": [code for code, item in results.items() if item["status"] == "needs_review"]}
 
     def pending_for_scope(self, sid, scope):
         pending = self.st.unjudged(sid)
@@ -148,14 +153,15 @@ class LearningProgress:
         launch = spec.get("launch")
         if not launch:
             return {}
-        observed = {}
+        observed, assessed = {}, set()
         for attempt, grade in self._guided_assessments(sid, launch):
             node = attempt["node_code"]
+            assessed.add(node)
             if grade != "ok":
                 observed.pop(node, None)
                 continue
             history = observed.setdefault(node, [])
-            if attempt["hint_level"] == 0 and not any(item["task_id"] == attempt["task_id"] for item in history):
+            if attempt["hint_level"] == 0 and not any(same_problem(item["task_prompt"], attempt["task_prompt"]) for item in history):
                 history.append(attempt)
 
         result = {}
@@ -164,32 +170,56 @@ class LearningProgress:
             attempts = observed.get(code, [])
             status = ("independent" if len(attempts) >= 2 else "initial" if code in observed else "unassessed")
             delayed = False
+            practice_contexts = []
             if len(attempts) >= 2:
                 first = datetime.fromisoformat(attempts[0]["created_at"])
+                practice_contexts.append(attempts[0]["task_problem_context"])
                 for attempt in attempts[1:]:
-                    if delayed and attempt["task_practice_role"] == "transfer":
+                    context = attempt["task_problem_context"]
+                    if (delayed and attempt["task_practice_role"] == "transfer"
+                            and changed_context(context, practice_contexts)):
                         status = "transfer"
                         break
                     if datetime.fromisoformat(attempt["created_at"]) - first >= timedelta(hours=24):
                         delayed = True
                         status = "delayed"
-            result[code] = {"status": status, "independent_tasks": len(attempts),
+                    practice_contexts.append(context)
+            outcome = ("passed" if code in observed else "needs_practice") if code in assessed else None
+            if code in assessed and status == "unassessed":
+                status = "initial"
+            result[code] = {"status": status, "assessment_outcome": outcome, "independent_tasks": len(attempts),
                             "assurance": sorted({assurance(attempt["evidence"]) for attempt in attempts})}
         return result
+
+    def mastery_gaps(self, sid, spec, mastery=None):
+        required = ((self.st.goal_get(sid) or {}).get("constraints") or {}).get("required_mastery")
+        levels = ("unassessed", "initial", "independent", "delayed", "transfer")
+        if required not in levels:
+            return {}
+        current = self.mastery(sid, spec) if mastery is None else mastery
+        return {node["code"]: {"required": required, "current": status} for node in spec["nodes"]
+                if levels.index(status := current.get(node["code"], {}).get("status", "unassessed"))
+                < levels.index(required)}
+
+    def practice_evidence(self, sid, launch):
+        streak = {}
+        for attempt, grade in self._guided_assessments(sid, launch):
+            code = attempt["node_code"]
+            if grade != "ok" or attempt["hint_level"] > PASS_HINT_MAX:
+                streak.pop(code, None)
+                continue
+            history = streak.setdefault(code, [])
+            if len(history) < 2 and not any(
+                    same_problem(item["task_prompt"], attempt["task_prompt"]) for item in history):
+                history.append(attempt)
+        return {code: [row["id"] for row in rows] for code, rows in streak.items() if len(rows) >= 2}
 
     def _node_passed(self, sid):
         """节点算过：最后一次做对、提示 ≤1，且复习间隔已经 ≥3 天。"""
         active = self.st.path_active(sid)
         launch = (active or {}).get("spec", {}).get("launch")
         if launch:
-            streak = {}
-            for attempt, grade in self._guided_assessments(sid, launch):
-                code = attempt["node_code"]
-                if grade == "ok" and attempt["hint_level"] <= PASS_HINT_MAX:
-                    streak.setdefault(code, set()).add(attempt["task_id"])
-                else:
-                    streak.pop(code, None)
-            return {code for code, task_ids in streak.items() if code and len(task_ids) >= 2}
+            return set(self.practice_evidence(sid, launch))
         latest = {}
         for a in self._attempts(sid):
             if a.get("node_code"):

@@ -1,6 +1,6 @@
 # 学习助手 MVP 模块职责
 
-适用于 Alpha 0.0.2。模型生成课程，MCP 校验、保存和恢复学习。普通课程的工具入口依次为 `session_open`、`goal_confirm`、`plan_launch`。
+适用于 Alpha 0.0.3。模型生成课程，MCP 校验、保存和恢复学习。普通课程的工具入口依次为 `session_open`、`goal_confirm`、`plan_launch`。
 
 | 模块 | 职责 |
 | --- | --- |
