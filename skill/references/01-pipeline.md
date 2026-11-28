@@ -12,7 +12,7 @@
 
 - `name` 和 `skills`。每个能力点用 `code`、`name`、`practice`、`minutes` 描述，前置能力通过 `requires` 引用编号，例如 `["n01"]`。默认教学模式还需要 `teaching={explanation,minutes,example:{prompt,walkthrough}}`，可附常见误区和资源编号。能力点工时包含讲解。用户明确只想做题时，可选 `teaching_mode="practice_only"`。
 - `checkpoint.task` 是用户实际要做的检查任务。`checkpoint.criteria` 给出至少一条能据产出判断的标准。有明确检查时间时，可同时填写 `checkpoint.minutes` 和 `checkpoint.retest_minutes`。
-- `first_exercises` 严格对照首个已解锁能力点及其讲解，题面所需概念、事实和操作都要在讲解或已掌握的前置中出现。需要新概念就安排到后面的能力点。提供题面、预计时间、参考答案和逐步提示。题目和讲解可以分次完成。通过 `practice_exercises` 为后续能力点预备练习，每点通常给两道不同题。同一能力点在两个数组中合计最多三题。发布前可用 `preview=true` 查看草案问题和 `nodes_without_practice`。
+- `first_exercises` 严格对照首个已解锁能力点及其讲解，题面所需概念、事实和操作都要在讲解或已掌握的前置中出现。需要新概念就安排到后面的能力点。提供题面、预计时间、参考答案和逐步提示。题目和讲解可以分次完成。可精确核对的短答题用 `verification={type:"numeric",expected:"4.2",tolerance:0.01}` 或 `{type:"exact",expected:"合并同类项"}`。提交原答案时由工具核对，迁移题可明确标记 `practice_role="transfer"`。通过 `practice_exercises` 为后续能力点预备练习，每点通常给两道不同题。同一能力点在两个数组中合计最多三题。发布前可用 `preview=true` 查看草案问题和 `nodes_without_practice`。
 - 阶段检查也逐项用同样方法核对：把每条 `checkpoint.criteria` 对回本阶段或前面课程里的具体讲解及示例，缺内容就补教学或缩小判据。给新课填写 `teaching.terms` 和练习的 `terms`，阶段判据可用 `criterion_alignment={"c1":{"nodes":["n01"],"terms":["垂直线"]}}` 指向已经讲解的能力。系统会检查声明的术语及明确出现在其他课的量化要求。模型仍要检查含义、难度和是否实际教到了。
 - 用户给的材料与模型检索到的来源写入 `research_log`。有效资料填入 `resources`，定位用网址、章节或页码，讲解通过 `teaching.resource_ids` 引用相关条目。有限资料的课程先按可核查范围展开。需要时用 `out_of_scope` 说明暂不覆盖的内容。
 - `weeks`、`sessions_per_week`、`session_minutes` 和 `first_session_minutes` 都是排课建议。按周可投入时间估算总课次，缺周预算时按自定节奏。期限或单次时间紧张时先发布课程，再分次学习、临时延长或改日期。日上限明确设置时仍生效，可用 `goal_confirm.constraints.daily_minutes=null` 撤回。
@@ -39,7 +39,7 @@
 指定课程、考试或资料出题时，在 `goal_confirm.constraints.assessment_profile` 写 `units`、`excluded_units`、`language` 和 `format`。使用明确的章节编号、语言和题型名称。
 
 - 考试范围和样题可用在线链接。使用本地材料时先用 `source_dig`，在调研记录里传命中的相对路径和扫描号。只有明确要求本地材料时才设置 `require_local_scan=true`。扫描命中只能说明候选相关，范围须以大纲或用户确认的正式通知为依据。题型以样题或评分说明为依据。
-- 用 `research_log.sources` 记录两类对象。范围证据用 `{kind: "scope", locator, observed, units}`。题型证据用 `{kind: "question_style", locator, observed, language, format}`。本地来源另填扫描结果里的相对 `path`，并在同条记录传 `dig_id`。只记录需要的 定位和口径，避免整段复制资料。
+- 用 `research_log.sources` 记录两类对象。可写 `quote` 和 `locator` 提供出处。对本地扫描命中的 UTF-8 材料，工具可核对引文是否出现。在线引文需要模型查看原网页。范围证据用 `{kind: "scope", locator, observed, units}`。题型证据用 `{kind: "question_style", locator, observed, language, format}`。本地来源另填扫描结果里的相对 `path`，并在同条记录传 `dig_id`。只记录需要的 定位和口径，避免整段复制资料。
 - 首练和后续出题都使用 `assessment={unit, language, format}`。题面使用已确认的题型语言。没有匹配证据时，先向用户说明要补大纲或样题。范围更新后需重编译再派题。
 
 ## 每一步的自检问题

@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-from artifact_files import MAX_ARTIFACT_BYTES, file_sha256
-from errors import ToolError
+from artifact_files import file_fingerprint
 from storage.common import now, nid, _json, _load
 
 
@@ -27,19 +26,16 @@ class EvidenceRecords:
         f = self.local_input(path)
         if not f.is_file():
             raise FileNotFoundError("产物文件不存在：%s" % path)
-        size = f.stat().st_size
-        if size > MAX_ARTIFACT_BYTES:
-            raise ToolError("E_SCHEMA", "产物文件不能超过 64 MiB")
-        checksum = file_sha256(f)
+        checksum, size, _ = file_fingerprint(f)
         aid = nid("art")
         with self.main:
             self.main.execute(
                 "INSERT INTO artifact(id, session_id, task_id, name, path, sha256, size,"
                 " created_at) VALUES(?,?,?,?,?,?,?,?)",
                 (aid, sid, task_id or "", name, str(f), checksum,
-                 f.stat().st_size, now()))
+                 size, now()))
         return {"artifact_id": aid, "name": name, "sha256": checksum,
-                "size": f.stat().st_size}
+                "size": size}
 
     def artifact_get(self, sid, artifact_id):
         row = self.main.execute("SELECT * FROM artifact WHERE session_id=? AND id=?",

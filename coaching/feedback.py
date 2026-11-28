@@ -38,6 +38,7 @@ class PracticeFeedback:
     def finish(self, task_id, result, elapsed_s=0, note="", answer="", judged_by: str = "", judge_reason=""):
         res = self.st.attempt_log(task_id, None, elapsed_s, result, note,
                                   answer=answer, judged_by=judged_by, judge_reason=judge_reason)
+        result = res["result"]
         level = res["hint_level"]
         if result == "ok" and level <= PASS_HINT_MAX:
             verdict = "本题过了"
@@ -86,6 +87,8 @@ class PracticeFeedback:
             res["verdict"] = "待复核"
             res["next"] = "答案已存，请用 judge_answer 记录复核结果。"
             res["interval_reason"] = "待复核后再更新复习安排。"
+        if res.get("verification_note"):
+            res["next"] = res["verification_note"]
         if res["review_interval_days"] is None and result == "undecidable":
             res["interval_reason"] = "等证据补齐后再更新复习安排。"
         return res

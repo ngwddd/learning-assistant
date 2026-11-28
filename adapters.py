@@ -12,39 +12,51 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
+from datetime import datetime
 
 
 class ManualAdapter:
-    """用户手动贴进来的证据：data/evidence.json。
-
-    格式：[{"kind": "score", "payload": {...}, "confidence": 0.8}, ...]
-    """
+    """Read session-owned observations imported from data/evidence.json."""
 
     name = "manual"
     kinds = ("score", "time", "demo", "recall")
-    note = "把成绩/用时贴进 data/evidence.json 就能被读到"
-
-    def _path(self, store):
-        return Path(store.data_dir) / "evidence.json"
 
     def read(self, store, sid, kind):
-        path = self._path(store)
-        if not path.is_file():
-            return {"source": "manual", "kind": kind, "available": False,
-                    "confidence": 0.0, "payload": self.note}
+        result = {"source": self.name, "kind": kind, "available": False, "confidence": 0.0,
+                  "payload": "没有本会话的已归属证据"}
         try:
-            items = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError) as exc:
-            return {"source": "manual", "kind": kind, "available": False,
-                    "confidence": 0.0, "payload": "evidence.json 读不了：%s" % exc}
+            with (store.data_dir / "evidence.json").open("rb") as stream:
+                items = json.loads(stream.read(1_000_001))
+                if stream.tell() > 1_000_000:
+                    return result
+        except (OSError, ValueError, RecursionError):
+            return result
+        if not isinstance(items, list):
+            return result
+        active = store.path_active(sid)
+        nodes = {node["code"] for node in (active or {}).get("spec", {}).get("nodes", [])}
+        candidates = []
         for item in items:
-            if item.get("kind") == kind:
-                return {"source": "manual", "kind": kind, "available": True,
-                        "confidence": float(item.get("confidence", 0.8)),
-                        "payload": item.get("payload")}
-        return {"source": "manual", "kind": kind, "available": False,
-                "confidence": 0.0, "payload": "evidence.json 里没有 %s 这一类" % kind}
+            if not isinstance(item, dict) or item.get("session_id") != sid or item.get("kind") != kind:
+                continue
+            node = item.get("node_code")
+            source = item.get("origin")
+            if (not isinstance(node, str) or (node != "course" and node not in nodes)
+                    or not isinstance(source, str) or not source.strip() or "payload" not in item):
+                continue
+            try:
+                stamp = datetime.fromisoformat(item["observed_at"])
+                if stamp.tzinfo is None:
+                    continue
+            except (KeyError, TypeError, ValueError):
+                continue
+            confidence = item.get("confidence", 0.8)
+            if type(confidence) not in (int, float) or not 0 <= confidence <= 1:
+                continue
+            candidates.append((stamp, {**result, "available": True, "confidence": confidence,
+                                       "payload": item["payload"], "node_code": node, "origin": source,
+                                       "observed_at": item["observed_at"], "assurance": "self_report"}))
+        return max(candidates, key=lambda row: row[0])[1] if candidates else result
 
 
 class CorosAdapter:

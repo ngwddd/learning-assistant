@@ -6,6 +6,7 @@
 """
 
 
+from plan_contracts import ANSWER_VERIFICATION, PRACTICE_ROLE
 from plan_contracts import ASSESSMENT_PROFILE, ASSESSMENT_TAGS, CHECKPOINT_RESULTS, PLAN_PROPERTIES, PLAN_REQUIRED
 from plan_contracts import LESSON, MEASUREMENT_DATA, REQUIRED_CRITERIA
 
@@ -33,12 +34,12 @@ def specs(env):
         ('map_get', '读当前导图。', 't_map_get', {'session_id': {'type': 'string'}}, ['session_id']),
         ('gate_record', '记录方案闸门五维分数 measurable、feasible、evidence、prereq、risk，各 0–5。只记录，不判定。', 't_gate_record', {'session_id': {'type': 'string'}, 'stage': {'type': 'string', 'enum': ['B', 'C', 'E', 'F']}, 'dims': {'type': 'object'}, 'reasons': {'type': 'object'}, 'risks': {'type': 'array', 'items': {'type': 'string'}}}, ['session_id', 'stage', 'dims']),
         ('path_compile', '编译正式路径：校验 schema / 边闭合 / 每节点有门 / 已有 C 段闸门，通过后自动 C→D。', 't_path_compile', {'session_id': {'type': 'string'}, 'spec': {'type': 'object'}, 'skip_baseline': {'type': ['string', 'boolean']}, 'skip_research': {'type': 'string', 'minLength': 1}, 'force': {'type': 'boolean'}}, ['session_id', 'spec']),
-        ('task_add', '出一道题（日常段的原料）。hints 给三级提示，只指方向不给答案。', 't_task_add', {'session_id': {'type': 'string'}, 'node_code': {'type': 'string'}, 'prompt': {'type': 'string'}, 'kind': {'type': 'string'}, 'task_kind': {'type': 'string', 'enum': list(TASK_KINDS)}, 'samples': {'type': 'integer', 'minimum': 1}, 'ref_answer': {'type': 'string'}, 'due_at': {'type': 'string'}, 'est_minutes': {'type': 'number', 'minimum': 0}, 'assessment': ASSESSMENT_TAGS, 'terms': {'type': 'array', 'items': {'type': 'string'}}, 'hints': {'type': 'array', 'items': {'type': 'string'}}}, ['session_id', 'node_code', 'prompt']),
+        ('task_add', '出一道题（日常段的原料）。hints 给三级提示，只指方向不给答案。', 't_task_add', {'session_id': {'type': 'string'}, 'node_code': {'type': 'string'}, 'prompt': {'type': 'string'}, 'kind': {'type': 'string'}, 'task_kind': {'type': 'string', 'enum': list(TASK_KINDS)}, 'samples': {'type': 'integer', 'minimum': 1}, 'ref_answer': {'type': 'string'}, 'due_at': {'type': 'string'}, 'est_minutes': {'type': 'number', 'minimum': 0}, 'assessment': ASSESSMENT_TAGS, 'verification': ANSWER_VERIFICATION, 'practice_role': PRACTICE_ROLE, 'terms': {'type': 'array', 'items': {'type': 'string'}}, 'hints': {'type': 'array', 'items': {'type': 'string'}}}, ['session_id', 'node_code', 'prompt']),
         ('task_next', '取今天的题（先到期复习，再新题），按分钟预算限题量。', 't_task_next', daily_params, ['session_id']),
         ('attempt_log', '记一次作答：提示级 / 用时 / 结果。教练判分须提供独立的 judge_reason。', 't_attempt_log', {'task_id': {'type': 'string'}, 'answer': {'type': 'string'}, 'judge_reason': {'type': 'string'}, 'hint_level': {'type': 'integer', 'minimum': 0, 'maximum': 3}, 'elapsed_s': {'type': 'integer', 'minimum': 0}, 'result': {'type': 'string', 'enum': ['ok', 'partial', 'fail', 'undecidable']}, 'note': {'type': 'string'}, 'judged_by': {'type': 'string'}}, ['task_id', 'result']),
         ('evidence_read', '读证据：按 if 分支，有就读、没有就标记不可用（不影响路径成立）。', 't_evidence_read', {'session_id': {'type': 'string'}, 'kinds': {'type': 'array', 'items': {'type': 'string'}}}, ['session_id']),
         ('template_io', '隔离区模板：save / review / list / load。template_review 是审核快捷入口。', 't_template_io', {'action': {'type': 'string', 'enum': ['save', 'review', 'list', 'load']}, 'key': {'type': 'string'}, 'body': {'type': 'object'}, 'notes': {'type': 'string'}, 'verdict': {'type': 'string', 'enum': ['approved', 'rejected']}, 'reason': {'type': 'string'}}, ['action']),
-        ('backup_io', '建立或列出快照；恢复需 confirm=true，并在覆盖前另外快照当前数据库。', 't_backup_io', {'action': {'type': 'string', 'enum': ['snapshot', 'list', 'restore']}, 'scope': {'type': 'string', 'enum': ['main', 'tpl']}, 'snapshot': {'type': 'string'}, 'confirm': {'type': 'boolean'}}, ['action']),
+        ('backup_io', '建立或列出快照。恢复由用户在本机终端通过 --restore 确认。', 't_backup_io', {'action': {'type': 'string', 'enum': ['snapshot', 'list', 'restore']}, 'scope': {'type': 'string', 'enum': ['main', 'tpl']}, 'snapshot': {'type': 'string'}, 'confirm': {'type': 'boolean'}}, ['action']),
         ('day_start', '安排一次学习。minutes 是本次基础分钟；extension_minutes 是当日额外分钟，将与本次基础分钟相加，可用 0 撤回；lesson_only 可先只读讲解。', 't_day_start', daily_params, ['session_id']),
         ('lesson_get', '读取讲解。学习者确认读完传 completed=true；确认回看后，用 review_terms 提交本课到期术语。', 't_lesson_get',
          {'session_id': {'type': 'string'}, 'node_code': {'type': 'string'}, 'completed': {'type': 'boolean'},
@@ -50,7 +51,7 @@ def specs(env):
           'teaching': LESSON}, ['session_id', 'node_code', 'base_version', 'teaching']),
         ('hint_next', '要下一级提示：一次只给一级（H1→H2→H3），用完就说到头了。', 't_hint_next', {'task_id': {'type': 'string'}}, ['task_id']),
         ('explain', '给完整解析。给完必须换一道同考点新题，否则不算会。', 't_explain', {'task_id': {'type': 'string'}}, ['task_id']),
-        ('finish', '结算这一题。教练可提供 result 和可核对的 judge_reason 直接判分。只交答案会进入待复核。', 't_finish', {'task_id': {'type': 'string'}, 'result': {'type': 'string', 'enum': ['ok', 'partial', 'fail', 'undecidable']}, 'elapsed_s': {'type': 'integer', 'minimum': 0}, 'note': {'type': 'string'}, 'answer': {'type': 'string'}, 'judge_reason': {'type': 'string'}, 'judged_by': {'type': 'string'}, 'wrap_up': {'type': 'boolean'}}, ['task_id', 'result']),
+        ('finish', '提交原答案。带预设答案键时自动判分；开放题可由教练提交 result 和 judge_reason，或留待复核。', 't_finish', {'task_id': {'type': 'string'}, 'result': {'type': 'string', 'enum': ['ok', 'partial', 'fail', 'undecidable']}, 'elapsed_s': {'type': 'integer', 'minimum': 0}, 'note': {'type': 'string'}, 'answer': {'type': 'string'}, 'judge_reason': {'type': 'string'}, 'judged_by': {'type': 'string'}, 'wrap_up': {'type': 'boolean'}}, ['task_id']),
         ('week_report', '出周报卡：本周做题数、独立完成数、提示分布、最薄弱两处、下周建议。', 't_week_report', {'session_id': {'type': 'string'}}, ['session_id']),
         ('band_gate', '出过关卡：当前没过的阶段带、要过的项目、规则。', 't_band_gate', {'session_id': {'type': 'string'}}, ['session_id']),
         ('checkpoint_record', '记录当前阶段检查的学习者产物和逐项判定。每项给证据；缺证据用 undecidable。所有必填项有据通过才解锁下一阶段。', 't_checkpoint_record',

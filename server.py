@@ -3,6 +3,8 @@
 """MCP stdio transport and service lifecycle."""
 
 import argparse
+from contextlib import closing
+from math import isfinite
 import json
 import sys
 from pathlib import Path
@@ -28,7 +30,9 @@ def __getattr__(name):
 
 ROOT = Path(__file__).resolve().parent
 SERVER_NAME = "study-path-engine"
-SERVER_VERSION = "0.0.1-alpha"
+SERVER_VERSION = "0.0.2-alpha"
+MAX_MESSAGE_BYTES = 1_048_576
+MAX_NESTING = 64
 PROTOCOL_VERSION = "2025-11-25"
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-06-18", PROTOCOL_VERSION)
 
@@ -129,21 +133,70 @@ def handle(st, msg):
     return rpc_error(msg_id, -32601, "不支持的方法：%s" % method)
 
 
+def _reject_constant(_value):
+    raise ValueError("JSON 数值必须有限")
+
+
+def _finite_float(text):
+    value = float(text)
+    if not isfinite(value):
+        _reject_constant(text)
+    return value
+
+
+def _parse_message(line):
+    message = json.loads(line.decode("utf-8"), parse_constant=_reject_constant, parse_float=_finite_float)
+    stack = [(message, 0)]
+    while stack:
+        value, depth = stack.pop()
+        if depth > MAX_NESTING:
+            raise ValueError("JSON 嵌套过深")
+        if isinstance(value, dict):
+            stack.extend((item, depth + 1) for item in value.values())
+        elif isinstance(value, list):
+            stack.extend((item, depth + 1) for item in value)
+    return message
+
+
+def _process_message(st, msg, phase):
+    if not isinstance(msg, dict) or msg.get("jsonrpc") != "2.0" or not isinstance(msg.get("method"), str):
+        return handle(st, msg), phase
+    method, msg_id = msg["method"], msg.get("id")
+    if method == "notifications/initialized" and phase == "negotiated" and "id" not in msg:
+        return None, "ready"
+    if msg_id is None:
+        return None, phase
+    if method == "initialize":
+        if phase != "initial":
+            return rpc_error(msg_id, -32600, "连接已初始化"), phase
+        reply = handle(st, msg)
+        return reply, "negotiated" if "result" in reply else phase
+    if phase != "ready" and method != "ping":
+        return rpc_error(msg_id, -32002, "请先完成 MCP 初始化"), phase
+    return handle(st, msg), phase
+
+
 def serve(root, input_roots=()):
     load_schemas()
     store = Store(root, input_roots=input_roots)
     print("[%s] 服务就绪，数据目录 %s" % (SERVER_NAME, store.data_dir), file=sys.stderr)
+    phase = "initial"
+    stream = sys.stdin.buffer
     try:
-        for line in sys.stdin:
-            line = line.strip()
-            if not line:
+        while line := stream.readline(MAX_MESSAGE_BYTES + 1):
+            if len(line) > MAX_MESSAGE_BYTES:
+                while line and not line.endswith(b"\n"):
+                    line = stream.readline(MAX_MESSAGE_BYTES + 1)
+                send(rpc_error(None, -32700, "MCP 消息超过 1 MiB"))
+                continue
+            if not line.strip():
                 continue
             try:
-                msg = json.loads(line)
-            except json.JSONDecodeError as exc:
-                send(rpc_error(None, -32700, "JSON 解析失败：%s" % exc))
+                msg = _parse_message(line)
+            except (ValueError, UnicodeError, RecursionError):
+                send(rpc_error(None, -32700, "MCP 消息包含无效或过深的 JSON"))
                 continue
-            reply = handle(store, msg)
+            reply, phase = _process_message(store, msg, phase)
             if reply is not None:
                 send(reply)
     except KeyboardInterrupt:
@@ -154,12 +207,30 @@ def serve(root, input_roots=()):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="study-path MCP server")
-    parser.add_argument("--root", default=str(ROOT), help="数据根目录（其下建 data/）")
+    parser.add_argument("--root", default=str(ROOT if (ROOT / "verify_mvp.py").is_file()
+                                                 else Path.home() / ".study-path"), help="数据根目录（其下建 data/）")
     parser.add_argument("--input-root", action="append", default=[], help="允许读取的附加本地资料目录，可重复")
     parser.add_argument("--version", action="store_true")
+    maintenance = parser.add_mutually_exclusive_group()
+    maintenance.add_argument("--restore", metavar="SNAPSHOT", help="在本机终端交互确认后恢复备份")
+    maintenance.add_argument("--human-judge", nargs=3, metavar=("TASK_ID", "VERDICT", "REASON"),
+                             help="在本机终端交互确认后记录人工审核")
     args = parser.parse_args(argv)
     if args.version:
         print("%s %s" % (SERVER_NAME, SERVER_VERSION))
+        return 0
+    if args.restore or args.human_judge:
+        if not sys.stdin.isatty() or input("确认本机操作，请输入 YES：").strip() != "YES":
+            print("操作已取消，需要本机终端确认。", file=sys.stderr)
+            return 2
+        try:
+            with closing(Store(args.root, input_roots=args.input_root)) as store, store.operation():
+                result = store.restore(args.restore) if args.restore else store.judge_answer(
+                    *args.human_judge, human=True)
+        except (LookupError, ValueError, OSError, ToolError) as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        print(json.dumps(result, ensure_ascii=False))
         return 0
     serve(args.root, args.input_root)
     return 0

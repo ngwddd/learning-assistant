@@ -103,14 +103,17 @@ class FeatureTest(unittest.TestCase):
     # ------------------------------------------------------------ 证据适配器
     def test_manual_evidence_file(self):
         path = Path(self.st.data_dir) / "evidence.json"
-        path.write_text(json.dumps([{"kind": "score", "payload": {"pct": 87},
-                                     "confidence": 0.9}], ensure_ascii=False),
+        path.write_text(json.dumps([{"kind": "score", "payload": {"pct": 87}, "session_id": self.sid,
+                                     "node_code": "course", "observed_at": "2026-11-20T09:00:00+08:00",
+                                     "origin": "练习卷", "confidence": 0.9}], ensure_ascii=False),
                         encoding="utf-8")
         items = adapters.read_evidence(self.st, self.sid, ["score", "coros"])
         by_source = {i["source"]: i for i in items}
         self.assertTrue(by_source["manual"]["available"])
         self.assertEqual(by_source["manual"]["payload"]["pct"], 87)
         self.assertFalse(by_source["coros"]["available"])
+        other = self.st.session_open("其他课程", "其他课程")["session_id"]
+        self.assertFalse(adapters.read_evidence(self.st, other, ["score"])[0]["available"])
 
     def test_unknown_kind_is_not_an_error(self):
         items = adapters.read_evidence(self.st, self.sid, ["something_else"])

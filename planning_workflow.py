@@ -1,5 +1,7 @@
 """Publish a model draft and recover the learner-facing state without MCP dependencies."""
 
+from collections import Counter
+
 import cards
 from assessment_policy import assessment_needs_recompile, plan_goal_changed
 from coach import Coach
@@ -103,9 +105,13 @@ def learning_state(st, session, *, summary_only=False):
     stale_assessment = assessment_needs_recompile(goal, spec)
     action = _next_action(session["stage"], practice, status, stale_assessment or changed_goal)
     pending = coach.pending_for_scope(sid, practice)
+    mastery = coach.mastery(sid, spec)
     if summary_only:
         legacy_band = coach.current_band(sid) if practice is None else None
-        return _resume_summary(st, session, goal, active, practice, passed, pending, action, legacy_band)
+        summary = _resume_summary(st, session, goal, active, practice, passed, pending, action, legacy_band)
+        if mastery:
+            summary["mastery_counts"] = dict(Counter(item["status"] for item in mastery.values()))
+        return summary
     audit = (launch or {}).get("audit", {})
     risks = list(dict.fromkeys([*audit.get("risks", []), *status["warnings"]]))
     if changed_goal:
@@ -115,7 +121,7 @@ def learning_state(st, session, *, summary_only=False):
                                       "打开今天的学习任务。") if launch else "")
     return {"ok": True, "session_id": sid, "session": session, "goal": goal, "card": card,
             "path": {"path_id": active["id"], "version": active["version"], "spec": spec},
-            "practice": practice, "passed_nodes": passed,
+            "practice": practice, "passed_nodes": passed, "mastery": mastery,
             "next_action": action, "assessment_needs_recompile": stale_assessment,
             "goal_changed": changed_goal, "upgrade": status,
             "pending_judgments": [{"task_id": row["task_id"], "answer": row["answer"]}

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import cards
+from collections import Counter
 from datetime import timedelta
+from answer_verification import assurance
 from errors import ToolError
 from learning_policy import verified_attempt
 import learning_clock
@@ -120,6 +122,7 @@ class LearningReports:
             hint_mix=hint_mix, weak=weak, advice=advice)
         stats = {"total": total, "clean": clean, "h1": h1, "h2": h2,
                  "verified": verified, "pending_judge": pending, "self_report": self_reports,
+                 "assurance_counts": dict(Counter(assurance(a.get("evidence")) for a in week)),
                  "undecidable": undecidable}
         self.st.eval_save(sid, "weekly", {**stats, "delta": delta, "weakest": weak,
                                           "advice": advice, "week": self._progress(sid)})

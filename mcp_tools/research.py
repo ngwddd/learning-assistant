@@ -1,8 +1,10 @@
 """MCP handlers for research."""
 
+from pathlib import Path
+
 import adapters
 import feasibility
-from local_inputs import MAX_SCAN_ENTRIES, scan_inputs
+from local_inputs import MAX_SCAN_ENTRIES, open_checked, scan_inputs
 from errors import ToolError
 from .common import need, need_session
 
@@ -66,7 +68,7 @@ def t_source_dig(st, args):
         body_hit = []
         if f.suffix.lower() in text_ext and size < 4_000_000 and remaining_read:
             try:
-                with st.local_input(f).open("rb") as source:
+                with open_checked(st.local_input(f)) as source:
                     chunk = source.read(min(200_000, remaining_read))
                 remaining_read -= len(chunk)
                 head = chunk.decode("utf-8", errors="ignore").casefold()
@@ -91,14 +93,47 @@ def t_research_log(st, args):
     sid = need(args, "session_id")
     need_session(st, sid)
     dig_id = args.get("dig_id") or ""
-    if dig_id and not any(d["id"] == dig_id for d in st.digs(sid)):
+    scan = next((row for row in st.digs(sid) if row["id"] == dig_id), None) if dig_id else None
+    if dig_id and not scan:
         raise ToolError("E_NOTFOUND", "扫描记录不存在或属于其他会话。请用 source_dig 获取本会话的 dig_id；在线来源可省略它。")
+    sources = [_source_provenance(st, source, scan) for source in args.get("sources", [])]
     res = st.research_add(sid, need(args, "question"),
-                          args.get("findings") or [], args.get("sources") or [],
+                          args.get("findings") or [], sources,
                           args.get("conflicts") or [], args.get("decision") or "",
                           dig_id=dig_id)
     return {"ok": True, **res,
             "note": "调研留痕：出一版新路径之前，至少有这一条"}
+
+
+def _source_provenance(st, source, scan):
+    if not isinstance(source, dict):
+        return source
+    entry = {key: value for key, value in source.items() if key != "source_assurance"}
+    quote = entry.get("quote")
+    if quote is None:
+        return entry
+    if not isinstance(quote, str) or not 8 <= len(quote.strip()) <= 1000:
+        raise ToolError("E_SCHEMA", "调研引文需使用 8–1000 字符，并写明位置")
+    position = entry.get("locator")
+    if not isinstance(position, str) or not position.strip():
+        raise ToolError("E_SCHEMA", "有引文时须填写出处定位")
+    entry["source_assurance"] = "reported_quote"
+    path = entry.get("path")
+    if not scan or path not in scan["matched_paths"]:
+        return entry
+    try:
+        file = st.local_input(Path(scan["root"]) / path)
+        with open_checked(file) as stream:
+            content = stream.read(1_000_001)
+        if len(content) > 1_000_000:
+            raise ToolError("E_SCHEMA", "本地引文核对支持 1 MiB 以内的 UTF-8 文本")
+        text = content.decode("utf-8-sig")
+    except (OSError, UnicodeError) as exc:
+        raise ToolError("E_SCHEMA", "无法读取引文所在的 UTF-8 文本") from exc
+    if " ".join(quote.split()) not in " ".join(text.split()):
+        raise ToolError("E_SCHEMA", "在已扫描原文中找不到这段引文，请核对出处")
+    entry["source_assurance"] = "matched_local_quote"
+    return entry
 
 
 def t_research_list(st, args):

@@ -11,7 +11,7 @@ import tempfile
 import unittest
 import wave
 
-from e2e_mcp import Client
+from e2e_mcp import Client, restore_locally
 from test_tools import build_spec
 
 
@@ -1414,10 +1414,12 @@ class LearningMVPTest(unittest.TestCase):
         after = self.cli.ok("session_open", {"raw_goal": "测试恢复期间保留的数据"})["session_id"]
         err, denied = self.cli.call("backup_io", {"action": "restore", "snapshot": snapshot})
         self.assertEqual((err, denied["code"]), (True, "E_CONFLICT"))
-        restored = self.cli.ok("backup_io", {"action": "restore", "snapshot": snapshot, "confirm": True})
+        err, denied = self.cli.call("backup_io", {"action": "restore", "snapshot": snapshot, "confirm": True})
+        self.assertEqual((err, denied["code"]), (True, "E_CONFLICT"))
+        restored = restore_locally(self.root, snapshot)
         err, missing = self.cli.call("learning_state", {"session_id": after})
         self.assertEqual((err, missing["code"]), (True, "E_NOTFOUND"))
-        self.cli.ok("backup_io", {"action": "restore", "snapshot": restored["recovery_snapshot"], "confirm": True})
+        restore_locally(self.root, restored["recovery_snapshot"])
         self.assertEqual(self.cli.ok("learning_state", {"session_id": after})["session_id"], after)
 
 
@@ -1496,9 +1498,11 @@ class LearningMVPTest(unittest.TestCase):
 
     def test_mcp_negotiates_version_and_returns_equivalent_structured_results(self):
         for version in ("2025-06-18", "2025-11-25"):
+            self.close_client()
+            self.cli = Client(self.root)
             info = self.cli.rpc("initialize", {"protocolVersion": version})["result"]
             self.assertEqual(info["protocolVersion"], version)
-            self.assertEqual(info["serverInfo"]["version"], "0.0.1-alpha")
+            self.assertEqual(info["serverInfo"]["version"], "0.0.2-alpha")
         for name, args in [("learning_state", {"session_id": self.sid}), ("day_start", {"minutes": 4})]:
             result = self.cli.rpc("tools/call", {"name": name, "arguments": args})["result"]
             self.assertEqual(result["structuredContent"], json.loads(result["content"][0]["text"]))
@@ -1525,3 +1529,75 @@ class LearningMVPTest(unittest.TestCase):
         resolved = self.cli.ok("judge_answer", {**args, "task_id": obsolete, "verdict": "ok",
                                                  "reason": "核对草稿已标记两个重复项目"})
         self.assertEqual(resolved["judge"], "ok")
+
+
+    def test_answer_key_and_mastery_progress_use_distinct_timed_evidence(self):
+        self.prepare()
+        args = {"session_id": self.sid}
+        draft = spreadsheet_plan(self.sid)
+        draft["bands"] = draft["bands"][:1]
+        draft["bands"][0]["skills"] = draft["bands"][0]["skills"][:1]
+        tasks = [*draft["first_exercises"], {**draft["first_exercises"][0], "prompt": "把 8 元与 3 元相加。"}]
+        for task, expected in zip(tasks, ("22", "11")):
+            task.update(verification={"type": "numeric", "expected": expected, "tolerance": 0.01}, minutes=3)
+        draft["first_exercises"] = tasks
+        launched = self.cli.ok("plan_launch", draft)
+        first, second = launched["first_session"]["tasks"]
+        self.assertNotIn("verification", first)
+        self.assertEqual(first["verification_type"], "numeric")
+        missing = self.cli.ok("finish", {"task_id": first["id"], "result": "ok"})
+        self.assertEqual((missing["result"], missing["assurance"], missing["attempt_id"]),
+                         ("undecidable", "pending", None))
+        for task, answer in ((first, "22.005"), (second, "11")):
+            outcome = self.cli.ok("finish", {"task_id": task["id"], "result": "fail", "answer": answer})
+            self.assertEqual((outcome["result"], outcome["assurance"]), ("ok", "deterministic"))
+        self.assertEqual(outcome["mastery"]["status"], "independent")
+        err, denied = self.cli.call("judge_answer", {**args, "task_id": first["id"], "verdict": "fail",
+                                                    "reason": "换一种证据口径重新判题"})
+        self.assertEqual((err, denied["code"]), (True, "E_CONFLICT"))
+        with closing(sqlite3.connect(self.root / "data" / "study.db")) as db, db:
+            earlier = (date.today() - timedelta(days=2)).isoformat() + "T08:00:00"
+            db.execute("UPDATE attempt SET created_at=? WHERE session_id=?", (earlier, self.sid))
+        for role, answer, status in (("practice", "15", "delayed"), ("transfer", "18", "transfer")):
+            with closing(sqlite3.connect(self.root / "data" / "study.db")) as db, db:
+                db.execute("UPDATE review SET due_at=? WHERE session_id=?", (earlier, self.sid))
+            task = self.cli.ok("task_add", {**args, "node_code": "n01", "kind": "review", "practice_role": role,
+                                           "prompt": "另一种支出情境，合计应填多少？题号 " + answer,
+                                           "verification": {"type": "numeric", "expected": answer}})
+            outcome = self.cli.ok("finish", {"task_id": task["task_id"], "result": "ok", "answer": answer})
+            self.assertEqual(outcome["mastery"]["status"], status)
+        self.assertEqual(outcome["mastery"]["assurance"], ["deterministic"])
+
+    def test_verified_source_quote_is_tied_to_scanned_local_document(self):
+        args = {"session_id": self.sid}
+        materials = self.root / "materials"
+        materials.mkdir()
+        (materials / "source.txt").write_text("演示说明：每一行只记录一笔交易。", encoding="utf-8")
+        dig = self.cli.ok("source_dig", {**args, "root": str(materials), "keywords": ["演示说明"]})
+        entry = {"locator": "第 1 行", "path": "source.txt", "quote": "每一行只记录一笔交易"}
+        req = {**args, "dig_id": dig["dig_id"], "question": "交易登记练习", "sources": [entry]}
+        self.cli.ok("research_log", req)
+        row = self.cli.ok("research_list", args)["items"][0]
+        self.assertEqual(row["sources"][0]["source_assurance"], "matched_local_quote")
+        req["sources"] = [{**entry, "quote": "每一行记录十笔交易"}]
+        err, result = self.cli.call("research_log", req)
+        self.assertEqual((err, result["code"]), (True, "E_SCHEMA"))
+
+
+    def test_protocol_waits_for_initialized_notification_and_keeps_connection_usable(self):
+        self.close_client()
+        self.cli = Client(self.root)
+        proc = self.cli.proc
+
+        def raw(method, request_id):
+            message = {"jsonrpc": "2.0", "id": request_id, "method": method}
+            proc.stdin.write(json.dumps(message) + "\n")
+            proc.stdin.flush()
+            return json.loads(proc.stdout.readline())
+
+        self.assertEqual(raw("tools/list", 10)["error"]["code"], -32002)
+        self.assertIn("result", raw("initialize", 11))
+        self.assertEqual(raw("tools/list", 12)["error"]["code"], -32002)
+        self.cli.notify("notifications/initialized")
+        self.assertEqual(len(raw("tools/list", 13)["result"]["tools"]), 42)
+        self.assertIn("result", raw("ping", 14))

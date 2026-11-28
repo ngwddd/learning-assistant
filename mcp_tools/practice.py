@@ -43,7 +43,8 @@ def t_task_add(st, args):
                           args.get("kind", "new"), args.get("ref_answer", ""),
                           args.get("due_at", ""), hints=args.get("hints") or [],
                           task_kind=task_kind, samples=samples,
-                          est_minutes=float(args.get("est_minutes") or 0), assessment=args.get("assessment"))
+                          est_minutes=float(args.get("est_minutes") or 0), assessment=args.get("assessment"),
+                          verification=args.get("verification"), practice_role=args.get("practice_role", "practice"))
     except ValueError as exc:
         raise ToolError("E_CONFLICT", str(exc))
     out = {"ok": True, **res}
@@ -140,7 +141,7 @@ def t_finish(st, args):
     _require_current_task_plan(st, task_id)
     coach = Coach(st)
     try:
-        res = coach.finish(task_id, need(args, "result"),
+        res = coach.finish(task_id, args.get("result", "undecidable"),
                            int(args.get("elapsed_s", 0) or 0), args.get("note", ""),
                            answer=args.get("answer", ""),
                            judged_by=args.get("judged_by", "coach" if args.get("judge_reason", "").strip() else ""),
@@ -152,8 +153,11 @@ def t_finish(st, args):
     task = st.get_task(task_id)
     sid, code = task["session_id"], task["node_code"]
     res["node_passed"] = code in coach.passed_nodes(sid)
+    active = st.path_active(sid)
+    if active and active["spec"].get("launch"):
+        res["mastery"] = coach.mastery(sid, active["spec"]).get(code)
     if res["verdict"] == "本题过了" and not res["node_passed"]:
-        res["next"] = "本题达标。继续做同一能力点的另一道题，再确认是否掌握。"
+        res["next"] = "本题达标。继续做同一能力点的另一道题，确认是否达到本阶段的练习要求。"
     if args.get("wrap_up"):
         res["wrap_up"] = coach.wrap_up(sid)
     res["ok"] = True

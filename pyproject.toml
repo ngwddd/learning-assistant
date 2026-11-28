@@ -1,0 +1,59 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "study-path-assistant"
+version = "0.0.2a0"
+description = "Learning Assistant MCP and Skill"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+dependencies = []
+
+[project.scripts]
+study-path = "server:main"
+
+[project.urls]
+Repository = "https://github.com/ngwddd/learning-assistant"
+
+[tool.setuptools]
+packages = ["coaching", "mcp_tools", "storage", "schema", "skill", "skill.references"]
+py-modules = [
+    "adapters",
+    "answer_verification",
+    "artifact_files",
+    "assessment_policy",
+    "briefing",
+    "cards",
+    "checks",
+    "coach",
+    "course_content",
+    "domain_constants",
+    "domain_graph",
+    "errors",
+    "feasibility",
+    "learning_clock",
+    "learning_policy",
+    "lessons",
+    "local_inputs",
+    "measurement",
+    "path_compiler",
+    "plan_contracts",
+    "plan_upgrade",
+    "planner",
+    "planning_workflow",
+    "schema_catalog",
+    "server",
+    "store",
+    "study_schedule",
+    "teaching_policy",
+    "term_reviews",
+    "tools_registry",
+    "validate",
+]
+
+[tool.setuptools.package-data]
+schema = ["*.json"]
+skill = ["SKILL.md", "references/*.md"]

@@ -67,6 +67,14 @@ class Client:
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, encoding="utf-8", bufsize=1, env=env)
         self.seq = 0
+        self.proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 0, "method": "initialize",
+                                         "params": {"protocolVersion": "2025-11-25", "capabilities": {},
+                                                    "clientInfo": {"name": "example", "version": "1"}}}) + "\n")
+        self.proc.stdin.flush()
+        if "result" not in json.loads(self.proc.stdout.readline()):
+            raise RuntimeError("MCP 初始化失败")
+        self.proc.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
+        self.proc.stdin.flush()
 
     def call(self, name, args):
         self.seq += 1

@@ -1,15 +1,14 @@
 """Local artifact file operations used by registration and verification."""
 
 from hashlib import sha256
-from pathlib import Path
+from os import fstat
+from local_inputs import open_checked
 
 
 MAX_ARTIFACT_BYTES = 64 * 1024 * 1024
 
 
-def media_kind(path):
-    with Path(path).open("rb") as source:
-        head = source.read(32)
+def media_kind(head):
     if (head.startswith((b"fLaC", b"ID3")) or head[:4] == b"RIFF" and head[8:12] == b"WAVE"
             or head.startswith(b"OggS") and head[28:32] == b"Opus"):
         return "audio"
@@ -19,13 +18,24 @@ def media_kind(path):
     return None
 
 
-def file_sha256(path):
+def fingerprint(stream):
     digest = sha256()
     size = 0
-    with Path(path).open("rb") as source:
-        for chunk in iter(lambda: source.read(1 << 20), b""):
-            size += len(chunk)
-            if size > MAX_ARTIFACT_BYTES:
-                raise OSError("产物文件不能超过 64 MiB")
-            digest.update(chunk)
-    return digest.hexdigest()
+    before = fstat(stream.fileno())
+    head = b""
+    for chunk in iter(lambda: stream.read(1 << 20), b""):
+        if not size:
+            head = chunk[:32]
+        size += len(chunk)
+        if size > MAX_ARTIFACT_BYTES:
+            raise OSError("产物文件不能超过 64 MiB")
+        digest.update(chunk)
+    after = fstat(stream.fileno())
+    if before.st_size != size or after.st_size != size or before.st_mtime_ns != after.st_mtime_ns:
+        raise OSError("读取期间产物发生改变")
+    return digest.hexdigest(), size, media_kind(head)
+
+
+def file_fingerprint(path):
+    with open_checked(path) as source:
+        return fingerprint(source)

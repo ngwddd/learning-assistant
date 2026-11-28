@@ -2,6 +2,7 @@
 
 from pathlib import Path
 from stat import FILE_ATTRIBUTE_REPARSE_POINT, S_ISDIR, S_ISLNK, S_ISREG
+import os
 from os import scandir
 
 from errors import ToolError
@@ -72,3 +73,48 @@ def scan_inputs(root, excluded, limit):
                         break
         except OSError:
             continue
+
+
+def open_checked(path):
+    """Verify the opened handle before exposing bytes to callers."""
+    path = Path(path)
+    if os.name != "nt":
+        flags = os.O_RDONLY | os.O_NOFOLLOW
+        directory = os.open(path.anchor, flags | os.O_DIRECTORY)
+        try:
+            for part in path.parts[1:-1]:
+                child = os.open(part, flags | os.O_DIRECTORY, dir_fd=directory)
+                os.close(directory)
+                directory = child
+            fd = os.open(path.name, flags | os.O_NONBLOCK, dir_fd=directory)
+        finally:
+            os.close(directory)
+        stream = os.fdopen(fd, "rb")
+    else:
+        stream = path.open("rb")
+    try:
+        if not S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise OSError("只支持普通文件")
+        if os.name == "nt" and _windows_handle_path(stream) != os.path.normcase(str(path)):
+            raise OSError("资料打开时路径已变化")
+        return stream
+    except BaseException:
+        stream.close()
+        raise
+
+
+def _windows_handle_path(stream):
+    from ctypes import WinDLL, create_unicode_buffer, wintypes
+    from msvcrt import get_osfhandle
+
+    get_path = WinDLL("kernel32", use_last_error=True).GetFinalPathNameByHandleW
+    get_path.argtypes = (wintypes.HANDLE, wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD)
+    get_path.restype = wintypes.DWORD
+    buffer = create_unicode_buffer(32768)
+    size = get_path(get_osfhandle(stream.fileno()), buffer, len(buffer), 0)
+    if not 0 < size < len(buffer):
+        raise OSError("无法核对资料的实际路径")
+    result = buffer.value
+    # The Win32 API returns an extended DOS path. The requested local path uses DOS form.
+    prefix = chr(92) * 2 + "?" + chr(92)
+    return os.path.normcase(result.removeprefix(prefix))

@@ -35,14 +35,7 @@ def t_backup_io(st, args):
     elif action == "list":
         res = st.backups()
     elif action == "restore":
-        if not args.get("confirm"):
-            raise ToolError("E_CONFLICT", "恢复将替换当前库；核对快照名后传 confirm=true")
-        try:
-            res = st.restore(need(args, "snapshot"))
-        except LookupError as exc:
-            raise ToolError("E_NOTFOUND", str(exc)) from exc
-        except ValueError as exc:
-            raise ToolError("E_SCHEMA", str(exc)) from exc
+        raise ToolError("E_CONFLICT", "请由用户在本机终端运行 server.py --restore 快照名，并在终端确认")
     else:
         raise ToolError("E_SCHEMA", "action 只能是 snapshot / list / restore")
     res["ok"] = True

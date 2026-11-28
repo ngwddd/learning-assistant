@@ -2,9 +2,9 @@
 
 from hashlib import sha256
 import json
-from pathlib import Path
 
-from artifact_files import file_sha256, media_kind
+from artifact_files import file_fingerprint
+from local_inputs import open_checked
 from measurement import MAX_MEASUREMENT_BYTES, MEASUREMENT_REVISION, checkpoint_requires_recheck, evaluate
 
 from coach import Coach
@@ -106,12 +106,12 @@ def _validate_checkpoint_evidence(st, sid, band, body):
     for artifact_id, source_nodes in allowed.items():
         artifact = _stage_artifact(st, sid, band, artifact_id, source_nodes)
         try:
-            checksum = file_sha256(artifact["path"])
+            checksum, _, kind = file_fingerprint(artifact["path"])
         except OSError as exc:
             raise ToolError("E_CONFLICT", "产物不可读，请重新登记：%s" % artifact_id) from exc
         if checksum != artifact["sha256"]:
             raise ToolError("E_CONFLICT", "产物已变化，请重新登记：%s" % artifact_id)
-        verified[artifact_id] = artifact
+        verified[artifact_id] = kind
     for cid, kind in band["gate"].get("sensory_evidence", {}).items():
         item = results[cid]
         if item["status"] == "undecidable":
@@ -119,11 +119,7 @@ def _validate_checkpoint_evidence(st, sid, band, body):
         artifact_id = item.get("artifact_id") or submission_artifact
         if not artifact_id:
             raise ToolError("E_SCHEMA", "%s 需要登记并关联 %s 原始文件，或标记证据不足" % (cid, kind))
-        try:
-            actual = media_kind(verified[artifact_id]["path"])
-        except OSError as exc:
-            raise ToolError("E_CONFLICT", "无法读取原始产物") from exc
-        if actual != kind:
+        if verified[artifact_id] != kind:
             raise ToolError("E_SCHEMA", "%s 的原始文件格式与 %s 要求不符" % (cid, kind))
         item.update(artifact_id=artifact_id, source="manual_media_observation", media_kind=kind)
 
@@ -156,7 +152,7 @@ def _numeric_results(st, sid, band, args, rules):
                    if check.get("kind") == "numeric" for node in check.get("from_nodes", ())}
         record = _stage_artifact(st, sid, band, artifact_id, sources)
         try:
-            with Path(record["path"]).open("rb") as source:
+            with open_checked(record["path"]) as source:
                 blob = source.read(MAX_MEASUREMENT_BYTES + 1)
         except OSError as exc:
             raise ToolError("E_CONFLICT", "测量产物不可读，请重新登记") from exc

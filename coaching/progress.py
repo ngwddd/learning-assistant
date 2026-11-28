@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta
 import json
+
+from answer_verification import assurance
 
 from learning_policy import (
     PASS_HINT_MAX, assessment_tag_issue, checkpoint_requires_record, has_answer, has_observation, verified_attempt,
@@ -130,23 +133,57 @@ class LearningProgress:
         guided = bool((self.st.path_active(sid) or {}).get("spec", {}).get("launch"))
         return [a for a in attempts if verified_attempt(a) or (not guided and not self._pending(a))]
 
+    def _guided_assessments(self, sid, launch):
+        profile = launch.get("assessment_profile")
+        for attempt in self._attempts(sid):
+            if not verified_attempt(attempt) or assessment_tag_issue(
+                    profile, attempt.get("task_assessment"), attempt.get("task_prompt") or ""):
+                continue
+            grade = attempt.get("judge") or attempt["result"]
+            if attempt.get("node_code") and grade != "undecidable":
+                yield attempt, grade
+
+    def mastery(self, sid, spec):
+        """Expose retention evidence independently from the practice unlock threshold."""
+        launch = spec.get("launch")
+        if not launch:
+            return {}
+        observed = {}
+        for attempt, grade in self._guided_assessments(sid, launch):
+            node = attempt["node_code"]
+            if grade != "ok":
+                observed.pop(node, None)
+                continue
+            history = observed.setdefault(node, [])
+            if attempt["hint_level"] == 0 and not any(item["task_id"] == attempt["task_id"] for item in history):
+                history.append(attempt)
+
+        result = {}
+        for node in spec["nodes"]:
+            code = node["code"]
+            attempts = observed.get(code, [])
+            status = ("independent" if len(attempts) >= 2 else "initial" if code in observed else "unassessed")
+            delayed = False
+            if len(attempts) >= 2:
+                first = datetime.fromisoformat(attempts[0]["created_at"])
+                for attempt in attempts[1:]:
+                    if delayed and attempt["task_practice_role"] == "transfer":
+                        status = "transfer"
+                        break
+                    if datetime.fromisoformat(attempt["created_at"]) - first >= timedelta(hours=24):
+                        delayed = True
+                        status = "delayed"
+            result[code] = {"status": status, "independent_tasks": len(attempts),
+                            "assurance": sorted({assurance(attempt["evidence"]) for attempt in attempts})}
+        return result
+
     def _node_passed(self, sid):
         """节点算过：最后一次做对、提示 ≤1，且复习间隔已经 ≥3 天。"""
         active = self.st.path_active(sid)
         launch = (active or {}).get("spec", {}).get("launch")
         if launch:
-            profile = launch.get("assessment_profile")
             streak = {}
-            for attempt in self._attempts(sid):
-                if not verified_attempt(attempt):
-                    continue
-                if assessment_tag_issue(profile, attempt.get("task_assessment"), attempt.get("task_prompt") or ""):
-                    continue
-                grade = attempt.get("judge")
-                if not grade and attempt.get("evidence") == "coach_judged":
-                    grade = attempt["result"]
-                if not grade or grade == "undecidable":
-                    continue
+            for attempt, grade in self._guided_assessments(sid, launch):
                 code = attempt["node_code"]
                 if grade == "ok" and attempt["hint_level"] <= PASS_HINT_MAX:
                     streak.setdefault(code, set()).add(attempt["task_id"])

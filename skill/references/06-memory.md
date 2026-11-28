@@ -24,7 +24,7 @@
 ## 回滚
 
 1. `backup_io(action="list")` 看有哪些快照。
-2. `backup_io(action="restore", snapshot="<核对过的快照名>", confirm=true)`。
+2. 由用户在本机终端执行 `python server.py --root <数据目录> --restore <核对过的快照名>` 并输入 YES。
 3. 恢复后重读会话，确认阶段与路径。保存回执里的 `recovery_snapshot`，需要撤销这次恢复时可用。
 
 注意：回滚是**整库替换**，回滚点之后写的东西会消失。回滚前先跟用户说清楚。

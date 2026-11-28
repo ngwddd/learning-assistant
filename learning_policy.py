@@ -33,6 +33,8 @@ def has_answer(value):
 
 
 def verified_attempt(attempt):
+    if attempt.get("evidence") == "deterministic":
+        return bool(has_answer(attempt.get("answer"))) and attempt.get("result") in ("ok", "fail")
     reason = has_observation(attempt.get("judge_reason"))
     if attempt.get("judge"):
         return has_answer(attempt.get("answer")) and reason

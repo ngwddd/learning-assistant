@@ -175,6 +175,10 @@ def migrate_main(conn):
         # 一道题默认产 1 份可判定样本；大题（12 个 SKU / 10 个场景）显式写
         conn.execute(
             "ALTER TABLE task ADD COLUMN samples INTEGER NOT NULL DEFAULT 1")
+    if "verification" not in cols:
+        conn.execute("ALTER TABLE task ADD COLUMN verification TEXT")
+    if "practice_role" not in cols:
+        conn.execute("ALTER TABLE task ADD COLUMN practice_role TEXT")
     if "assessment" not in cols:
         conn.execute("ALTER TABLE task ADD COLUMN assessment TEXT")
     ncols = {r[1] for r in conn.execute("PRAGMA table_info(note)").fetchall()}

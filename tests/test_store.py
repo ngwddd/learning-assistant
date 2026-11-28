@@ -292,3 +292,15 @@ class StoreTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RestoreValidationTest(unittest.TestCase):
+    def test_incompatible_snapshot_preserves_active_database(self):
+        with tempfile.TemporaryDirectory() as root, closing(Store(root)) as store:
+            store.template_io("save", key="keep", body={"retained": True})
+            snapshot = store.snapshot("tpl")
+            with closing(sqlite3.connect(snapshot["path"])) as bad, bad:
+                bad.execute("ALTER TABLE template RENAME COLUMN created_at TO old_created_at")
+            with self.assertRaisesRegex(ValueError, "表结构"):
+                store.restore(snapshot["snapshot"])
+            self.assertEqual(store.template_io("load", key="keep")["body"], {"retained": True})

@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import uuid
+from contextlib import closing
+from tempfile import TemporaryDirectory
+from storage.schema import MAIN_DDL, TPL_DDL, migrate_main, migrate_tpl
 from pathlib import Path
 import learning_clock
 
@@ -48,22 +52,24 @@ class BackupRecords:
              "gate", "task", "attempt", "review", "eval"}
             if scope == "main" else {"template", "tpl_review"}
         )
-        source = sqlite3.connect(src.resolve().as_uri() + "?mode=ro", uri=True)
+        target = self.main if scope == "main" else self.tpl
+        ddl, migrate = (MAIN_DDL, migrate_main) if scope == "main" else (TPL_DDL, migrate_tpl)
         try:
-            healthy = source.execute("PRAGMA quick_check").fetchone()[0] == "ok"
-            tables = {row[0] for row in source.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-            if not healthy or not required <= tables:
-                raise ValueError("快照损坏或与目标库类型不符：%s" % name)
-            recovery = self.snapshot(scope)["snapshot"]
-            source.backup(self.main if scope == "main" else self.tpl)
+            with TemporaryDirectory(prefix="restore-", dir=self.backup_dir) as stage:
+                with closing(sqlite3.connect(src.resolve().as_uri() + "?mode=ro", uri=True)) as source, \
+                     closing(sqlite3.connect(str(Path(stage) / "candidate.sqlite"))) as candidate, \
+                     closing(sqlite3.connect(":memory:")) as reference:
+                    _check_database(source, required)
+                    source.backup(candidate)
+                    migrate(candidate)
+                    reference.executescript(ddl)
+                    migrate(reference)
+                    _check_database(candidate, _tables(reference), reference)
+                    recovery = self.snapshot(scope)["snapshot"]
+                    # SQLite commits the destination only when the backup completes.
+                    candidate.backup(target)
         except sqlite3.DatabaseError as exc:
-            raise ValueError("无法读取或还原快照：%s" % name) from exc
-        finally:
-            source.close()
-        if scope == "main":
-            self._migrate_main()
-        else:
-            self._migrate_tpl()
+            raise ValueError("无法读取、迁移或还原快照：%s" % name) from exc
         return {"restored": name, "scope": scope, "recovery_snapshot": recovery}
 
     def table_names(self, scope: str = "main"):
@@ -71,3 +77,31 @@ class BackupRecords:
         return sorted(r[0] for r in conn.execute(
             "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
         ).fetchall())
+
+
+def _tables(conn):
+    return {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+            if not row[0].startswith("sqlite_")}
+
+
+def _check_database(conn, required, reference=None):
+    if conn.execute("PRAGMA integrity_check").fetchone()[0] != "ok" or not required <= _tables(conn):
+        raise ValueError("快照损坏或与目标库类型不符")
+    if reference is None:
+        return
+    if conn.execute("PRAGMA foreign_key_check").fetchone():
+        raise ValueError("快照含无效的数据引用")
+    for name in required:
+        expected = {row[1]: (row[2], row[5]) for row in reference.execute("PRAGMA table_info(" + name + ")")}
+        actual = {row[1]: (row[2], row[5]) for row in conn.execute("PRAGMA table_info(" + name + ")")}
+        if any(actual.get(column) != definition for column, definition in expected.items()):
+            raise ValueError("快照表结构不兼容：" + name)
+    queries = ("SELECT spec FROM path", "SELECT constraints FROM goal") if "path" in required else (
+        "SELECT body FROM template",)
+    for query in queries:
+        for (value,) in conn.execute(query):
+            try:
+                if value is not None and not isinstance(json.loads(value), dict):
+                    raise ValueError()
+            except (ValueError, TypeError, RecursionError) as exc:
+                raise ValueError("快照路径、目标或模板含不可读数据") from exc

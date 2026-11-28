@@ -13,7 +13,7 @@ description: 把用户的一句学习目标和可选资料编成有讲解、例�
 
 ## 学习与续学
 
-- 续学先找回会话，再用 `learning_state(session_id=..., summary_only=true)`。用一句话告诉用户当前学到哪，再做 `next_step`。若有待复核答案，依据题面和作答补全判分与理由。用户要看整条路径时读取完整状态。日常用 `day_start` 取讲解、练习和到期术语。收到 `next_step` 时拿它续接当前动作；复核前核对题面和学习者原答案。学习者确认回看后，用 `lesson_get(review_terms=[...])` 记录。
+- 续学先找回会话，再用 `learning_state(session_id=..., summary_only=true)`。用一句话告诉用户当前学到哪，再做 `next_step`。若有待复核答案，依据题面和作答补全判分与理由。用户要看整条路径时读取完整状态。日常用 `day_start` 取讲解、练习和到期术语。收到 `next_step` 时拿它续接当前动作；复核前核对题面和学习者原答案。可客观核对的短答案题应在出题时配置 verification。用 mastery 区分当天独立完成、隔至少 24 小时复测和后续迁移。学习者确认回看后，用 `lesson_get(review_terms=[...])` 记录。
 - 讲解读完可用 `lesson_get(completed=true)` 记录。用 `finish` 交答案或记教练判分。用户需要提示时使用 `hint_next`，完成解析后可以换一道同能力的题检验迁移。
 - 阶段练习完成后用 `band_gate` 取检查，按实际作答或产物调用 `checkpoint_record`。听觉或视觉判据先登记原件，再依据实际听到或看到的现象记录结果。证据不足时保留待确认。阶段检查未通过时，按 `checkpoint.remedial_nodes` 为对应能力点补练，再复测。最后按回执走完复盘和结课。
 - 需要更改路径时，读取当前 `base_version` 并提交新版草案。继续沿用已有能力的编号和名称。旧版需复核时可用 `plan_upgrade_preview`。

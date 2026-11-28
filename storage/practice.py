@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+from answer_verification import assurance, check_answer, validate_key
 from errors import ToolError
 from learning_policy import PENDING_PER_NODE, budget_seconds, has_answer, has_observation, verified_attempt
 from domain_constants import TASK_KINDS
@@ -13,14 +14,15 @@ class PracticeRecords:
     def task_add(self, sid: str, node_code: str, prompt: str, kind: str = "new",
                  ref_answer: str = "", due_at: str = "", hints=None,
                  task_kind: str = "solve", samples: int = 1,
-                 est_minutes: float = 0, assessment=None) -> dict:
+                 est_minutes: float = 0, assessment=None, verification=None, practice_role="practice") -> dict:
         with self.main:
             self.main.execute("BEGIN IMMEDIATE")
             return self._task_add(sid, node_code, prompt, kind, ref_answer, due_at,
-                                  hints, task_kind, samples, est_minutes, assessment)
+                                  hints, task_kind, samples, est_minutes, assessment, verification, practice_role)
 
     def _task_add(self, sid, node_code, prompt, kind="new", ref_answer="", due_at="",
-                  hints=None, task_kind="solve", samples=1, est_minutes=0, assessment=None):
+                  hints=None, task_kind="solve", samples=1, est_minutes=0, assessment=None,
+                  verification=None, practice_role="practice"):
         """hints 是 [H1, H2, H3] 三级提示，只给方向不给答案。
 
         task_kind 是题型（solve/build/debug/judge/explain），和 kind（new/review）分开：
@@ -28,6 +30,7 @@ class PracticeRecords:
         samples 是这道题**真的能产出几份可判定样本**（如「12 个 SKU」=12）。
         门的 n_min 只能靠题上写的 samples 累加，不许在 check 里凭空乘一个系数。
         """
+        validate_key(verification)
         if task_kind not in TASK_KINDS:
             raise ValueError("task_kind 只能是 %s 之一" % " / ".join(TASK_KINDS))
         if isinstance(samples, bool) or not isinstance(samples, int) or samples < 1:
@@ -46,11 +49,12 @@ class PracticeRecords:
         tid = nid("k")
         self.main.execute(
             "INSERT INTO task(id, session_id, node_code, kind, task_kind, samples, prompt,"
-            " ref_answer, hint1, hint2, hint3, due_at, state, created_at, est_minutes, assessment)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            " ref_answer, hint1, hint2, hint3, due_at, state, created_at, est_minutes, assessment, verification, practice_role)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (tid, sid, node_code, kind, task_kind, samples, prompt, ref_answer,
              h[0], h[1], h[2], due_at or now(), "pending", now(),
-             float(est_minutes or 0), _json(assessment) if assessment else None),
+             float(est_minutes or 0), _json(assessment) if assessment else None,
+             _json(verification) if verification else None, practice_role),
         )
         return {"task_id": tid, "node_code": node_code, "kind": kind,
                 "est_minutes": float(est_minutes or 0),
@@ -151,12 +155,7 @@ class PracticeRecords:
                     judge_reason: str = "") -> dict:
         if result not in ("ok", "partial", "fail", "undecidable"):
             raise ValueError("result 只能是 ok / partial / fail / undecidable（证据不足）")
-        if judged_by == "coach" and not has_observation(judge_reason):
-            raise ToolError("E_SCHEMA", "教练判分须单独填写可核对的观察理由 judge_reason，说明答案或产物满足了什么")
-        checks = [{"id": "overall", "status": result, "evidence": judge_reason.strip()}] if judged_by == "coach" else []
         aid = nid("a")
-        evidence = ("coach_judged" if judged_by == "coach" else
-                    "pending-judge" if has_answer(answer) else "self-report")
         with self.main:
             self.main.execute("BEGIN IMMEDIATE")
             task = self.get_task(task_id)
@@ -164,6 +163,23 @@ class PracticeRecords:
                 raise LookupError("题目不存在：%s" % task_id)
             if task["state"] != "pending":
                 raise ToolError("E_CONFLICT", "这道题已经结算，请用新题复测或用 judge_answer 补充判定")
+            rule = _load(task.get("verification"))
+            if rule:
+                result, judge_reason = check_answer(rule, answer)
+                if result == "undecidable":
+                    return {"attempt_id": None, "result": result, "assurance": "pending", "evidence": "missing",
+                            "next_action": "provide_evidence", "review_interval_days": None,
+                            "hint_level": int(task.get("hint_used") or 0), "checks": [], "checks_total": 0,
+                            "budget_charge_s": 0, "time_is_estimated": False, "verification_note": judge_reason}
+                evidence = "deterministic"
+            elif judged_by == "coach":
+                if not has_observation(judge_reason):
+                    raise ToolError("E_SCHEMA", "教练判分须单独填写可核对的观察理由 judge_reason，说明答案或产物满足了什么")
+                evidence = "coach_judged"
+            else:
+                evidence = "pending-judge" if has_answer(answer) else "self-report"
+            checks = ([{"id": "overall", "status": result, "evidence": judge_reason.strip()}]
+                      if evidence in ("coach_judged", "deterministic") else [])
             sid = task["session_id"]
             level = max(int(task.get("hint_used") or 0), hint_level or 0)
             attempted_at = now()
@@ -180,7 +196,7 @@ class PracticeRecords:
         next_action = "new_task" if result == "ok" else "retry_same_node"
         if evidence == "pending-judge":
             next_action = "judge_answer"
-        return {"attempt_id": aid, "next_action": next_action,
+        return {"attempt_id": aid, "next_action": next_action, "result": result, "assurance": assurance(evidence),
                 "review_interval_days": interval, "hint_level": level, "evidence": evidence,
                 "checks_total": len(checks), "checks": checks,
                 "budget_charge_s": budget_seconds(elapsed_s, task.get("est_minutes")),
@@ -254,7 +270,7 @@ class PracticeRecords:
     def attempts(self, sid: str):
         """带上所属节点和题目口径，支持归因与当前考试进度判定。"""
         rows = self.main.execute(
-            "SELECT a.*, t.node_code, t.prompt AS task_prompt, t.assessment AS task_assessment"
+            "SELECT a.*, t.node_code, t.prompt AS task_prompt, t.assessment AS task_assessment, t.practice_role AS task_practice_role"
             " FROM attempt a LEFT JOIN task t ON t.id = a.task_id"
             " WHERE a.session_id=? ORDER BY a.created_at, a.rowid", (sid,)
         )
@@ -266,7 +282,7 @@ class PracticeRecords:
             (sid, now()),
         ).fetchall()]
 
-    def judge_answer(self, task_id: str, verdict: str, reason: str, checks=None) -> dict:
+    def judge_answer(self, task_id: str, verdict: str, reason: str, checks=None, *, human=False) -> dict:
         """对最近一次作答做判定。这是「验算」的落点：谁判、判什么、凭什么。"""
         if verdict not in ("ok", "partial", "fail", "undecidable"):
             raise ValueError("verdict 只能是 ok / partial / fail / undecidable")
@@ -283,14 +299,16 @@ class PracticeRecords:
                 (task_id,)).fetchone()
             if not row:
                 raise KeyError("这道题还没有作答记录")
+            if row["evidence"] == "deterministic" or (row["evidence"] == "human_review" and not human):
+                raise ValueError("已有系统或人工判分记录")
             if not has_answer(row["answer"]):
                 raise ValueError("这道题没有交有效答案，判卷没有依据 —— 先让学习者提交作答")
             if not has_observation(reason):
                 raise ValueError("复核要记录具体的判定理由")
             self.main.execute(
                 "UPDATE attempt SET judge=?, judge_reason=?, judge_checks=?,"
-                " evidence='judged', result=? WHERE id=?",
-                (verdict, reason, _json(checks), verdict, row["id"]))
+                " evidence=?, result=? WHERE id=?",
+                (verdict, reason, _json(checks), "human_review" if human else "judged", verdict, row["id"]))
             node = row["node_code"]
             sid = row["session_id"]
             if node and (verdict != row["result"] or not row["judge"]):
@@ -306,7 +324,7 @@ class PracticeRecords:
                         self._bump_review(sid, node, attempt["result"], attempt["hint_level"], attempt["created_at"])
         passed = [c["id"] for c in checks if c.get("passed")]
         return {"attempt_id": row["id"], "judge": verdict, "reason": reason,
-                "answer_chars": len(row["answer"] or ""),
+                "answer_chars": len(row["answer"] or ""), "assurance": "human_review" if human else "model_review",
                 "checks_total": len(checks), "checks_passed": passed, "checks": checks,
                 "note": "判定依据已留痕：%d 项记录" % len(checks)}
 
@@ -314,6 +332,6 @@ class PracticeRecords:
         rows = self.main.execute(
             "SELECT a.*, t.node_code, t.prompt, t.assessment FROM attempt a JOIN task t ON t.id=a.task_id"
             " WHERE a.session_id=? AND (a.judge IS NULL OR a.judge='')"
-            " AND TRIM(COALESCE(a.answer, ''))<>'' AND COALESCE(a.evidence, '')<>'coach_judged'"
+            " AND TRIM(COALESCE(a.answer, ''))<>'' AND COALESCE(a.evidence, '') NOT IN ('coach_judged','deterministic','human_review')"
             " ORDER BY a.created_at, a.rowid", (sid,)).fetchall()
         return [dict(r) for r in rows if has_answer(r["answer"])]

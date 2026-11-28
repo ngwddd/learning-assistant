@@ -1,6 +1,6 @@
 # 学习助手
 
-**Alpha 0.0.1** · MCP + Skill · Python + SQLite
+**Alpha 0.0.2** · MCP + Skill · Python + SQLite
 
 把一句学习目标和可选资料变成一条可以持续学习的路径。模型负责查资料、写讲解、安排示例和练习。MCP 保存课程、学习进度和判定记录。
 
@@ -13,6 +13,8 @@
 3. 对模型说一句学习目标。比如「我想学会用表格做一份月度支出汇总，每次能学 15 分钟」。有课本、样例或参考文件时，可以一起提供。
 4. 下次说「继续上次的学习」，模型可用 `learning_state` 找回课程和进度。
 
+也可运行 `python -m pip install .`，然后用 `study-path --root <数据目录>` 启动。安装包内包含 JSON Schema 和 Skill。
+
 ## Alpha 范围
 
 - 一句话开课，支持可选资料、分阶段路径和首次学习安排。
@@ -20,4 +22,8 @@
 - 支持阶段检查、量化观测复算、学习记录和 SQLite 快照。
 - 通过模型客户端使用。音频与图片的内容判断由具备相应能力的模型或人工完成。
 
+源码采用 MIT 许可证，见 [LICENSE](LICENSE)。
+
 运行 `python -X utf8 verify_mvp.py`，在隔离数据库中验收。模块职责见[代码结构](docs/COUPLING.md)。
+
+[Alpha 0.0.2 发布说明](docs/ALPHA-0.0.2.md)

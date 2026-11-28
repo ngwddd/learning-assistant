@@ -161,6 +161,14 @@ BAND_SCHEMA = {
     },
 }
 
+ANSWER_VERIFICATION = {
+    "type": "object", "additionalProperties": False, "required": ["type", "expected"],
+    "properties": {"type": {"enum": ["numeric", "exact"]},
+                   "expected": {**TEXT, "maxLength": 256},
+                   "tolerance": {"type": "number", "minimum": 0, "maximum": 1000000}},
+}
+PRACTICE_ROLE = {"type": "string", "enum": ["practice", "transfer"]}
+
 EXERCISE_SCHEMA = {
     "type": "object",
     "required": ["node_code", "prompt", "minutes", "reference", "hints"],
@@ -170,7 +178,7 @@ EXERCISE_SCHEMA = {
         "minutes": {"type": "integer", "minimum": 1},
         "hints": {"type": "array", "items": TEXT},
         "task_kind": {"type": "string", "enum": list(TASK_KINDS)},
-        "assessment": ASSESSMENT_TAGS,
+        "assessment": ASSESSMENT_TAGS, "verification": ANSWER_VERIFICATION, "practice_role": PRACTICE_ROLE,
         "terms": {"type": "array", "items": TEXT, "description": "本题实际要用的已讲术语"},
     },
 }

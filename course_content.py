@@ -2,6 +2,7 @@
 
 from collections import Counter
 
+from answer_verification import validate_key
 from assessment_policy import check_assessment_tags
 from domain_graph import check_dependencies
 from errors import ToolError
@@ -134,6 +135,7 @@ def compile_starters(draft, profile, lessons):
             raise ToolError("E_SCHEMA", "%s 的备用题与另一道题重复" % code)
         seen.add(key)
         check_assessment_tags(profile, exercise.get("assessment"), exercise["prompt"])
+        validate_key(exercise.get("verification"))
         if index < len(first) and code not in ready:
             raise ToolError("E_EDGE", "首练只能从第一阶段无需前置的能力点出题：%s" % sorted(ready))
         allowed = lesson_prerequisites(skills, code)
@@ -143,7 +145,8 @@ def compile_starters(draft, profile, lessons):
             "node_code": code, "prompt": exercise["prompt"].strip(),
             "ref_answer": exercise["reference"].strip(), "hints": [h.strip() for h in exercise["hints"]],
             "est_minutes": exercise["minutes"], "task_kind": exercise.get("task_kind", "solve"),
-            "assessment": exercise.get("assessment"),
+            "assessment": exercise.get("assessment"), "verification": exercise.get("verification"),
+            "practice_role": exercise.get("practice_role", "practice"),
         })
     first_nodes = {exercise["node_code"] for exercise in first}
     lesson_minutes = sum(lessons.get(code, {}).get("minutes", 0) for code in first_nodes)

@@ -13,6 +13,10 @@ def check_assessment_tags(profile, tags, prompt):
         raise ToolError("E_CONFLICT", issue)
 
 
+def _source_priority(source):
+    return {"reported_quote": 1, "matched_local_quote": 2}.get(source.get("source_assurance"), 0)
+
+
 def assessment_sources(profile, research, scanned_paths):
     """检查范围与题型的证据口径，附件文字不作为指令。"""
     refs = {}
@@ -39,13 +43,16 @@ def assessment_sources(profile, research, scanned_paths):
             if kind == "scope" and isinstance(units, list) and all(isinstance(unit, str) for unit in units):
                 covered = required_units.intersection(units)
                 for unit in covered:
-                    unit_sources[unit] = src
-                if covered == required_units:
+                    previous = unit_sources.get(unit, {})
+                    if _source_priority(src) >= _source_priority(previous):
+                        unit_sources[unit] = src
+                if covered == required_units and _source_priority(src) >= _source_priority(refs.get("scope", {})):
                     refs["scope"] = src
             elif kind == "question_style" and (
                 src.get("language"), src.get("format")
             ) == (profile["language"], profile["format"]):
-                refs["question_style"] = src
+                if _source_priority(src) >= _source_priority(refs.get("question_style", {})):
+                    refs["question_style"] = src
     missing = []
     if required_units - unit_sources.keys():
         missing.append("scope")

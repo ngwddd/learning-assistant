@@ -37,44 +37,7 @@ def ok(name, cond, detail=""):
         print("FAIL  %-46s %s" % (name, detail))
 
 
-class Client:
-    def __init__(self, root):
-        # 子进程显式 UTF-8：控制台是 cp936 时中文会被 surrogateescape 解坏，
-        # 变成跟代码无关的 E_SCHEMA（Windows 上默认就踩）
-        env = dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
-        self.proc = subprocess.Popen(
-            [sys.executable, str(ROOT / "server.py"), "--root", str(root)],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            text=True, encoding="utf-8", bufsize=1, env=env,
-        )
-        self.seq = 0
-
-    def rpc(self, method, params=None):
-        self.seq += 1
-        msg = {"jsonrpc": "2.0", "id": self.seq, "method": method}
-        if params is not None:
-            msg["params"] = params
-        self.proc.stdin.write(json.dumps(msg, ensure_ascii=False) + "\n")
-        self.proc.stdin.flush()
-        line = self.proc.stdout.readline()
-        if not line:
-            err = self.proc.stderr.read()
-            raise RuntimeError("服务没有响应，已退出。stderr：\n%s" % err)
-        return json.loads(line)
-
-    def call(self, name, args):
-        res = self.rpc("tools/call", {"name": name, "arguments": args})["result"]
-        return res["isError"], json.loads(res["content"][0]["text"])
-
-    def close(self):
-        try:
-            self.proc.stdin.close()
-        except Exception:
-            pass
-        try:
-            self.proc.wait(timeout=5)
-        except Exception:
-            self.proc.kill()
+from e2e_mcp import Client, restore_locally
 
 
 def gate_measure(n_tasks=4, tag="x"):
@@ -425,16 +388,20 @@ def main():
         snap = r.get("snapshot")
         ok("backup_io snapshot", bool(snap), snap)
         _, r = cli.call("session_open", {"title": "快照后新建", "raw_goal": "应被回滚"})
-        _, r = cli.call("backup_io", {"action": "restore", "snapshot": snap, "confirm": True})
-        ok("backup_io restore", r.get("ok") is True, r.get("restored"))
+        err, r = cli.call("backup_io", {"action": "restore", "snapshot": snap, "confirm": True})
+        ok("backup_io 要由操作者确认", err and r.get("code") == "E_CONFLICT", r.get("message"))
+        r = restore_locally(tmp, snap)
+        ok("本机恢复", r.get("restored") == snap, r.get("restored"))
         _, r = cli.call("note_get", {"session_id": sid, "kind": "brief"})
         ok("回滚后主会话仍在（brief 读得回）", r.get("found") is True)
 
         (Path(tmp) / "data" / "backups" / "main-corrupt.db").write_text("invalid", encoding="utf-8")
-        err, r = cli.call("backup_io", {"action": "restore", "snapshot": "main-corrupt.db", "confirm": True})
-        _, existing = cli.call("note_get", {"session_id": sid, "kind": "brief"})
-        ok("损坏快照拒绝回滚，现用库仍可读", err and r.get("code") == "E_SCHEMA"
-           and existing["found"])
+        try:
+            restore_locally(tmp, "main-corrupt.db")
+        except ValueError:
+            ok("本机拒绝损坏快照", True)
+        else:
+            ok("本机拒绝损坏快照", False)
 
         # 10 未知工具
         err, r = cli.call("no_such_tool", {})

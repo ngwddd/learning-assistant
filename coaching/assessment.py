@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import cards
 import csv
-from artifact_files import file_sha256
+from io import TextIOWrapper
+from artifact_files import fingerprint
+from local_inputs import open_checked
 from errors import ToolError
 
 
@@ -143,17 +145,19 @@ class BandAssessment:
             if not path.is_file():
                 return {**item, "verdict": "missing"}
             item["present"] = True
-            actual = file_sha256(path)
-            expected = expected or record["sha256"]
-            if actual != record["sha256"] or actual != expected:
-                mismatch = record["sha256"] if actual != record["sha256"] else expected
-                return {**item, "verdict": "hash_mismatch", "expected": mismatch[:12], "actual": actual[:12]}
-            if columns:
-                with path.open(encoding="utf-8-sig", newline="") as source:
-                    headers = next(csv.reader(source, strict=True), [])
-                missing = [name for name in columns if name not in {value.strip() for value in headers}]
-                if missing:
-                    return {**item, "verdict": "missing_column", "missing": missing[:6]}
+            with open_checked(path) as stream:
+                actual, _, _ = fingerprint(stream)
+                expected = expected or record["sha256"]
+                if actual != record["sha256"] or actual != expected:
+                    mismatch = record["sha256"] if actual != record["sha256"] else expected
+                    return {**item, "verdict": "hash_mismatch", "expected": mismatch[:12], "actual": actual[:12]}
+                if columns:
+                    stream.seek(0)
+                    with TextIOWrapper(stream, encoding="utf-8-sig", newline="") as source:
+                        headers = next(csv.reader(source, strict=True), [])
+                    missing = [name for name in columns if name not in {value.strip() for value in headers}]
+                    if missing:
+                        return {**item, "verdict": "missing_column", "missing": missing[:6]}
         except FileNotFoundError:
             return {**item, "verdict": "missing"}
         except (OSError, UnicodeError, csv.Error, ToolError):

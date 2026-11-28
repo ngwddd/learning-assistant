@@ -31,6 +31,13 @@ import cards  # noqa: E402
 CHECKS = []
 
 
+def restore_locally(root, snapshot):
+    from contextlib import closing
+    from store import Store
+    with closing(Store(root)) as store, store.operation():
+        return store.restore(snapshot)
+
+
 def expect(name, cond, detail=""):
     CHECKS.append((name, bool(cond), detail))
     print(("  ✓ " if cond else "  ✗ ") + name + ("  " + detail if detail else ""))
@@ -53,7 +60,12 @@ class Client:
             text=True, encoding="utf-8", bufsize=1, env=env)
         self.seq = 0
 
+    ready = False
+
     def rpc(self, method, params=None):
+        if not self.ready and method not in ("initialize", "ping"):
+            self.rpc("initialize", {"protocolVersion": "2025-11-25", "capabilities": {},
+                                    "clientInfo": {"name": "test-client", "version": "1"}})
         self.seq += 1
         msg = {"jsonrpc": "2.0", "id": self.seq, "method": method}
         if params is not None:
@@ -63,7 +75,15 @@ class Client:
         line = self.proc.stdout.readline()
         if not line:
             raise RuntimeError("服务无响应：\n" + self.proc.stderr.read())
-        return json.loads(line)
+        reply = json.loads(line)
+        if method == "initialize" and "result" in reply:
+            self.notify("notifications/initialized")
+            self.ready = True
+        return reply
+
+    def notify(self, method):
+        self.proc.stdin.write(json.dumps({"jsonrpc": "2.0", "method": method}) + "\n")
+        self.proc.stdin.flush()
 
     def call(self, name, args):
         reply = self.rpc("tools/call", {"name": name, "arguments": args})
@@ -255,7 +275,7 @@ def main():
         snap = cli.ok("backup_io", {"action": "snapshot", "scope": "main"})
         cli.ok("template_io", {"action": "save", "key": "e2e/basics",
                                "body": {"bands": 3}, "notes": "验收"})
-        cli.ok("backup_io", {"action": "restore", "snapshot": snap["snapshot"], "confirm": True})
+        restore_locally(tmp, snap["snapshot"])
         tpl = cli.ok("template_io", {"action": "load", "key": "e2e/basics"})
         expect("回滚主库不影响模板区", tpl["body"]["bands"] == 3)
         second = cli.ok("path_compile", {"session_id": sid, "spec": spec})
