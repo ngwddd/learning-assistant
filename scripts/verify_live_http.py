@@ -4,8 +4,13 @@ import argparse
 import json
 import os
 from urllib.parse import urlsplit
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 from uuid import uuid4
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, request, file, code, message, headers, target):
+        return None
 
 
 def main():
@@ -21,11 +26,13 @@ def main():
     if not token:
         parser.error("请在环境变量设置测试工作区访问令牌 STUDY_WEB_SMOKE_TOKEN")
 
+    opener = build_opener(NoRedirect())
+
     def post(path, data):
         request = Request(args.base_url.rstrip("/") + "/v1/" + path, data=json.dumps(data).encode(),
                           headers={"Content-Type": "application/json", "Idempotency-Key": uuid4().hex,
                                    "Authorization": "Bearer " + token})
-        with urlopen(request, timeout=125) as response:
+        with opener.open(request, timeout=125) as response:
             return json.load(response)
 
     goal = ("我想练习把一周里买书和早餐的支出记到电子表格，每笔一行。"
