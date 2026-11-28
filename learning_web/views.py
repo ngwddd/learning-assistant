@@ -33,6 +33,8 @@ def _path(value):
 def _day(value):
     return {**_pick(value, "ok minutes estimated_minutes remaining_daily_minutes quota next_action"),
             "warnings": _strings(value.get("warnings", [])),
+            **({"next_task": _pick(value["next_task"], "node_code kind assessment_purpose practice_role minutes")}
+               if value.get("next_task") else {}),
             "tasks": [_pick(t, "id node_code prompt task_kind verification_type due_at") for t in value.get("tasks", [])],
             "lessons": [lesson(row) for row in value.get("lessons", [])]}
 
@@ -50,11 +52,15 @@ def _state(value):
         result["path"] = _path(value["path"]) if value["path"] else None
     if value.get("graduation_validity"):
         result["graduation_validity"] = _pick(value["graduation_validity"], "status")
+    if value.get("mastery_gaps"):
+        result["mastery_gaps"] = {code: _pick(item, "current required") for code, item in value["mastery_gaps"].items()}
     if value.get("practice"):
         practice = value["practice"]
         result["practice"] = {**_pick(practice, "band_code complete checkpoint_ready"),
                               "ready_nodes": _strings(practice.get("ready_nodes", [])),
-                              "review_nodes": _strings(practice.get("review_nodes", []))}
+                              "review_nodes": _strings(practice.get("review_nodes", [])),
+                              "mastery_practice": {code: _pick(item, "current required available available_at purpose practice_role")
+                                                   for code, item in practice.get("mastery_practice", {}).items()}}
     if value.get("current_stage"):
         result["current_stage"] = _pick(value["current_stage"], "code name")
     if value.get("ready_nodes"):
@@ -74,7 +80,7 @@ def _state(value):
 
 
 def public_result(route, value):
-    if route.startswith(("knowledge/", "memory/")) or route in {
+    if route.startswith(("knowledge/", "memory/", "model/")) or route in {
         "learning/next_exercise", "learning/hint", "learning/gate", "learning/sources",
         "learning/week", "learning/checkpoint", "learning/graduate", "plans/history",
         "plans/replan", "plans/restore_preview", "plans/apply_replan", "plans/cancel_replan",
@@ -120,7 +126,8 @@ def _usage(value):
 
 def _phase2(route, value):
     info = _pick(value, "ok stage path_id version status complete draft_id base_version expires cancelled "
-                        "task_id hint text label exhausted level answer source_status revision_id assessment_origin")
+                        "task_id hint text label exhausted level answer source_status revision_id assessment_origin mode "
+                        "requests metered_tokens estimated_cost_usd active past_deadline capacity call_limit token_limit")
     for key in ("usage", "alignment_usage"):
         if key in value:
             info[key] = _usage(value[key])
@@ -138,7 +145,12 @@ def _phase2(route, value):
         diff = value["diff"]
         info["diff"] = {"kept": _strings(diff["kept"]), "removed": _strings(diff["removed"]),
                         "added": [_pick(row, "code name") for row in diff["added"]],
-                        "remaining_minutes_delta": diff["remaining_minutes_delta"]}
+                        "remaining_minutes_delta": diff["remaining_minutes_delta"],
+                        **_pick(diff, "before_remaining after_remaining")}
+        for field in ("recovered_evidence", "recheck", "completed_kept", "unbudgeted_checkpoints"):
+            info["diff"][field] = _strings(diff.get(field, []))
+        for field in ("kept_details", "removed_details"):
+            info["diff"][field] = [_pick(row, "code name") for row in diff.get(field, [])]
     if value.get("band"):
         info["band"] = _pick(value["band"], "code name")
     if value.get("checkpoint"):

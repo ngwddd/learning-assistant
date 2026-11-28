@@ -1,0 +1,42 @@
+"use strict";
+
+function stableBody(value) {
+  if (Array.isArray(value)) return value.map(stableBody);
+  if (value && typeof value === "object") {
+    return Object.fromEntries(Object.keys(value).sort().map(key => [key, stableBody(value[key])]));
+  }
+  return value;
+}
+
+async function requestHash(value) {
+  const bytes = new TextEncoder().encode(JSON.stringify(stableBody(value)));
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
+const readOnlyRoutes = new Set(["learning/state", "memory/list", "plans/history", "learning/sources",
+  "knowledge/intent", "model/status"]);
+
+async function workspaceNamespace(token) {
+  return "study-web:" + await requestHash(token);
+}
+
+async function requestKey(path, data, token, logicalId) {
+  if (readOnlyRoutes.has(path)) return {key: "", completed() {}};
+  if (logicalId) return {key: logicalId, completed() {}};
+  const scope = await workspaceNamespace(token);
+  const fingerprint = await requestHash([path, data]);
+  const cacheKey = scope + ":request:" + fingerprint;
+  let key = sessionStorage.getItem(cacheKey);
+  if (!key) {
+    key = crypto.randomUUID();
+    sessionStorage.setItem(cacheKey, key);
+  }
+  return {key, completed() { sessionStorage.removeItem(cacheKey); }};
+}
+
+function uncertainResponse(status, code) {
+  return [408, 429, 500, 502, 503, 504].includes(status) || code === "E_MODEL_BUSY";
+}
+
+if (typeof module !== "undefined") module.exports = {stableBody, requestKey, uncertainResponse, workspaceNamespace};

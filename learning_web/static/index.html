@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>学习助手</title>
 <link rel="stylesheet" href="/app.css">
+<script defer src="/requests.js"></script>
 <script defer src="/app.js"></script>
 </head>
 <body>
@@ -17,7 +18,8 @@
   <section class="hero" aria-labelledby="main-title">
     <h1 id="main-title">今天想学什么？</h1>
     <div class="modes" role="group" aria-label="学习方式">
-      <button type="button" data-mode="answer" aria-pressed="true">了解</button>
+      <button type="button" data-mode="auto" aria-pressed="true">自动</button>
+      <button type="button" data-mode="answer" aria-pressed="false">了解</button>
       <button type="button" data-mode="explore" aria-pressed="false">探索</button>
       <button type="button" data-mode="learn" aria-pressed="false">学会</button>
       <button type="button" data-mode="memory" aria-pressed="false">记住</button>
@@ -25,8 +27,8 @@
     <form id="entry" class="entry">
       <label class="sr-only" for="question">问题、学习目标或记忆卡片</label>
       <textarea id="question" rows="3" required placeholder="例如，二细和三细有什么区别？"></textarea>
-      <label id="material-row" hidden>学习资料<textarea id="materials" rows="2" maxlength="3000" placeholder="粘贴相关资料片段"></textarea></label>
-      <div class="entry-actions"><button type="submit" id="go">获取答案</button></div>
+      <label id="material-row">学习资料<textarea id="materials" rows="2" maxlength="3000" placeholder="粘贴相关资料片段"></textarea></label>
+      <div class="entry-actions"><button type="submit" id="go">继续</button></div>
     </form>
     <p id="status" class="status" role="status" aria-live="polite"></p>
     <section id="result" aria-label="学习内容" class="result" hidden></section>
@@ -35,6 +37,10 @@
     <section>
       <div class="section-heading"><h2>最近学习</h2><button id="refresh" type="button" class="quiet">刷新</button></div>
       <ul id="recent" class="plain-list"></ul>
+    </section>
+    <section>
+      <div class="section-heading"><h2>模型用量</h2><button id="usage" type="button" class="quiet">查看</button></div>
+      <p id="usage-info" class="line-note"></p>
     </section>
     <section>
       <div class="section-heading"><h2>记忆卡片</h2><button id="cards" type="button" class="quiet">查看</button></div>

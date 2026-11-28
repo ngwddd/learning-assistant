@@ -5,12 +5,14 @@ from contextlib import closing
 from copy import deepcopy
 from decimal import Decimal
 from pathlib import Path
+from socket import create_connection
 from tempfile import TemporaryDirectory
-from threading import Event
+from threading import Event, Thread
 import unittest
 
 from errors import ToolError
 from learning_web.application import Application
+from learning_web.http import make_server
 from learning_web.provider import Generation
 from store import Store
 from tests.test_phase1_http import FixtureModel, running
@@ -27,6 +29,9 @@ class WebModel(FixtureModel):
             value = deepcopy(sample.value)
             if task == "replan_segment":
                 value["bands"][0]["name"] = "应用：核对月度账单"
+                value["bands"][0]["checkpoint"].update(minutes=3, retest_minutes=2)
+                value["bands"][0]["skills"][0]["requires"] = ["n02"]
+                value = {"bands": value["bands"]}
             else:
                 base = value["bands"][0]
                 for n, title, dependency in ((2, "按类别核对支出", "n01"), (3, "整理季度记录", "n02"),
@@ -42,7 +47,7 @@ class WebModel(FixtureModel):
             value = {"aligned": self.aligned, "reason": "以本节实际知识点核对题目"}
         elif task == "practice_question":
             self.exercise_no += 1
-            labels = ("图书与便当", "车费与文具", "衣物与打印")
+            labels = ("图书与便当", "车费与文具", "衣物与打印", "水费与物业", "家居与电费")
             value = {"prompt": f"整理{labels[self.exercise_no - 1]}两笔独立支出，分别是7元和8元，合计多少？",
                      "reference": "两项相加得到十五元", "hints": ["找出两笔金额", "分别列出两项", "合计后核对"],
                      "minutes": 2, "answer_type": "numeric", "expected": "15"}
@@ -122,6 +127,18 @@ class Phase2Test(unittest.TestCase):
                 self.assertEqual(latest["B2"]["practice_evidence"], checks["B2"]["practice_evidence"])
                 snapshot = store.snapshot()
                 self.assertEqual(store.restore(snapshot["snapshot"])["scope"], "main")
+            new_code = next(node["code"] for node in state["path"]["spec"]["nodes"] if node["code"] not in
+                            {"n01", "n02", "n03", "n04"})
+            self.assertIn(["n02", new_code], state["path"]["spec"]["edges"])
+            expect(call, "learning/lesson", {**scope, "node_code": new_code, "completed": True})
+            v2_attempts = []
+            for _ in range(2):
+                tid = expect(call, "learning/next_exercise", {**scope, "node_code": new_code})["task_id"]
+                result = expect(call, "learning/submit", {**scope, "task_id": tid, "answer": "15"})
+                v2_attempts.append(result["attempt_id"])
+            checkpoint = expect(call, "learning/checkpoint", {**scope, "band_code": "B5",
+                                "submission": "分两行汇总本月水费和物业费用，并逐笔对照原始账单。"})
+            self.assertEqual(checkpoint["status"], "pass")
             restore = expect(call, "plans/restore_preview", {**scope, "version": 1})
             cancelled = expect(call, "plans/cancel_replan", {"draft_id": restore["draft_id"]})
             self.assertTrue(cancelled["cancelled"])
@@ -130,6 +147,68 @@ class Phase2Test(unittest.TestCase):
             expect(call, "plans/apply_replan", {"draft_id": restore["draft_id"]})
             history = expect(call, "plans/history", scope)
             self.assertEqual([row["version"] for row in history["versions"]], [3, 2, 1])
+            restore = expect(call, "plans/restore_preview", {**scope, "version": 2})
+            self.assertIn("B5", restore["diff"]["recovered_evidence"])
+            restored = expect(call, "plans/apply_replan", {"draft_id": restore["draft_id"]})
+            with closing(Store(Path(root) / "alpha")) as store:
+                latest = store.checkpoint_results(sid, restored["path_id"])
+                self.assertEqual(latest["B5"]["practice_evidence"][new_code], v2_attempts)
+                _, completed = store.lesson_snapshot(sid, restored["path_id"])
+                self.assertIn(new_code, completed)
+                self.assertEqual([row["id"] for row in store.attempts(sid)], first_attempts + v2_attempts)
+                snapshot = store.snapshot()
+                self.assertEqual(store.restore(snapshot["snapshot"])["scope"], "main")
+
+    def test_mastery_gap_remains_actionable_after_last_checkpoint(self):
+        model = WebModel()
+        generate = model.generate
+
+        def single_band(task, instructions, context, schema, **options):
+            result = generate(task, instructions, context, schema, **options)
+            if task == "course_plan":
+                result.value["bands"] = result.value["bands"][:1]
+            elif task == "practice_question" and context["assessment_purpose"] == "transfer":
+                result.value.update(transfer_context="为社区活动核对跨类别预算",
+                                    transfer_criterion="独立列出活动的两类开支并核对分项合计")
+            return result
+
+        model.generate = single_band
+        with TemporaryDirectory() as root, running(root, model) as call:
+            sid = expect(call, "goals/open", {"raw_goal": "学会分类记账"})["session_id"]
+            scope = {"session_id": sid}
+            expect(call, "goals/confirm", {**scope, "terminal": "独立分类记账", "constraints": {"required_mastery": "transfer"}})
+            draft = expect(call, "plans/generate", scope)
+            path = expect(call, "plans/publish", {"draft_id": draft["draft_id"]})
+            expect(call, "learning/lesson", {**scope, "node_code": "n01", "completed": True})
+            first = path["first_session"]["tasks"][0]["id"]
+            second = expect(call, "learning/next_exercise", {**scope, "node_code": "n01"})["task_id"]
+            for tid in (first, second):
+                expect(call, "learning/submit", {**scope, "task_id": tid, "answer": "15"})
+            expect(call, "learning/checkpoint", {**scope, "band_code": "B1",
+                   "submission": "分别核对书籍和交通费，逐行记录类别与金额。"})
+            progress = expect(call, "learning/state", scope)
+            self.assertTrue(progress["practice"]["complete"])
+            self.assertIn("n01", progress["mastery_gaps"])
+            self.assertFalse(progress["practice"]["mastery_practice"]["n01"]["available"])
+            with closing(Store(Path(root) / "alpha")) as store:
+                with store.main:
+                    store.main.execute("UPDATE attempt SET created_at=datetime(created_at, '-2 days') WHERE session_id=?", (sid,))
+            exercise = {**scope, "node_code": "n01", "review": True}
+            self.assertEqual(expect(call, "learning/day", scope)["next_task"]["kind"], "review")
+            delayed = expect(call, "learning/next_exercise", exercise)["task_id"]
+            expect(call, "learning/submit", {**scope, "task_id": delayed, "answer": "15"})
+            self.assertEqual(expect(call, "learning/state", scope)["practice"]["mastery_practice"]["n01"]["purpose"],
+                             "transfer")
+            transfer = expect(call, "learning/next_exercise", exercise)["task_id"]
+            with closing(Store(Path(root) / "alpha")) as store:
+                task = store.get_task(transfer)
+                self.assertEqual(task["practice_role"], "transfer")
+                self.assertIn("分项合计", task["problem_context"])
+            expect(call, "learning/submit", {**scope, "task_id": transfer, "answer": "15"})
+            self.assertEqual(expect(call, "learning/state", scope).get("mastery_gaps", {}), {})
+            expect(call, "learning/week", scope)
+            expect(call, "learning/gate", scope)
+            expect(call, "learning/graduate", scope)
 
     def test_bad_alignment_refuses_draft_and_knowledge_does_not_open_course(self):
         model = WebModel()
@@ -183,6 +262,49 @@ class Phase2Test(unittest.TestCase):
             status, data = request.result(timeout=5)
             self.assertEqual(status, 200)
             self.assertEqual(expect(call, "knowledge/answer", args, key="same"), data)
+            with closing(Store(Path(root) / "alpha")) as store:
+                self.assertEqual(store.main.execute("SELECT SUM(requests) FROM web_model_run").fetchone()[0], 1)
+
+    def test_server_close_waits_for_disconnected_model_handler(self):
+        started, release, stopped = Event(), Event(), Event()
+
+        class DelayedModel(WebModel):
+            def generate(self, *args, **options):
+                started.set()
+                if not release.wait(10):
+                    raise TimeoutError()
+                return super().generate(*args, **options)
+
+        with TemporaryDirectory() as root:
+            token = "a" * 40
+            server = make_server(("127.0.0.1", 0), root, {"alpha": token}, provider=DelayedModel())
+            acceptor = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02})
+            acceptor.start()
+
+            def close_server():
+                server.shutdown()
+                server.server_close()
+                stopped.set()
+
+            closer = Thread(target=close_server)
+            try:
+                body = b'{"question":"disconnect test"}'
+                headers = ("POST /v1/knowledge/answer HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                           f"Authorization: Bearer {token}\r\nIdempotency-Key: wait-close\r\n"
+                           f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n").encode()
+                with create_connection(server.server_address, timeout=5) as client:
+                    client.sendall(headers + body)
+                    self.assertTrue(started.wait(5))
+                closer.start()
+                self.assertFalse(stopped.wait(0.15))
+            finally:
+                release.set()
+                if closer.ident is None:
+                    closer.start()
+                closer.join(10)
+                acceptor.join(10)
+            self.assertTrue(stopped.is_set())
+            self.assertFalse(acceptor.is_alive())
             with closing(Store(Path(root) / "alpha")) as store:
                 self.assertEqual(store.main.execute("SELECT SUM(requests) FROM web_model_run").fetchone()[0], 1)
 

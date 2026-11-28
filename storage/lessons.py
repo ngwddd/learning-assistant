@@ -2,7 +2,8 @@
 
 from errors import ToolError
 from teaching_policy import TERM_PACING_FIELDS, validate_lesson_text, validate_term_pacing
-from storage.common import _load, transaction
+from storage.common import _json, _load, transaction
+from storage.history import node_identity
 
 
 class LessonRecords:
@@ -31,22 +32,28 @@ class LessonRecords:
             if body.get("path_id") == path_id:
                 yield row["kind"], body, row["created_at"]
 
-    def _carry_lesson_progress(self, sid, active, new_path_id, new_spec):
+    def _carry_lesson_progress(self, sid, active, new_path_id, new_spec, *, seen=None):
         overrides, completed = self.lesson_snapshot(sid, active["id"])
         prior = {**active["spec"].get("lessons", {}), **overrides}
-        previous_names = {node["code"]: node["name"] for node in active["spec"]["nodes"]}
-        names = {node["code"]: node["name"] for node in new_spec["nodes"]}
+        previous = {node["code"]: node_identity(node) for node in active["spec"]["nodes"]}
+        current = {node["code"]: node_identity(node) for node in new_spec["nodes"]}
         unchanged = {code for code, lesson in new_spec.get("lessons", {}).items()
-                     if lesson == prior.get(code) and names[code] == previous_names.get(code)}
+                     if lesson == prior.get(code) and current[code] == previous.get(code)}
         if not unchanged & completed:
             return
+        seen = set() if seen is None else seen
         for kind, body, recorded_at in list(self.lesson_events(sid, active["id"])):
             if body["node_code"] not in unchanged:
                 continue
             updated = {**body, "path_id": new_path_id}
             if kind == "lesson_completed":
                 updated["budget_charge_s"] = 0
-            self._insert_eval(sid, kind, updated, recorded_at=recorded_at)
+                identity = (kind, body["node_code"])
+            else:
+                identity = (kind, body["node_code"], body.get("date"), _json(body.get("terms", [])))
+            if identity not in seen:
+                seen.add(identity)
+                self._insert_eval(sid, kind, updated, recorded_at=recorded_at)
 
     def record_term_reviews(self, sid, path_id, code, terms, date):
         return self._insert_eval(sid, "term_review", {

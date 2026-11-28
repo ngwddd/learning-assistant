@@ -11,6 +11,11 @@ def session_minutes(weekly_hours, sessions_per_week):
     return max(1, ceil(weekly_hours * 60 / sessions_per_week)) if weekly_hours else 30
 
 
+def planned_minutes(bands):
+    """Band hours already include first assessment and retest when scheduled."""
+    return round(sum(band["hours"] for band in bands) * 60)
+
+
 def course_timing(goal, draft, planned_minutes, first_work):
     weekly = goal["hours_week"]
     daily = daily_cap(goal["constraints"])

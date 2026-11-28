@@ -12,7 +12,7 @@ from course_content import (
 from errors import ToolError
 from teaching_policy import validate_term_pacing
 from plan_contracts import PLAN_CONTRACT_VERSION
-from study_schedule import course_timing
+from study_schedule import course_timing, planned_minutes
 
 
 def build_plan(sid, goal, draft, research, scanned_paths=None):
@@ -28,13 +28,13 @@ def build_plan(sid, goal, draft, research, scanned_paths=None):
     lessons = compile_lessons(draft, resources)
     starters, first_work = compile_starters(draft, profile, lessons)
     draft = estimate_skill_minutes(draft, lessons, starters)
-    nodes, bands, edges, skill_minutes, assessment_minutes, unscheduled_checks = compile_bands(draft)
+    nodes, bands, edges, _skill_minutes, assessment_minutes, unscheduled_checks = compile_bands(draft)
     validate_term_pacing(nodes, lessons)
     required = goal["constraints"].get("required_criteria", [])
     check_required_coverage(required, bands)
     validate_checkpoint_alignment(bands, lessons, {node["code"]: node["name"] for node in nodes})
     guidelines = guideline_metadata(draft, goal["constraints"])
-    time_plan = course_timing(goal, draft, skill_minutes + assessment_minutes, first_work)
+    time_plan = course_timing(goal, draft, planned_minutes(bands), first_work)
     source_backed = bool(refs) or bool(resources and any(row["sources"] and row["findings"] for row in research))
     spec = {
         "version": "1.0", "session_id": sid,

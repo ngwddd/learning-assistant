@@ -66,3 +66,7 @@ dialog input { margin: .5rem 0 .8rem; }
 .header-actions { display: flex; gap: .5rem; }
 :root[data-theme="dark"] { color-scheme: dark; --fg: #f3f3f2; --muted: #b9b9b6; --line: #454545; --paper: #171717; --surface: #232323; }
 :root[data-theme="dark"] button:not(.quiet):not([data-mode]) { color: #171717; }
+
+.result fieldset { margin: .75rem 0; border: 1px solid var(--line); border-radius: .3rem; }
+.result fieldset label { display: flex; gap: .5rem; align-items: center; margin: .2rem 0; }
+.result fieldset input { width: auto; }

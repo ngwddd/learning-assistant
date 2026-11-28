@@ -17,8 +17,14 @@ from .provider import DeepSeekResponses, OpenAIResponses
 
 _MAX_BODY = 65536
 _LOG = logging.getLogger(__name__)
+
+
+class LearningHTTPServer(ThreadingHTTPServer):
+    # Close waits for in-flight request handlers before a workspace is removed.
+    daemon_threads = False
+    block_on_close = True
 _ASSETS = {"/": ("index.html", "text/html"), "/app.css": ("app.css", "text/css"),
-           "/app.js": ("app.js", "text/javascript")}
+           "/app.js": ("app.js", "text/javascript"), "/requests.js": ("requests.js", "text/javascript")}
 
 
 def make_server(address, root, credentials, *, provider=None, origins=(), call_limit=25, token_limit=250_000,
@@ -68,7 +74,10 @@ def make_server(address, root, credentials, *, provider=None, origins=(), call_l
                 self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type, Idempotency-Key")
             self.end_headers()
             if body:
-                self.wfile.write(body)
+                try:
+                    self.wfile.write(body)
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                    pass
 
         def do_GET(self):
             asset = _ASSETS.get(self.path)
@@ -123,7 +132,7 @@ def make_server(address, root, credentials, *, provider=None, origins=(), call_l
                 status, data = 500, {"ok": False, "code": "E_INTERNAL"}
             self._response(status, data)
 
-    server = ThreadingHTTPServer(address, Handler)
+    server = LearningHTTPServer(address, Handler)
     if tls_context is not None:
         try:
             server.socket = tls_context.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)

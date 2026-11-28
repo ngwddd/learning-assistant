@@ -3,11 +3,14 @@
 from copy import deepcopy
 from hashlib import sha256
 
+from coach import Coach
 from errors import ToolError
 from path_compiler import compile_path
 from planner import build_plan
+from planning_workflow import _current_assessment_research
 from storage.common import _json, _load
-from study_schedule import course_timing
+from storage.history import path_versions, reusable_checkpoints
+from study_schedule import course_timing, planned_minutes
 from .requirements import need_session, require_current_plan
 
 
@@ -18,10 +21,62 @@ def history(store, sid):
 
 
 def waterline(store, sid):
-    tables = ("task", "attempt", "eval", "manual_pass", "review", "research", "goal")
+    tables = ("task", "attempt", "eval", "manual_pass", "review", "research", "goal",
+              "note", "dig", "artifact", "term", "node", "edge")
     rows = [[tuple(row) for row in store.main.execute(
         f"SELECT * FROM {table} WHERE session_id=? ORDER BY rowid", (sid,))] for table in tables]
-    return sha256(_json([store.get_session(sid)["stage"], rows]).encode()).hexdigest()
+    active = store.path_active(sid)
+    return sha256(_json([store.get_session(sid), active, rows, current_research(store, sid)]).encode()).hexdigest()
+
+
+def current_research(store, sid):
+    scans = {row["id"]: row for row in store.digs(sid)}
+    return _current_assessment_research(store, store.research_list(sid), scans)
+
+
+def _estimate_remaining(bands, closed):
+    return planned_minutes([band for band in bands if band["code"] not in closed])
+
+
+def model_context(store, sid, active, anchor, chosen, instruction):
+    """ReplanContext includes task-level summaries and verified references without raw answers."""
+    spec = active["spec"]
+    goal = store.goal_get(sid)
+    coach = Coach(store)
+    mastery = coach.mastery(sid, spec)
+    closed = coach._closed_bands(sid, active)
+    overrides, read = store.lesson_snapshot(sid, active["id"])
+    lessons = {**spec.get("lessons", {}), **overrides}
+    preferred = sorted(spec["nodes"], key=lambda item: item["band"] != anchor)
+    nodes = [{
+        "id": node["code"], "band": node["band"], "ability": node["name"][:160],
+        "practice": node.get("desc", "")[:220], "prerequisites": node["requires"],
+        "read": node["code"] in read, "mastery": mastery.get(node["code"], {}).get("status", "unassessed"),
+        "successful_independent_tasks": mastery.get(node["code"], {}).get("independent_tasks", 0),
+        "lesson_summary": lessons.get(node["code"], {}).get("explanation", "")[:240],
+    } for node in preferred[:36]]
+    weak = [{"node": row["node_code"], "result": row["result"], "question": row["task_prompt"][:180],
+             "feedback": (row.get("judge_reason") or "")[:160]} for row in reversed(store.attempts(sid))
+            if row["result"] in ("fail", "partial", "undecidable") and row.get("task_prompt")][:8]
+    research = []
+    for item in reversed(current_research(store, sid)):
+        for source in item["sources"]:
+            if isinstance(source, dict) and source.get("source_sha256") and source.get("quote"):
+                research.append({"locator": str(source.get("locator") or "")[:120],
+                                 "quote": source["quote"][:360], "verified_at": source.get("source_verified_at")})
+    check_minutes = sum((band["gate"].get("minutes") or 0) + (band["gate"].get("retest_minutes") or 0)
+                        for band in spec["bands"] if band["code"] not in closed)
+    constraints = goal["constraints"]
+    return {"goal": {"terminal": goal["terminal"], "deadline": goal["deadline"], "hours_per_week": goal["hours_week"]},
+            "constraints": {key: constraints[key] for key in ("daily_minutes", "daily_cap_min", "baseline",
+                                                               "required_mastery") if key in constraints},
+            "anchor": anchor, "instruction": instruction,
+            "scope": [{"code": band["code"], "name": band["name"], "replace": band["code"] in chosen,
+                       "checkpoint_closed": band["code"] in closed, "criterion": band["gate"].get("rubric", [])[:4]}
+                      for band in spec["bands"]],
+            "nodes": nodes, "omitted_node_count": max(0, len(preferred) - len(nodes)), "recent_gaps": weak,
+            "remaining_minutes": _estimate_remaining(spec["bands"], closed), "remaining_checkpoint_minutes": check_minutes,
+            "sources": research[:5], "teaching_mode": spec["launch"].get("teaching_mode", "guided")}
 
 
 def active_plan(store, sid):
@@ -62,6 +117,16 @@ def merge_replacement(store, sid, active, anchor, chosen, segment):
     # The segment is validated as a course first. The combined path is validated again before applying.
     if goal["constraints"].get("assessment_profile") or goal["constraints"].get("required_criteria"):
         raise ToolError("E_CONFLICT", "正式考核路径请使用现有课程版本升级入口")
+    segment = deepcopy(segment)
+    segment_skills = [skill for band in segment["bands"] for skill in band["skills"]]
+    local_codes = {skill["code"] for skill in segment_skills}
+    insert = next(i for i, band in enumerate(spec["bands"]) if band["code"] in chosen)
+    earlier_codes = {code for band in spec["bands"][:insert] for code in band["nodes"]}
+    external = {}
+    for skill in segment_skills:
+        dependencies = skill.get("requires", [])
+        external[skill["code"]] = [code for code in dependencies if code not in local_codes and code in earlier_codes]
+        skill["requires"] = [code for code in dependencies if code not in external[skill["code"]]]
     replacement, _ = build_plan(sid, goal, segment, [])
     old_codes = {node["code"] for node in spec["nodes"]}
     version = active["version"] + 1
@@ -77,7 +142,7 @@ def merge_replacement(store, sid, active, anchor, chosen, segment):
     kept_nodes = [node for node in spec["nodes"] if node["code"] not in removed]
     fresh_nodes = []
     for node in replacement["nodes"]:
-        requires = [prefix + code for code in node["requires"]] or list(anchor_nodes)
+        requires = ([prefix + code for code in node["requires"]] + external[node["code"]]) or list(anchor_nodes)
         fresh_nodes.append({**node, "code": prefix + node["code"], "band": band_codes[node["band"]], "requires": requires})
     fresh_bands = []
     for band in replacement["bands"]:
@@ -86,7 +151,6 @@ def merge_replacement(store, sid, active, anchor, chosen, segment):
                    "from_nodes": [prefix + code for code in check["from_nodes"]]} for check in gate["measure"]["checks"]]
         fresh_bands.append({**band, "code": band_codes[band["code"]], "nodes": [prefix + code for code in band["nodes"]],
                             "gate": {**gate, "measure": {**gate["measure"], "checks": checks}}})
-    insert = next(i for i, band in enumerate(spec["bands"]) if band["code"] in chosen)
     spec["bands"] = [*spec["bands"][:insert], *fresh_bands,
                      *(row for row in spec["bands"][insert:] if row["code"] not in chosen)]
     order = {band["code"]: index for index, band in enumerate(spec["bands"])}
@@ -98,15 +162,19 @@ def merge_replacement(store, sid, active, anchor, chosen, segment):
     return spec
 
 
-def prepare(store, sid, active, spec, *, reason):
+def prepare(store, sid, active, spec, *, reason, historical=False):
     goal = store.goal_get(sid)
     spec = deepcopy(spec)
     current = active["spec"]
-    total = round(sum(band["hours"] for band in spec["bands"]) * 60)
-    first_minutes = current["launch"]["first_session_minutes"]
-    timing = course_timing(goal, {"first_session_minutes": first_minutes}, total, 0)
+    total = planned_minutes(spec["bands"])
+    first_minutes = spec["launch"]["first_session_minutes"]
+    previous_timing = spec["launch"]["time_plan"]
+    rhythm = {"first_session_minutes": first_minutes,
+              "sessions_per_week": spec["schedule"]["sessions_per_week"]}
+    if previous_timing.get("session_minutes_explicit"):
+        rhythm["session_minutes"] = spec["schedule"]["session_minutes"]
+    timing = course_timing(goal, rhythm, total, previous_timing.get("first_work_minutes", 0))
     spec["schedule"] = {key: timing[key] for key in ("weeks", "hours_week", "sessions_per_week", "session_minutes")}
-    timing["first_work_minutes"] = current["launch"]["time_plan"].get("first_work_minutes", 0)
     spec["launch"]["time_plan"] = timing
     spec["launch"]["first_session_minutes"] = timing["first_session_minutes"]
     spec["launch"]["assessment_minutes"] = sum((band["gate"].get("minutes") or 0) +
@@ -120,14 +188,27 @@ def prepare(store, sid, active, spec, *, reason):
     kept = [code for code in before if before[code] == after.get(code)]
     paths = {"kept": kept, "removed": [code for code in before if code not in kept],
              "added": [{"code": code, "name": band["name"]} for code, band in after.items() if code not in kept]}
-    paths["remaining_minutes_delta"] = total - round(sum(band["hours"] for band in current["bands"]) * 60)
+    sources = path_versions(store, sid) if historical else [active]
+    candidates = [band["code"] for band in spec["bands"]] if historical else kept
+    inherited, review = reusable_checkpoints(store, sid, spec, sources, candidates, historical=historical)
+    closed = Coach(store)._closed_bands(sid, active)
+    new_closed = set(inherited) | (closed & set(kept))
+    new_closed.difference_update(review)
+    before_remaining = _estimate_remaining(current["bands"], closed)
+    after_remaining = _estimate_remaining(spec["bands"], new_closed)
+    paths.update(remaining_minutes_delta=after_remaining-before_remaining, before_remaining=before_remaining,
+                 after_remaining=after_remaining, recovered_evidence=list(inherited), recheck=review,
+                 completed_kept=[code for code in kept if code in new_closed],
+                 removed_details=[{"code": code, "name": before[code]["name"]} for code in paths["removed"]],
+                 kept_details=[{"code": code, "name": before[code]["name"]} for code in kept],
+                 unbudgeted_checkpoints=spec["launch"]["unbudgeted_checkpoints"])
     compile_path(store, sid, spec, {"preview": True}, starters=[], base_version=active["version"], expected_goal=goal)
     return {"session_id": sid, "path_id": active["id"], "version": active["version"], "waterline": waterline(store, sid),
-            "goal": goal, "spec": spec, "diff": paths}
+            "goal": goal, "spec": spec, "diff": paths, "historical": historical}
 
 
 def restore_candidate(store, sid, active, version):
-    row = store.main.execute("SELECT spec FROM path WHERE session_id=? AND version=? AND status='archived'",
+    row = store.main.execute("SELECT id,spec FROM path WHERE session_id=? AND version=? AND status='archived'",
                              (sid, version)).fetchone()
     if not row:
         raise ToolError("E_NOTFOUND", "找不到历史路径版本")
@@ -135,7 +216,9 @@ def restore_candidate(store, sid, active, version):
     require_current_plan(store, sid, spec)
     if not spec.get("launch"):
         raise ToolError("E_CONFLICT", "历史路径需要先升级格式")
-    return prepare(store, sid, active, spec, reason=f"restore-v{version}")
+    overrides, _ = store.lesson_snapshot(sid, row["id"])
+    spec["lessons"] = {**spec.get("lessons", {}), **overrides}
+    return prepare(store, sid, active, spec, reason=f"restore-v{version}", historical=True)
 
 
 def apply(store, draft):
@@ -146,5 +229,7 @@ def apply(store, draft):
         raise ToolError("E_CONFLICT", "课程或学习进度有变化，请重新预览调节")
     old = {node["code"]: node for node in active["spec"]["nodes"]}
     pending = {node["code"] for node in draft["spec"]["nodes"] if old.get(node["code"]) == node}
+    historical = draft.get("historical", False)
+    inherit = [band["code"] for band in draft["spec"]["bands"]] if historical else draft["diff"]["kept"]
     return compile_path(store, sid, draft["spec"], {}, starters=[], base_version=draft["version"],
-                        expected_goal=draft["goal"], keep_pending=pending, inherit_bands=draft["diff"]["kept"])
+                        expected_goal=draft["goal"], keep_pending=pending, inherit_bands=inherit, historical=historical)
