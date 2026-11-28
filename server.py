@@ -1,0 +1,169 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+"""MCP stdio transport and service lifecycle."""
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+import mcp_tools
+import tools_registry
+from checks import _check_measure
+from domain_constants import TASK_KINDS
+from errors import ToolError
+from schema_catalog import load_schemas
+from store import Store
+from validate import SchemaError, validate
+
+# Preserve the historical direct-import API used by scripts and tests.
+from mcp_tools import _public_task
+
+
+def __getattr__(name):
+    if name.startswith("t_"):
+        return getattr(mcp_tools, name)
+    raise AttributeError(name)
+
+
+ROOT = Path(__file__).resolve().parent
+SERVER_NAME = "study-path-engine"
+SERVER_VERSION = "0.0.1-alpha"
+PROTOCOL_VERSION = "2025-11-25"
+SUPPORTED_PROTOCOL_VERSIONS = ("2025-06-18", PROTOCOL_VERSION)
+
+for _stream in (sys.stdin, sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8")
+
+
+TOOLS = tools_registry.specs({"TASK_KINDS": TASK_KINDS})
+
+TOOL_MAP = {}
+for _name, _desc, _fn, _props, _required in TOOLS:
+    TOOL_MAP[_name] = {
+        "name": _name,
+        "description": _desc,
+        "inputSchema": {"type": "object", "properties": _props,
+                        "required": _required, "additionalProperties": True},
+        "fn": getattr(mcp_tools, _fn) if isinstance(_fn, str) else _fn,
+    }
+
+
+def tool_listing():
+    return [{"name": t["name"], "description": t["description"], "inputSchema": t["inputSchema"]}
+            for t in TOOL_MAP.values()]
+
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\n")
+    sys.stdout.flush()
+
+
+def rpc_error(msg_id, code, message, data=None):
+    err = {"code": code, "message": message}
+    if data is not None:
+        err["data"] = data
+    return {"jsonrpc": "2.0", "id": msg_id, "error": err}
+
+
+def call_tool(st, name, arguments):
+    spec = TOOL_MAP.get(name)
+    if not spec:
+        return True, {"ok": False, "code": "E_NOTFOUND", "message": "没有这个工具：%s" % name}
+    try:
+        if arguments is None:
+            arguments = {}
+        errors = validate(arguments, spec["inputSchema"])
+        if errors:
+            raise SchemaError(errors)
+        with st.operation():
+            data = spec["fn"](st, arguments)
+        return False, data
+    except ToolError as exc:
+        return True, {"ok": False, "code": exc.code, "message": exc.message}
+    except SchemaError as exc:
+        return True, {"ok": False, "code": "E_SCHEMA", "message": str(exc),
+                      "issues": [{"path": path, "message": message} for path, message in exc.errors]}
+    except Exception as exc:
+        print("[%s] %s: %s" % (SERVER_NAME, name, type(exc).__name__), file=sys.stderr)
+        return True, {"ok": False, "code": "E_INTERNAL", "message": "工具执行失败，请查看服务端日志"}
+
+
+def handle(st, msg):
+    if not isinstance(msg, dict):
+        return rpc_error(None, -32600, "请求必须是 JSON 对象")
+    method = msg.get("method")
+    msg_id = msg.get("id")
+    params = msg.get("params", {})
+    if msg.get("jsonrpc") != "2.0" or not isinstance(method, str):
+        return rpc_error(msg_id, -32600, "不是有效的 JSON-RPC 2.0 请求")
+
+    if msg_id is None:      # 通知，不回包
+        return None
+
+    if not isinstance(params, dict):
+        return rpc_error(msg_id, -32602, "params 必须是 JSON 对象")
+
+    if method == "initialize":
+        requested = params.get("protocolVersion")
+        version = requested if requested in SUPPORTED_PROTOCOL_VERSIONS else PROTOCOL_VERSION
+        return {"jsonrpc": "2.0", "id": msg_id, "result": {
+            "protocolVersion": version,
+            "capabilities": {"tools": {"listChanged": False}},
+            "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
+        }}
+    if method == "ping":
+        return {"jsonrpc": "2.0", "id": msg_id, "result": {}}
+    if method == "tools/list":
+        return {"jsonrpc": "2.0", "id": msg_id, "result": {"tools": tool_listing()}}
+    if method == "tools/call":
+        name = params.get("name")
+        if not isinstance(name, str):
+            return rpc_error(msg_id, -32602, "name 必须是工具名")
+        is_error, data = call_tool(st, name, params.get("arguments"))
+        return {"jsonrpc": "2.0", "id": msg_id, "result": {
+            "content": [{"type": "text", "text": json.dumps(data, ensure_ascii=False, separators=(",", ":"))}],
+            "structuredContent": data, "isError": is_error,
+        }}
+    return rpc_error(msg_id, -32601, "不支持的方法：%s" % method)
+
+
+def serve(root, input_roots=()):
+    load_schemas()
+    store = Store(root, input_roots=input_roots)
+    print("[%s] 服务就绪，数据目录 %s" % (SERVER_NAME, store.data_dir), file=sys.stderr)
+    try:
+        for line in sys.stdin:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                msg = json.loads(line)
+            except json.JSONDecodeError as exc:
+                send(rpc_error(None, -32700, "JSON 解析失败：%s" % exc))
+                continue
+            reply = handle(store, msg)
+            if reply is not None:
+                send(reply)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        store.close()
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="study-path MCP server")
+    parser.add_argument("--root", default=str(ROOT), help="数据根目录（其下建 data/）")
+    parser.add_argument("--input-root", action="append", default=[], help="允许读取的附加本地资料目录，可重复")
+    parser.add_argument("--version", action="store_true")
+    args = parser.parse_args(argv)
+    if args.version:
+        print("%s %s" % (SERVER_NAME, SERVER_VERSION))
+        return 0
+    serve(args.root, args.input_root)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

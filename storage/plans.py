@@ -1,0 +1,184 @@
+"""Domain maps, plan versions and planning scores."""
+
+from __future__ import annotations
+
+from errors import ToolError
+from domain_graph import check_dependencies
+from storage.common import now, nid, _json, _load
+
+
+class PlanRecords:
+    def map_upsert(self, sid: str, nodes, edges) -> dict:
+        codes = [n["code"] for n in nodes]
+        if len(codes) != len(set(codes)):
+            raise ValueError("节点 code 重复")
+        edges = {tuple(edge) for edge in edges}
+        edges.update((req, node["code"]) for node in nodes for req in node.get("requires", []))
+        check_dependencies(nodes, edges)
+
+        with self.main:
+            self.main.execute("BEGIN IMMEDIATE")
+            version = self._replace_map(sid, nodes, edges)
+        return {"map_version": version, "nodes": len(nodes), "edges": len(edges)}
+
+    def _replace_map(self, sid, nodes, edges):
+        version = self.main.execute(
+            "SELECT COALESCE(MAX(map_version), 0) + 1 FROM node WHERE session_id=?", (sid,)
+        ).fetchone()[0]
+        self.main.execute("DELETE FROM node WHERE session_id=?", (sid,))
+        self.main.execute("DELETE FROM edge WHERE session_id=?", (sid,))
+        self.main.executemany(
+            "INSERT INTO node(session_id, code, name, desc, weight, hours,"
+            " evidence_type, band, map_version) VALUES(?,?,?,?,?,?,?,?,?)",
+            [(sid, n["code"], n["name"], n.get("desc", ""), float(n.get("weight", 0)),
+              float(n.get("hours", 0)), n.get("evidence_type", ""), n.get("band", ""), version)
+             for n in nodes],
+        )
+        self.main.executemany(
+            "INSERT OR IGNORE INTO edge(session_id, src, dst) VALUES(?,?,?)",
+            [(sid, source, target) for source, target in edges],
+        )
+        return version
+
+    def map_get(self, sid: str):
+        nodes = [dict(r) for r in self.main.execute(
+            "SELECT * FROM node WHERE session_id=? ORDER BY code", (sid,)
+        ).fetchall()]
+        edges = [[r["src"], r["dst"]] for r in self.main.execute(
+            "SELECT * FROM edge WHERE session_id=? ORDER BY src, dst", (sid,)
+        ).fetchall()]
+        if not nodes:
+            return None
+        requires = {node["code"]: [] for node in nodes}
+        for source, target in edges:
+            if target in requires:
+                requires[target].append(source)
+        for node in nodes:
+            node["requires"] = requires[node["code"]]
+        return {"session_id": sid, "nodes": nodes, "edges": edges}
+
+    def gate_record(self, sid: str, stage: str, dims: dict, reasons=None, risks=None) -> dict:
+        if stage not in ("B", "C", "E", "F"):
+            raise ValueError("闸门阶段只能是 B/C/E/F")
+        need = ("measurable", "feasible", "evidence", "prereq", "risk")
+        missing = [key for key in need if key not in dims]
+        extra = sorted(set(dims) - set(need))
+        if missing or extra:
+            problems = (["缺少维度：" + "、".join(missing)] if missing else [])
+            problems += ["未知维度：" + "、".join(extra)] if extra else []
+            raise ValueError("；".join(problems))
+        for k in need:
+            v = dims[k]
+            if not isinstance(v, (int, float)) or isinstance(v, bool) or not (0 <= v <= 5):
+                raise ValueError("维度 %s 必须在 0–5 之间" % k)
+        low = [k for k in need if dims[k] < 3]
+        given = set((reasons or {}).keys())
+        if set(low) - given:
+            raise ValueError("低于 3 分的维度必须写理由：%s" % sorted(set(low) - given))
+        avg = round(sum(dims[k] for k in need) / 5.0, 2)
+        gid = nid("g")
+        with self.main:
+            self.main.execute(
+                "INSERT INTO gate(id, session_id, stage, dims, reasons, risks, avg, created_at)"
+                " VALUES(?,?,?,?,?,?,?,?)",
+                (gid, sid, stage, _json(dims), _json(reasons or {}),
+                 _json(risks or []), avg, now()),
+            )
+        return {"gate_id": gid, "avg": avg, "verdict": "NOT_JUDGED", "low_dims": low}
+
+    def gates(self, sid: str):
+        rows = self.main.execute(
+            "SELECT * FROM gate WHERE session_id=? ORDER BY created_at, rowid", (sid,)
+        ).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["dims"] = _load(d.get("dims"), {})
+            d["reasons"] = _load(d.get("reasons"), {})
+            d["risks"] = _load(d.get("risks"), [])
+            out.append(d)
+        return out
+
+    def path_compile(self, sid: str, spec: dict, version_limit=None, *, starters=None,
+                     base_version=0, expected_goal=None) -> dict:
+        pid = nid("p")
+        active = None
+        with self.main:
+            self.main.execute("BEGIN IMMEDIATE")
+            row = self.main.execute(
+                "SELECT MAX(version) AS v FROM path WHERE session_id=?", (sid,)
+            ).fetchone()
+            previous = row["v"] or 0
+            if starters is not None:
+                if self.goal_get(sid) != expected_goal:
+                    raise ToolError("E_CONFLICT", "目标约束已经更新，请先读 learning_state 再编译")
+                active = self.path_active(sid)
+                active_version = active["version"] if active else 0
+                if active and active["spec"].get("launch", {}).get("digest") == spec["launch"]["digest"]:
+                    current_spec = active["spec"]
+                    current_launch = current_spec["launch"]
+                    audit = spec["launch"].get("audit")
+                    if audit is not None and current_launch.get("audit") != audit:
+                        current_launch["audit"] = audit
+                        self.main.execute("UPDATE path SET spec=? WHERE id=?",
+                                          (_json(current_spec), active["id"]))
+                    return {"path_id": active["id"], "version": active_version, "status": "active",
+                            "stage": self.get_session(sid)["stage"], "reused": True}
+                if active_version != base_version:
+                    raise ToolError("E_CONFLICT", "当前路径是 v%d，请先用 learning_state 读回再重编译"
+                                    % active_version)
+                self._check_practiced_nodes(sid, spec["nodes"])
+                self._replace_map(sid, spec["nodes"], spec["edges"])
+                self.main.execute(
+                    "UPDATE task SET state='archived' WHERE session_id=? AND state='pending'", (sid,))
+                for task in starters:
+                    self._task_add(sid, **task)
+            if version_limit is not None and previous >= version_limit:
+                raise ValueError(
+                    "这个会话已有 %d 版路径（上限 %d）。确实要再改就传 force=true"
+                    % (previous, version_limit))
+            version = previous + 1
+            self.main.execute(
+                "UPDATE path SET status='archived' WHERE session_id=? AND status='active'", (sid,)
+            )
+            self.main.execute(
+                "INSERT INTO path(id, session_id, version, spec, status, created_at)"
+                " VALUES(?,?,?,?,?,?)",
+                (pid, sid, version, _json(spec), "active", now()),
+            )
+            if active:
+                self._carry_lesson_progress(sid, active, pid, spec)
+            self.main.execute(
+                "UPDATE session SET stage='D' WHERE id=? AND (stage IN ('C','F','G') OR (stage IN ('B','E') AND ?))",
+                (sid, starters is not None),
+            )
+            stage = self.get_session(sid)["stage"]
+        return {"path_id": pid, "version": version, "status": "active", "stage": stage}
+
+    def _check_practiced_nodes(self, sid, nodes):
+        practiced = {row[0] for row in self.main.execute(
+            "SELECT DISTINCT t.node_code FROM attempt a JOIN task t ON t.id=a.task_id"
+            " WHERE a.session_id=?", (sid,))}
+        if not practiced:
+            return
+        new_nodes = {node["code"]: node["name"] for node in nodes if node["code"] in practiced}
+        versions = self.main.execute(
+            "SELECT spec FROM path WHERE session_id=? ORDER BY version DESC", (sid,))
+        for row in versions:
+            for node in _load(row["spec"], {}).get("nodes", []):
+                if node["code"] in new_nodes and new_nodes.pop(node["code"]) != node["name"]:
+                    raise ToolError("E_CONFLICT", "已有作答的 %s 对应「%s」，新能力点请用新编号"
+                                    % (node["code"], node["name"]))
+            if not new_nodes:
+                break
+
+    def path_active(self, sid: str):
+        row = self.main.execute(
+            "SELECT * FROM path WHERE session_id=? AND status='active'"
+            " ORDER BY version DESC LIMIT 1", (sid,)
+        ).fetchone()
+        if not row:
+            return None
+        d = dict(row)
+        d["spec"] = _load(d.get("spec"), {})
+        return d

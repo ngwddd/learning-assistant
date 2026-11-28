@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://study-path.local/schema/gatereport.schema.json",
+  "title": "GateReport v1.0",
+  "description": "方案闸门记录。只记录分数与理由，不下判定（verdict 恒为 NOT_JUDGED）。",
+  "type": "object",
+  "required": ["version", "session_id", "stage", "dims", "reasons", "risks", "verdict"],
+  "properties": {
+    "version": { "type": "string", "const": "1.0" },
+    "session_id": { "type": "string", "minLength": 1 },
+    "stage": { "type": "string", "enum": ["B", "C", "E", "F"] },
+    "dims": {
+      "type": "object",
+      "required": ["measurable", "feasible", "evidence", "prereq", "risk"],
+      "additionalProperties": false,
+      "properties": {
+        "measurable": { "type": "number", "minimum": 0, "maximum": 5 },
+        "feasible": { "type": "number", "minimum": 0, "maximum": 5 },
+        "evidence": { "type": "number", "minimum": 0, "maximum": 5 },
+        "prereq": { "type": "number", "minimum": 0, "maximum": 5 },
+        "risk": { "type": "number", "minimum": 0, "maximum": 5 }
+      }
+    },
+    "reasons": {
+      "type": "object",
+      "description": "凡是低于 3 分的维度，必须在这里给一句人话理由。",
+      "additionalProperties": { "type": "string" }
+    },
+    "risks": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "verdict": { "type": "string", "const": "NOT_JUDGED" },
+    "avg": { "type": "number", "minimum": 0, "maximum": 5 }
+  }
+}

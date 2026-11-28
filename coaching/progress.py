@@ -1,0 +1,173 @@
+"""Prerequisite readiness, progression and assessment history."""
+
+from __future__ import annotations
+
+import json
+
+from learning_policy import (
+    PASS_HINT_MAX, assessment_tag_issue, checkpoint_requires_record, has_answer, has_observation, verified_attempt,
+)
+from measurement import checkpoint_requires_recheck
+
+
+PASS_INTERVAL_DAYS = 3
+
+
+class LearningProgress:
+    def _names(self, sid):
+        spec = self.st.path_active(sid)
+        nodes = (spec or {}).get("spec", {}).get("nodes", [])
+        if not nodes:
+            nodes = (self.st.map_get(sid) or {}).get("nodes", [])
+        return {n["code"]: n.get("name", n["code"]) for n in nodes}
+
+    def _attempts(self, sid, since=None):
+        rows = self.st.attempts(sid)
+        if not since:
+            return rows
+        return [a for a in rows if a["created_at"] >= since]
+
+    def current_band(self, sid):
+        """当前该过的那一带：从前往后，第一个还有未通过节点的带。"""
+        spec = self.st.path_active(sid)
+        if not spec:
+            return None
+        bands = spec["spec"]["bands"]
+        done = self._node_passed(sid)
+        closed = self._closed_bands(sid, spec)
+        return self._unfinished_band(bands, done, closed, bool(spec["spec"].get("launch"))) or (
+            bands[-1] if bands else None)
+
+    def _accepted_manual_passes(self, sid, spec):
+        protected = {band["code"] for band in spec.get("bands", [])
+                     if checkpoint_requires_record(band["gate"])}
+        return {row["band_code"]: row["note"] for row in self.st.manual_passes(sid)
+                if row["band_code"] not in protected and has_observation(row["note"])}
+
+    def _closed_bands(self, sid, path, *, results=None, manual=None):
+        if not path:
+            return set()
+        if manual is None:
+            manual = self._accepted_manual_passes(sid, path["spec"])
+        if results is None:
+            results = self.st.checkpoint_results(sid, path["id"])
+        passed = {band["code"] for band in path["spec"].get("bands", [])
+                  if (entry := results.get(band["code"])) and entry["status"] == "pass"
+                  and not checkpoint_requires_recheck(band, entry)}
+        return manual.keys() | passed
+
+    def _all_bands_closed(self, sid):
+        path = self.st.path_active(sid)
+        if not path:
+            return False
+        spec = path["spec"]
+        return self._unfinished_band(spec["bands"], self._node_passed(sid), self._closed_bands(sid, path),
+                                     bool(spec.get("launch"))) is None
+
+    @staticmethod
+    def _unfinished_band(bands, done, manual, require_checkpoint=False):
+        return next((band for band in bands if band["code"] not in manual
+                     and (require_checkpoint or not set(band["nodes"]) <= done)), None)
+
+    def practice_scope(self, sid, spec, *, passed=None):
+        """返回可出新题与待复习的节点，前置与阶段检查约束新路径。"""
+        if not spec.get("launch"):
+            return None
+        bands = spec["bands"]
+        active = self.st.path_active(sid)
+        results = self.st.checkpoint_results(sid, active["id"])
+        closed = self._closed_bands(sid, active, results=results)
+        done = self._node_passed(sid) if passed is None else set(passed)
+        band = self._unfinished_band(bands, done, closed, require_checkpoint=True)
+        completed = done | {code for item in bands if item["code"] in closed for code in item["nodes"]}
+        current = set(band["nodes"]) if band else set()
+        latest = results.get(band["code"], {}) if band else {}
+        remedial = self._checkpoint_remediation(band, latest) if band else []
+        nodes = {node["code"]: node for node in spec["nodes"]}
+        ready, locked = [], {}
+        unfinished = [code for code in (band["nodes"] if band else []) if code not in completed]
+        for code in dict.fromkeys([*unfinished, *remedial]):
+            missing = [req for req in nodes[code]["requires"] if req not in completed]
+            if missing:
+                locked[code] = missing
+            else:
+                ready.append(code)
+        review = [row["node_code"] for row in self.st.review_due(sid)
+                  if row["node_code"] in nodes and row["node_code"] in completed | set(ready)]
+        return {"band_code": band["code"] if band else None, "ready_nodes": ready, "locked_nodes": locked,
+                "review_nodes": review, "checkpoint_ready": bool(band) and current <= completed,
+                "complete": band is None, "remedial_nodes": remedial}
+
+    def pending_for_scope(self, sid, scope):
+        pending = self.st.unjudged(sid)
+        if scope is None:
+            return pending
+        if not pending:
+            return []
+        spec = self.st.path_active(sid)["spec"]
+        profile = spec["launch"].get("assessment_profile")
+        allowed = set(scope["ready_nodes"]) | set(scope["review_nodes"])
+        allowed.update(next((band["nodes"] for band in spec["bands"] if band["code"] == scope["band_code"]), ()))
+        return [row for row in pending if row["node_code"] in allowed
+                and not assessment_tag_issue(profile, json.loads(row["assessment"]) if row["assessment"] else None,
+                                             row["prompt"])]
+
+    @staticmethod
+    def _checkpoint_remediation(band, latest):
+        if latest.get("status") != "fail":
+            return []
+        results = latest.get("results", {})
+        checks = band["gate"].get("measure", {}).get("checks", [])
+        nodes = [code for check in checks
+                 if results.get(check.get("criterion_id"), {}).get("status") == "fail"
+                 for code in check.get("from_nodes", band["nodes"])]
+        return list(dict.fromkeys(nodes or band["nodes"]))
+
+    def _pending(self, attempt):
+        return has_answer(attempt.get("answer")) and not verified_attempt(attempt)
+
+    def _rated_attempts(self, sid, attempts):
+        guided = bool((self.st.path_active(sid) or {}).get("spec", {}).get("launch"))
+        return [a for a in attempts if verified_attempt(a) or (not guided and not self._pending(a))]
+
+    def _node_passed(self, sid):
+        """节点算过：最后一次做对、提示 ≤1，且复习间隔已经 ≥3 天。"""
+        active = self.st.path_active(sid)
+        launch = (active or {}).get("spec", {}).get("launch")
+        if launch:
+            profile = launch.get("assessment_profile")
+            streak = {}
+            for attempt in self._attempts(sid):
+                if not verified_attempt(attempt):
+                    continue
+                if assessment_tag_issue(profile, attempt.get("task_assessment"), attempt.get("task_prompt") or ""):
+                    continue
+                grade = attempt.get("judge")
+                if not grade and attempt.get("evidence") == "coach_judged":
+                    grade = attempt["result"]
+                if not grade or grade == "undecidable":
+                    continue
+                code = attempt["node_code"]
+                if grade == "ok" and attempt["hint_level"] <= PASS_HINT_MAX:
+                    streak.setdefault(code, set()).add(attempt["task_id"])
+                else:
+                    streak.pop(code, None)
+            return {code for code, task_ids in streak.items() if code and len(task_ids) >= 2}
+        latest = {}
+        for a in self._attempts(sid):
+            if a.get("node_code"):
+                latest[a["node_code"]] = a          # attempts 按时间升序，最后一条胜出
+        reviews = {r["node_code"]: r for r in self.st.reviews(sid)}
+        passed = set()
+        for code, a in latest.items():
+            if has_answer(a.get("answer")) and not verified_attempt(a):
+                continue
+            if (a.get("judge") or a["result"]) != "ok" or a["hint_level"] > PASS_HINT_MAX:
+                continue
+            rv = reviews.get(code)
+            if rv and rv["interval_days"] >= PASS_INTERVAL_DAYS:
+                passed.add(code)
+        return passed
+
+    def passed_nodes(self, sid):
+        return sorted(self._node_passed(sid))

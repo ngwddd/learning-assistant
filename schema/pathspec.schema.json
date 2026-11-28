@@ -1,0 +1,122 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://study-path.local/schema/pathspec.schema.json",
+  "title": "PathSpec v1.0",
+  "description": "一条正式学习路径。阶段 = 导图分带，节点 = 可练可测的能力单元。",
+  "type": "object",
+  "required": ["version",
+  "session_id", "goal", "nodes", "edges", "bands"],
+  "additionalProperties": true,
+  "properties": {
+    "budget": { "type": "object" },
+    "external_deps": { "type": "array", "items": { "type": "object" } },
+    "out_of_scope": { "type": "array", "items": { "type": "string" } },
+    "version": { "type": "string", "const": "1.0" },
+    "session_id": { "type": "string", "minLength": 1 },
+    "goal": {
+      "type": "object",
+      "required": ["terminal", "deadline", "hours_week"],
+      "properties": {
+        "terminal": { "type": "string", "minLength": 1 },
+        "deadline": { "type": "string" },
+        "hours_week": { "type": "number", "minimum": 0, "maximum": 60 },
+        "success_backup": { "type": "string" }
+      }
+    },
+    "nodes": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["code", "name", "desc", "weight", "hours", "requires", "evidence_type", "band"],
+        "properties": {
+          "code": { "type": "string", "pattern": "^\\S+$" },
+          "name": { "type": "string", "minLength": 1 },
+          "desc": { "type": "string", "minLength": 1 },
+          "weight": { "type": "number", "minimum": 0, "maximum": 1 },
+          "hours": { "type": "number", "minimum": 0.016666666666666666 },
+          "requires": { "type": "array", "items": { "type": "string" } },
+          "evidence_type": { "type": "string", "enum": ["score", "time", "demo", "recall"] },
+          "band": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "edges": {
+      "type": "array",
+      "items": {
+        "type": "array",
+        "minItems": 2,
+        "maxItems": 2,
+        "items": { "type": "string" }
+      }
+    },
+    "bands": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 7,
+      "items": {
+        "type": "object",
+        "required": ["code", "name", "nodes", "hours", "gate"],
+        "properties": {
+          "code": { "type": "string", "pattern": "^B[0-9]$" },
+          "name": { "type": "string", "minLength": 1 },
+          "nodes": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+          "hours": { "type": "number", "minimum": 0.016666666666666666 },
+          "n_tasks": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "这一带计划出几道题（调度用）。门上写 n_min 时，样本量看 samples 而不是题数。"
+          },
+          "samples": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "这一带计划产出多少份**可判定样本**（如 12 个 SKU = 12）。门的 n_min 必须 ≤ 它，且实际样本由题上的 samples 累加。"
+          },
+          "task_kinds": {
+            "type": "array",
+            "items": { "type": "string", "enum": ["solve", "build", "debug", "judge", "explain"] },
+            "description": "这一带允许的题型。空的或没写表示不限制。"
+          },
+          "gate": {
+            "type": "object",
+            "required": ["type"],
+            "properties": {
+              "type": { "type": "string", "enum": ["score", "time", "demo", "recall"] },
+              "threshold": { "type": ["number", "null"] },
+              "note": { "type": "string" },
+              "rubric": { "type": "array", "items": { "type": "string" } },
+              "measure": { "type": "object" }
+            }
+          }
+        }
+      }
+    },
+    "resources": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "title", "kind", "tier", "nodes", "confidence"],
+        "properties": {
+          "id": { "type": "string" },
+          "title": { "type": "string", "minLength": 1 },
+          "kind": {
+            "type": "string",
+            "enum": ["official", "textbook", "course", "video", "paper", "problems", "coach", "other"]
+          },
+          "tier": { "type": "string", "enum": ["primary", "secondary", "community"] },
+          "nodes": { "type": "array", "items": { "type": "string" } },
+          "confidence": { "type": "number", "minimum": 0, "maximum": 1 }
+        }
+      }
+    },
+    "schedule": {
+      "type": "object",
+      "required": ["weeks", "hours_week"],
+      "properties": {
+        "weeks": { "type": "number", "minimum": 0.5 },
+        "hours_week": { "type": "number", "minimum": 0 },
+        "quota": { "type": "object" }
+      }
+    }
+  }
+}

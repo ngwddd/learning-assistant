@@ -1,0 +1,319 @@
+"""Task queues, grading records and scheduled reviews."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+from errors import ToolError
+from learning_policy import PENDING_PER_NODE, budget_seconds, has_answer, has_observation, verified_attempt
+from domain_constants import TASK_KINDS
+from storage.common import now, nid, _json, _load
+
+
+class PracticeRecords:
+    def task_add(self, sid: str, node_code: str, prompt: str, kind: str = "new",
+                 ref_answer: str = "", due_at: str = "", hints=None,
+                 task_kind: str = "solve", samples: int = 1,
+                 est_minutes: float = 0, assessment=None) -> dict:
+        with self.main:
+            self.main.execute("BEGIN IMMEDIATE")
+            return self._task_add(sid, node_code, prompt, kind, ref_answer, due_at,
+                                  hints, task_kind, samples, est_minutes, assessment)
+
+    def _task_add(self, sid, node_code, prompt, kind="new", ref_answer="", due_at="",
+                  hints=None, task_kind="solve", samples=1, est_minutes=0, assessment=None):
+        """hints 是 [H1, H2, H3] 三级提示，只给方向不给答案。
+
+        task_kind 是题型（solve/build/debug/judge/explain），和 kind（new/review）分开：
+        后者是调度属性，前者是「这道题让人做什么」。
+        samples 是这道题**真的能产出几份可判定样本**（如「12 个 SKU」=12）。
+        门的 n_min 只能靠题上写的 samples 累加，不许在 check 里凭空乘一个系数。
+        """
+        if task_kind not in TASK_KINDS:
+            raise ValueError("task_kind 只能是 %s 之一" % " / ".join(TASK_KINDS))
+        if isinstance(samples, bool) or not isinstance(samples, int) or samples < 1:
+            raise ValueError("samples 要是 ≥1 的整数（这道题产出几份样本）")
+        pending = self.main.execute(
+            "SELECT node_code, prompt FROM task WHERE session_id=? AND state='pending'",
+            (sid,)).fetchall()
+        for row in pending:
+            if row["prompt"] == prompt:
+                raise ValueError("这个会话里已经有一模一样的题，先做掉或删掉它")
+        same = sum(1 for row in pending if row["node_code"] == node_code)
+        if same >= PENDING_PER_NODE:
+            raise ValueError("考点 %s 已经有 %d 道待做，先做一批再加" % (node_code, same))
+        hints = list(hints or [])
+        h = [*hints[:2], "\n".join(hints[2:])] if len(hints) >= 3 else hints + [""] * (3 - len(hints))
+        tid = nid("k")
+        self.main.execute(
+            "INSERT INTO task(id, session_id, node_code, kind, task_kind, samples, prompt,"
+            " ref_answer, hint1, hint2, hint3, due_at, state, created_at, est_minutes, assessment)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (tid, sid, node_code, kind, task_kind, samples, prompt, ref_answer,
+             h[0], h[1], h[2], due_at or now(), "pending", now(),
+             float(est_minutes or 0), _json(assessment) if assessment else None),
+        )
+        return {"task_id": tid, "node_code": node_code, "kind": kind,
+                "est_minutes": float(est_minutes or 0),
+                "task_kind": task_kind, "samples": samples,
+                "hints": sum(1 for x in h[:3] if x)}
+
+    def get_task(self, task_id: str):
+        row = self.main.execute("SELECT * FROM task WHERE id=?", (task_id,)).fetchone()
+        return dict(row) if row else None
+
+    def pending_task_estimates(self, sid):
+        return [row[0] for row in self.main.execute(
+            "SELECT est_minutes FROM task WHERE session_id=? AND state='pending' AND est_minutes>0", (sid,))]
+
+    def task_samples(self, sid):
+        return [dict(row) for row in self.main.execute(
+            "SELECT node_code, task_kind, samples FROM task WHERE session_id=?", (sid,))]
+
+    def tasks_for_node(self, sid: str, node_code: str, state: str = "pending"):
+        rows = self.main.execute(
+            "SELECT * FROM task WHERE session_id=? AND node_code=? AND state=?"
+            " ORDER BY created_at", (sid, node_code, state),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def task_next(self, sid: str, minutes: int = 30, per_task: float = 7.0,
+                  prefer_nodes=None, practice_nodes=None, review_nodes=None, lesson_minutes=None) -> dict:
+        """优先安排带内到期复习，再安排新题，累计工时不超过预算。"""
+        per_task = max(2.0, float(per_task))
+        quota = int(minutes // per_task)
+        current = now()
+        rows = self.main.execute(
+            "SELECT * FROM task WHERE session_id=? AND state='pending' AND due_at<=?"
+            " ORDER BY (kind='review') DESC, due_at, rowid",
+            (sid, current),
+        ).fetchall()
+        candidates = [dict(row) for row in rows]
+        if practice_nodes is not None:
+            candidates = [task for task in candidates
+                          if task["node_code"] in (review_nodes if task["kind"] == "review" else practice_nodes)]
+        elif prefer_nodes:
+            in_band = [task for task in candidates if task["node_code"] in prefer_nodes]
+            candidates = in_band or candidates
+        tasks, lessons = [], []
+        lesson_minutes = lesson_minutes or {}
+        remaining = minutes
+        for task in candidates:
+            code = task["node_code"]
+            reading = lesson_minutes.get(code, 0) if code not in lessons and task["kind"] != "review" else 0
+            cost = budget_seconds(0, task["est_minutes"]) / 60 + reading
+            if cost <= remaining + 1e-9:
+                tasks.append(task)
+                remaining -= cost
+                if reading:
+                    lessons.append(code)
+        exercise_minutes = {}
+        for task in candidates:
+            node = task["node_code"]
+            estimate = budget_seconds(0, task["est_minutes"]) / 60
+            exercise_minutes[node] = min(exercise_minutes.get(node, estimate), estimate)
+        return {"tasks": tasks, "exercise_minutes": exercise_minutes, "quota": max(quota, len(tasks)), "minutes": minutes,
+                "per_task_minutes": round(per_task, 1), "lesson_nodes": lessons,
+                "teaching_minutes": sum(lesson_minutes[code] for code in lessons),
+                "estimated_minutes": round(minutes - remaining, 2),
+                "min_required_minutes": min(
+                    (budget_seconds(0, task["est_minutes"]) / 60 +
+                     (lesson_minutes.get(task["node_code"], 0) if task["kind"] != "review" else 0)
+                     for task in candidates), default=None)}
+
+    def task_drop(self, tid: str) -> dict:
+        """删一道题。已经有作答的不许删，免得统计口径断裂。"""
+        with self.main:
+            self.main.execute("BEGIN IMMEDIATE")
+            row = self.main.execute("SELECT id FROM task WHERE id=?", (tid,)).fetchone()
+            if not row:
+                raise KeyError("题不存在")
+            used = self.main.execute(
+                "SELECT COUNT(*) FROM attempt WHERE task_id=?", (tid,)).fetchone()[0]
+            if used:
+                raise ValueError("这道题已经有 %d 次作答，不能删" % used)
+            self.main.execute("DELETE FROM task WHERE id=?", (tid,))
+        return {"task_id": tid, "dropped": True}
+
+    def set_hint_used(self, task_id: str, level: int) -> int:
+        """把提示级落到库里，服务重启也不丢。"""
+        level = max(0, min(int(level), 3))
+        with self.main:
+            self.main.execute("UPDATE task SET hint_used=? WHERE id=?", (level, task_id))
+        return level
+
+    def reviews(self, sid: str):
+        return [dict(r) for r in self.main.execute(
+            "SELECT * FROM review WHERE session_id=? ORDER BY due_at", (sid,)
+        ).fetchall()]
+
+    def attempt_log(self, task_id: str, hint_level: int | None, elapsed_s: int,
+                    result: str, note: str = "", judged_by: str = "", *, answer: str = "",
+                    judge_reason: str = "") -> dict:
+        if result not in ("ok", "partial", "fail", "undecidable"):
+            raise ValueError("result 只能是 ok / partial / fail / undecidable（证据不足）")
+        if judged_by == "coach" and not has_observation(judge_reason):
+            raise ToolError("E_SCHEMA", "教练判分须单独填写可核对的观察理由 judge_reason，说明答案或产物满足了什么")
+        checks = [{"id": "overall", "status": result, "evidence": judge_reason.strip()}] if judged_by == "coach" else []
+        aid = nid("a")
+        evidence = ("coach_judged" if judged_by == "coach" else
+                    "pending-judge" if has_answer(answer) else "self-report")
+        with self.main:
+            self.main.execute("BEGIN IMMEDIATE")
+            task = self.get_task(task_id)
+            if not task:
+                raise LookupError("题目不存在：%s" % task_id)
+            if task["state"] != "pending":
+                raise ToolError("E_CONFLICT", "这道题已经结算，请用新题复测或用 judge_answer 补充判定")
+            sid = task["session_id"]
+            level = max(int(task.get("hint_used") or 0), hint_level or 0)
+            attempted_at = now()
+            self.main.execute(
+                "INSERT INTO attempt(id, task_id, session_id, hint_level, elapsed_s, result,"
+                " note, answer, created_at, evidence, judge_reason, judge_checks) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                (aid, task_id, sid, level, elapsed_s, result, note, answer, attempted_at, evidence, judge_reason, _json(checks)),
+            )
+            self.main.execute("UPDATE task SET state='done' WHERE id=?", (task_id,))
+            guided = bool((self.path_active(sid) or {}).get("spec", {}).get("launch"))
+            interval = None
+            if self._counts_for_review({"result": result, "evidence": evidence, "answer": answer, "judge_reason": judge_reason}, guided):
+                interval = self._bump_review(sid, task["node_code"], result, level, attempted_at)
+        next_action = "new_task" if result == "ok" else "retry_same_node"
+        if evidence == "pending-judge":
+            next_action = "judge_answer"
+        return {"attempt_id": aid, "next_action": next_action,
+                "review_interval_days": interval, "hint_level": level, "evidence": evidence,
+                "checks_total": len(checks), "checks": checks,
+                "budget_charge_s": budget_seconds(elapsed_s, task.get("est_minutes")),
+                "time_is_estimated": not bool(elapsed_s)}
+
+    @staticmethod
+    def _counts_for_review(attempt, guided):
+        verified = verified_attempt(attempt)
+        if attempt.get("evidence") == "coach_judged" and not verified:
+            return False
+        if attempt["result"] == "undecidable":
+            return False
+        if has_answer(attempt.get("answer")) or guided:
+            return verified
+        return True
+
+    def study_extension(self, sid, day, minutes=None):
+        query = ("SELECT body FROM eval WHERE session_id=? AND kind='study_extension'"
+                 " AND substr(created_at,1,10)=? ORDER BY rowid DESC LIMIT 1")
+        if minutes is None:
+            row = self.main.execute(query, (sid, day)).fetchone()
+            return _load(row[0], {}).get("minutes", 0) if row else 0
+        with self.main:
+            self.main.execute("BEGIN IMMEDIATE")
+            if minutes != self.study_extension(sid, day):
+                self._insert_eval(sid, "study_extension", {"minutes": minutes})
+        return minutes
+
+    def first_attempt_day(self, sid):
+        row = self.main.execute(
+            "SELECT MIN(created_at) FROM attempt WHERE session_id=?", (sid,)).fetchone()
+        return row[0][:10] if row[0] else None
+
+    def elapsed_on(self, sid, day):
+        return self.elapsed_between(sid, day, (datetime.fromisoformat(day) + timedelta(days=1)).date().isoformat())
+
+    def elapsed_between(self, sid, start, end):
+        rows = self.main.execute(
+            "SELECT a.elapsed_s, t.est_minutes FROM attempt a LEFT JOIN task t ON t.id=a.task_id"
+            " WHERE a.session_id=? AND a.created_at>=? AND a.created_at<?", (sid, start, end),
+        )
+        return (sum(budget_seconds(row["elapsed_s"], row["est_minutes"]) for row in rows)
+                + self.lesson_elapsed_between(sid, start, end))
+
+    def _bump_review(self, sid: str, node_code: str, result: str, hint: int,
+                     attempted_at: str) -> int:
+        if not node_code:
+            return 0
+        row = self.main.execute(
+            "SELECT * FROM review WHERE session_id=? AND node_code=?", (sid, node_code)
+        ).fetchone()
+        prev_int = row["interval_days"] if row else 0
+        ease = row["ease"] if row else 2.5
+        if result == "ok" and hint == 0:
+            interval = 1 if prev_int <= 0 else min(int(round(prev_int * ease)), 60)
+            ease = min(3.0, ease + 0.05)
+        elif result == "ok":
+            interval = max(1, int(round(max(prev_int, 1) * 0.7)))
+        else:
+            interval = 1
+            ease = max(1.3, ease - 0.2)
+        due = (datetime.fromisoformat(attempted_at) + timedelta(days=interval)).isoformat(timespec="seconds")
+        self.main.execute(
+            "INSERT INTO review(session_id, node_code, due_at, interval_days, ease)"
+            " VALUES(?,?,?,?,?) ON CONFLICT(session_id, node_code) DO UPDATE SET"
+            " due_at=excluded.due_at, interval_days=excluded.interval_days, ease=excluded.ease",
+            (sid, node_code, due, interval, ease),
+        )
+        return interval
+
+    def attempts(self, sid: str):
+        """带上所属节点和题目口径，支持归因与当前考试进度判定。"""
+        rows = self.main.execute(
+            "SELECT a.*, t.node_code, t.prompt AS task_prompt, t.assessment AS task_assessment"
+            " FROM attempt a LEFT JOIN task t ON t.id = a.task_id"
+            " WHERE a.session_id=? ORDER BY a.created_at, a.rowid", (sid,)
+        )
+        return [{**dict(row), "task_assessment": _load(row["task_assessment"])} for row in rows]
+
+    def review_due(self, sid: str):
+        return [dict(r) for r in self.main.execute(
+            "SELECT * FROM review WHERE session_id=? AND due_at<=? ORDER BY due_at",
+            (sid, now()),
+        ).fetchall()]
+
+    def judge_answer(self, task_id: str, verdict: str, reason: str, checks=None) -> dict:
+        """对最近一次作答做判定。这是「验算」的落点：谁判、判什么、凭什么。"""
+        if verdict not in ("ok", "partial", "fail", "undecidable"):
+            raise ValueError("verdict 只能是 ok / partial / fail / undecidable")
+        checks = checks or [{"id": "overall", "status": verdict, "passed": verdict == "ok",
+                             "evidence": (reason or "").strip()}]
+        for check in checks:
+            if not isinstance(check, dict) or not check.get("id"):
+                raise ValueError("checks 每项要有 id（可选 passed / evidence）")
+        with self.main:
+            self.main.execute("BEGIN IMMEDIATE")
+            row = self.main.execute(
+                "SELECT a.*, t.node_code FROM attempt a JOIN task t ON t.id=a.task_id"
+                " WHERE a.task_id=? ORDER BY a.created_at DESC, a.rowid DESC LIMIT 1",
+                (task_id,)).fetchone()
+            if not row:
+                raise KeyError("这道题还没有作答记录")
+            if not has_answer(row["answer"]):
+                raise ValueError("这道题没有交有效答案，判卷没有依据 —— 先让学习者提交作答")
+            if not has_observation(reason):
+                raise ValueError("复核要记录具体的判定理由")
+            self.main.execute(
+                "UPDATE attempt SET judge=?, judge_reason=?, judge_checks=?,"
+                " evidence='judged', result=? WHERE id=?",
+                (verdict, reason, _json(checks), verdict, row["id"]))
+            node = row["node_code"]
+            sid = row["session_id"]
+            if node and (verdict != row["result"] or not row["judge"]):
+                guided = bool((self.path_active(sid) or {}).get("spec", {}).get("launch"))
+                self.main.execute("DELETE FROM review WHERE session_id=? AND node_code=?", (sid, node))
+                history = self.main.execute(
+                    "SELECT a.result, a.hint_level, a.created_at, a.judge, a.evidence, a.answer, a.judge_reason"
+                    " FROM attempt a JOIN task t ON t.id=a.task_id"
+                    " WHERE a.session_id=? AND t.node_code=? ORDER BY a.created_at, a.rowid",
+                    (sid, node)).fetchall()
+                for attempt in history:
+                    if self._counts_for_review(dict(attempt), guided):
+                        self._bump_review(sid, node, attempt["result"], attempt["hint_level"], attempt["created_at"])
+        passed = [c["id"] for c in checks if c.get("passed")]
+        return {"attempt_id": row["id"], "judge": verdict, "reason": reason,
+                "answer_chars": len(row["answer"] or ""),
+                "checks_total": len(checks), "checks_passed": passed, "checks": checks,
+                "note": "判定依据已留痕：%d 项记录" % len(checks)}
+
+    def unjudged(self, sid: str):
+        rows = self.main.execute(
+            "SELECT a.*, t.node_code, t.prompt, t.assessment FROM attempt a JOIN task t ON t.id=a.task_id"
+            " WHERE a.session_id=? AND (a.judge IS NULL OR a.judge='')"
+            " AND TRIM(COALESCE(a.answer, ''))<>'' AND COALESCE(a.evidence, '')<>'coach_judged'"
+            " ORDER BY a.created_at, a.rowid", (sid,)).fetchall()
+        return [dict(r) for r in rows if has_answer(r["answer"])]

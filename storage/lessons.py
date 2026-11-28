@@ -1,0 +1,97 @@
+"""Lesson overrides and completion events, scoped to an active path version."""
+
+from errors import ToolError
+from teaching_policy import TERM_PACING_FIELDS, validate_lesson_text, validate_term_pacing
+from storage.common import _load
+
+
+class LessonRecords:
+    def lesson_snapshot(self, sid, path_id):
+        drafts, completed = {}, set()
+        for row in self.main.execute(
+            "SELECT kind, body FROM eval WHERE session_id=? AND kind IN ('lesson', 'lesson_completed')"
+            " ORDER BY rowid DESC", (sid,)
+        ):
+            value = _load(row["body"], {})
+            if value.get("path_id") != path_id:
+                continue
+            code = value["node_code"]
+            if row["kind"] == "lesson":
+                drafts.setdefault(code, value["lesson"])
+            else:
+                completed.add(code)
+        return drafts, completed
+
+    def lesson_events(self, sid, path_id):
+        for row in self.main.execute(
+            "SELECT kind, body, created_at FROM eval WHERE session_id=?"
+            " AND kind IN ('lesson_completed', 'term_review') ORDER BY rowid", (sid,)
+        ):
+            body = _load(row["body"], {})
+            if body.get("path_id") == path_id:
+                yield row["kind"], body, row["created_at"]
+
+    def _carry_lesson_progress(self, sid, active, new_path_id, new_spec):
+        overrides, completed = self.lesson_snapshot(sid, active["id"])
+        prior = {**active["spec"].get("lessons", {}), **overrides}
+        previous_names = {node["code"]: node["name"] for node in active["spec"]["nodes"]}
+        names = {node["code"]: node["name"] for node in new_spec["nodes"]}
+        unchanged = {code for code, lesson in new_spec.get("lessons", {}).items()
+                     if lesson == prior.get(code) and names[code] == previous_names.get(code)}
+        if not unchanged & completed:
+            return
+        for kind, body, recorded_at in list(self.lesson_events(sid, active["id"])):
+            if body["node_code"] not in unchanged:
+                continue
+            updated = {**body, "path_id": new_path_id}
+            if kind == "lesson_completed":
+                updated["budget_charge_s"] = 0
+            self._insert_eval(sid, kind, updated, recorded_at=recorded_at)
+
+    def record_term_reviews(self, sid, path_id, code, terms, date):
+        return self._insert_eval(sid, "term_review", {
+            "path_id": path_id, "node_code": code, "terms": terms, "date": date,
+        })
+
+    def lesson_save(self, sid, path_id, code, lesson):
+        return self._write_lesson(sid, path_id, code, "lesson", {"lesson": lesson})
+
+    def lesson_complete(self, sid, path_id, code, seconds, estimated):
+        return self._write_lesson(sid, path_id, code, "lesson_completed",
+                                  {"budget_charge_s": seconds, "time_is_estimated": estimated})
+
+    def _write_lesson(self, sid, path_id, code, kind, data):
+        with self.main:
+            self.main.execute("BEGIN IMMEDIATE")
+            active = self.path_active(sid)
+            if not active or active["id"] != path_id:
+                raise ToolError("E_CONFLICT", "路径已变，请重新读当前学习状态")
+            overrides, completed = self.lesson_snapshot(sid, path_id)
+            if kind == "lesson_completed" and code in completed:
+                return {"reused": True, "budget_charge_s": 0}
+            if kind == "lesson":
+                spec = active["spec"]
+                lessons = {**spec.get("lessons", {}), **overrides}
+                previous = lessons.get(code, {})
+                lesson = data["lesson"]
+                if previous.keys() & TERM_PACING_FIELDS and not lesson.keys() & TERM_PACING_FIELDS:
+                    pacing = {key: previous[key] for key in TERM_PACING_FIELDS | {"terms"} if key in previous}
+                    lesson = {**pacing, **lesson}
+                    validate_lesson_text(lesson)
+                    data = {"lesson": lesson}
+                if overrides.get(code) == lesson:
+                    return {"reused": True, "lesson": lesson}
+                validate_term_pacing(spec["nodes"], {**lessons, code: lesson})
+            return {**self._insert_eval(sid, kind, {"path_id": path_id, "node_code": code, **data}), **data}
+
+    def first_lesson_day(self, sid):
+        row = self.main.execute(
+            "SELECT MIN(created_at) FROM eval WHERE session_id=? AND kind='lesson_completed'",
+            (sid,)).fetchone()
+        return row[0][:10] if row[0] else None
+
+    def lesson_elapsed_between(self, sid, start, end):
+        return sum(_load(row[0], {}).get("budget_charge_s", 0) for row in self.main.execute(
+            "SELECT body FROM eval WHERE session_id=? AND kind='lesson_completed'"
+            " AND created_at>=? AND created_at<?", (sid, start, end)
+        ))

@@ -1,0 +1,74 @@
+"""SQLite connection lifecycle and stable Store facade."""
+
+import os
+import sqlite3
+from pathlib import Path
+
+from local_inputs import _local_path, input_path
+from storage.schema import MAIN_DDL, TPL_DDL, migrate_main, migrate_tpl
+from storage.sessions import SessionRecords
+from storage.plans import PlanRecords
+from storage.practice import PracticeRecords
+from storage.assessments import AssessmentRecords
+from storage.evidence import EvidenceRecords
+from storage.templates import TemplateRecords
+from storage.backups import BackupRecords
+from storage.lessons import LessonRecords
+from storage.workspace_lock import workspace_lock
+
+
+class Store(SessionRecords, PlanRecords, PracticeRecords, AssessmentRecords, EvidenceRecords, TemplateRecords,
+            BackupRecords, LessonRecords):
+    def __init__(self, root, *, input_roots=()):
+        self.root = Path(root).resolve()
+        configured = [part for part in os.environ.get("STUDY_PATH_INPUT_ROOTS", "").split(os.pathsep) if part]
+        self.input_roots = (self.root, *(_local_path(item).resolve() for item in (*input_roots, *configured)))
+        self.data_dir = self.root / "data"
+        self.backup_dir = self.data_dir / "backups"
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.backup_dir.mkdir(parents=True, exist_ok=True)
+        self.main_path = self.data_dir / "study.db"
+        self.tpl_path = self.data_dir / "templates.db"
+        self.input_exclusions = (self.backup_dir, self.main_path, self.tpl_path,
+                                 *(self.data_dir / (name + suffix)
+                                   for name in ("study.db", "templates.db")
+                                   for suffix in ("-wal", "-shm", "-journal")))
+        with self.operation():
+            self.open()
+
+    def operation(self):
+        return workspace_lock(self.data_dir / ".mcp.lock")
+
+    def local_input(self, value):
+        return input_path(value, self.input_roots, self.input_exclusions)
+
+    def open(self):
+        self.main = sqlite3.connect(str(self.main_path))
+        self.main.row_factory = sqlite3.Row
+        self.main.execute("PRAGMA foreign_keys=ON")
+        self.main.executescript(MAIN_DDL)
+        self.main.execute(
+            "INSERT OR IGNORE INTO meta(key, value) VALUES('schema_version', '1.0')"
+        )
+        self.main.commit()
+        self._migrate_main()
+
+        self.tpl = sqlite3.connect(str(self.tpl_path))
+        self.tpl.row_factory = sqlite3.Row
+        self.tpl.executescript(TPL_DDL)
+        self._migrate_tpl()
+        return self
+
+    def close(self):
+        for conn in (getattr(self, "main", None), getattr(self, "tpl", None)):
+            try:
+                if conn is not None:
+                    conn.close()
+            except Exception:
+                pass
+
+    def _migrate_main(self):
+        migrate_main(self.main)
+
+    def _migrate_tpl(self):
+        migrate_tpl(self.tpl)

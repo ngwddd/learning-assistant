@@ -1,0 +1,119 @@
+"""MCP handlers for research."""
+
+import adapters
+import feasibility
+from local_inputs import MAX_SCAN_ENTRIES, scan_inputs
+from errors import ToolError
+from .common import need, need_session
+
+
+def t_evidence_read(st, args):
+    sid = need(args, "session_id")
+    need_session(st, sid)
+    kinds = args.get("kinds") or ["brief", "backdrop", "performance"]
+    items = []
+    for kind in kinds:
+        if kind in ("brief", "backdrop"):
+            note = st.note_get(sid, kind)
+            items.append({"source": kind, "available": bool(note),
+                          "confidence": 0.6 if note else 0.0,
+                          "payload": (note or {}).get("body_md", "")[:400]})
+        elif kind == "performance":
+            attempts = st.attempts(sid)
+            ok = sum(1 for a in attempts if a["result"] == "ok")
+            items.append({"source": "attempt", "available": bool(attempts),
+                          "confidence": 0.8 if attempts else 0.0,
+                          "payload": {"total": len(attempts), "ok": ok,
+                                      "recent": attempts[-3:]}})
+        else:
+            for item in adapters.read_evidence(st, sid, [kind]):
+                items.append(item)
+    thin = len(items) == 0 or all(
+        (not i.get("available")) or float(i.get("confidence") or 0) < 0.5 for i in items)
+    return {"ok": True, "items": items, "thin": thin,
+            "note": ("证据偏薄：查不到一手材料就先标出来，别拿二手转引当原始证据"
+                     if thin else "证据可用")}
+
+
+def t_source_dig(st, args):
+    """扫本地语料：只回路径、大小与命中的词 —— 不回原文（隐私红线）。"""
+    sid = need(args, "session_id")
+    need_session(st, sid)
+    try:
+        root = st.local_input(need(args, "root"))
+    except OSError as exc:
+        raise ToolError("E_NOTFOUND", "无法读取所选资料目录") from exc
+    if not root.is_dir():
+        raise ToolError("E_NOTFOUND", "语料目录不存在：%s" % root)
+    kws = [k.strip().casefold() for k in (args.get("keywords") or []) if k.strip()]
+    if not kws:
+        raise ToolError("E_SCHEMA", "source_dig 至少给一个 keywords")
+    limit = min(args.get("limit", 15), 100)
+    max_files = min(args.get("max_files", MAX_SCAN_ENTRIES), MAX_SCAN_ENTRIES)
+    exts = {e.lower() for e in (args.get("exts") or [])}
+    text_ext = {".md", ".txt", ".csv", ".json", ".py", ".html"}
+    remaining_read = 4_000_000
+
+    hits, seen = [], 0
+    for entry in scan_inputs(root, st.input_exclusions, max_files):
+        seen += 1
+        if not entry:
+            continue
+        f, size = entry
+        if exts and f.suffix.lower() not in exts:
+            continue
+        name_hit = [k for k in kws if k in f.name.casefold()]
+        body_hit = []
+        if f.suffix.lower() in text_ext and size < 4_000_000 and remaining_read:
+            try:
+                with st.local_input(f).open("rb") as source:
+                    chunk = source.read(min(200_000, remaining_read))
+                remaining_read -= len(chunk)
+                head = chunk.decode("utf-8", errors="ignore").casefold()
+                body_hit = [k for k in kws if k in head]
+            except (OSError, ToolError):
+                pass
+        if not (name_hit or body_hit):
+            continue
+        hits.append({"path": str(f.relative_to(root)).replace("\\", "/"),
+                     "name": f.name, "kb": round(size / 1024, 1),
+                     "matched_in": ("name" if name_hit else "") + ("+body" if body_hit else ""),
+                     "keywords": sorted(set(name_hit + body_hit))[:4]})
+    hits.sort(key=lambda h: (h["matched_in"] != "name+body", -h["kb"]))
+    hits = hits[:limit]
+    res = st.dig_save(sid, str(root), ",".join(kws), len(hits), [hit["path"] for hit in hits])
+    return {"ok": True, "dig_id": res["dig_id"], "hits": len(hits), "scanned": seen,
+            "items": hits, "scan_limit_reached": seen >= max_files, "body_limit_reached": not remaining_read,
+            "note": "只列路径与命中词，不含原文；把 dig_id 传给 research_log"}
+
+
+def t_research_log(st, args):
+    sid = need(args, "session_id")
+    need_session(st, sid)
+    dig_id = args.get("dig_id") or ""
+    if dig_id and not any(d["id"] == dig_id for d in st.digs(sid)):
+        raise ToolError("E_NOTFOUND", "扫描记录不存在或属于其他会话。请用 source_dig 获取本会话的 dig_id；在线来源可省略它。")
+    res = st.research_add(sid, need(args, "question"),
+                          args.get("findings") or [], args.get("sources") or [],
+                          args.get("conflicts") or [], args.get("decision") or "",
+                          dig_id=dig_id)
+    return {"ok": True, **res,
+            "note": "调研留痕：出一版新路径之前，至少有这一条"}
+
+
+def t_research_list(st, args):
+    sid = need(args, "session_id")
+    need_session(st, sid)
+    rows = st.research_list(sid)
+    return {"ok": True, "count": len(rows), "items": rows}
+
+
+def t_goal_feasibility(st, args):
+    """期限内的目标现不现实（判定逻辑在 feasibility.py）。"""
+    try:
+        return feasibility.feasibility(
+            need(args, "current"), need(args, "target"), need(args, "weeks"),
+            age=args.get("age"), sex=args.get("sex"),
+            training_years=args.get("training_years"))
+    except feasibility.BadInput as exc:
+        raise ToolError("E_SCHEMA", str(exc))

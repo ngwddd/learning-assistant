@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://study-path.local/schema/domainmap.schema.json",
+  "title": "DomainMap v1.0",
+  "description": "领域导图：唯一真相源。节点 = 能力单元，边 = 前置依赖。",
+  "type": "object",
+  "required": ["version", "session_id", "nodes", "edges"],
+  "properties": {
+    "version": { "type": "string", "const": "1.0" },
+    "session_id": { "type": "string", "minLength": 1 },
+    "nodes": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["code", "name", "desc", "weight", "hours", "requires", "evidence_type", "band"],
+        "properties": {
+          "code": { "type": "string", "pattern": "^\\S+$" },
+          "name": { "type": "string", "minLength": 1 },
+          "desc": { "type": "string", "minLength": 1 },
+          "weight": { "type": "number", "minimum": 0, "maximum": 1 },
+          "hours": { "type": "number", "minimum": 0.016666666666666666 },
+          "requires": { "type": "array", "items": { "type": "string" } },
+          "evidence_type": { "type": "string", "enum": ["score", "time", "demo", "recall"] },
+          "band": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "edges": {
+      "type": "array",
+      "items": {
+        "type": "array",
+        "minItems": 2,
+        "maxItems": 2,
+        "items": { "type": "string" }
+      }
+    }
+  }
+}

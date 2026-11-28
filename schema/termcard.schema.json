@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://study-path.local/schema/termcard.schema.json",
+  "title": "TermCard v1.0",
+  "description": "术语消歧卡：用户说的这个词可能是哪几个意思，这次选哪个，依据是什么。",
+  "type": "object",
+  "required": ["version", "session_id", "term", "senses", "chosen", "basis"],
+  "properties": {
+    "version": { "type": "string", "const": "1.0" },
+    "session_id": { "type": "string", "minLength": 1 },
+    "term": { "type": "string", "minLength": 1 },
+    "senses": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["label", "def"],
+        "properties": {
+          "label": { "type": "string", "minLength": 1 },
+          "def": { "type": "string", "minLength": 1 },
+          "domain_hint": { "type": "string" },
+          "chosen": { "type": "boolean" }
+        }
+      }
+    },
+    "chosen": { "type": "string", "minLength": 1 },
+    "basis": {
+      "type": "array",
+      "items": { "type": "string" }
+    }
+  }
+}

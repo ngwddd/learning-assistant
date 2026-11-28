@@ -1,0 +1,244 @@
+"""SQLite table declarations and backward-compatible migrations."""
+
+MAIN_DDL = """
+CREATE TABLE IF NOT EXISTS meta(
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS session(
+  id           TEXT PRIMARY KEY,
+  title        TEXT NOT NULL,
+  raw_goal     TEXT NOT NULL,
+  stage        TEXT NOT NULL DEFAULT 'A',
+  paused_until TEXT,
+  created_at   TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS goal(
+  session_id   TEXT PRIMARY KEY,
+  terminal     TEXT NOT NULL,
+  deadline     TEXT,
+  hours_week   REAL,
+  constraints  TEXT,
+  confirmed_at TEXT
+);
+CREATE TABLE IF NOT EXISTS term(
+  id         TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL,
+  term       TEXT NOT NULL,
+  senses     TEXT,
+  chosen     TEXT,
+  basis      TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS note(
+  id         TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL,
+  kind       TEXT NOT NULL,
+  body_md    TEXT NOT NULL,
+  sources    TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS node(
+  session_id   TEXT NOT NULL,
+  code         TEXT NOT NULL,
+  name         TEXT NOT NULL,
+  desc         TEXT,
+  weight       REAL DEFAULT 0,
+  hours        REAL DEFAULT 0,
+  evidence_type TEXT,
+  band         TEXT,
+  map_version  INTEGER DEFAULT 1,
+  PRIMARY KEY(session_id, code)
+);
+CREATE TABLE IF NOT EXISTS edge(
+  session_id TEXT NOT NULL,
+  src        TEXT NOT NULL,
+  dst        TEXT NOT NULL,
+  PRIMARY KEY(session_id, src, dst)
+);
+CREATE TABLE IF NOT EXISTS path(
+  id         TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL,
+  version    INTEGER NOT NULL,
+  spec       TEXT NOT NULL,
+  status     TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS gate(
+  id         TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL,
+  stage      TEXT NOT NULL,
+  dims       TEXT NOT NULL,
+  reasons    TEXT,
+  risks      TEXT,
+  avg        REAL,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS task(
+  id         TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL,
+  node_code  TEXT,
+  kind       TEXT NOT NULL,
+  task_kind  TEXT NOT NULL DEFAULT 'solve',
+  samples    INTEGER NOT NULL DEFAULT 1,
+  prompt     TEXT NOT NULL,
+  ref_answer TEXT,
+  hint1      TEXT,
+  hint2      TEXT,
+  hint3      TEXT,
+  hint_used  INTEGER DEFAULT 0,
+  due_at     TEXT,
+  state      TEXT NOT NULL DEFAULT 'pending',
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS attempt(
+  id         TEXT PRIMARY KEY,
+  task_id    TEXT NOT NULL,
+  session_id TEXT NOT NULL,
+  hint_level INTEGER DEFAULT 0,
+  elapsed_s  INTEGER DEFAULT 0,
+  result     TEXT NOT NULL,
+  note       TEXT,
+  created_at TEXT NOT NULL,
+  evidence   TEXT
+);
+CREATE TABLE IF NOT EXISTS review(
+  session_id    TEXT NOT NULL,
+  node_code     TEXT NOT NULL,
+  due_at        TEXT NOT NULL,
+  interval_days INTEGER DEFAULT 1,
+  ease          REAL DEFAULT 2.5,
+  PRIMARY KEY(session_id, node_code)
+);
+CREATE TABLE IF NOT EXISTS eval(
+  id         TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL,
+  kind       TEXT NOT NULL,
+  body       TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_task_state ON task(session_id, state);
+CREATE INDEX IF NOT EXISTS idx_review_due ON review(session_id, due_at);
+"""
+
+TPL_DDL = """
+CREATE TABLE IF NOT EXISTS template(
+  id         TEXT PRIMARY KEY,
+  key        TEXT NOT NULL,
+  version    INTEGER NOT NULL,
+  body       TEXT NOT NULL,
+  notes      TEXT,
+  status     TEXT NOT NULL DEFAULT 'pending',
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS tpl_review(
+  id         TEXT PRIMARY KEY,
+  key        TEXT NOT NULL,
+  verdict    TEXT,
+  reason     TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_tpl_key_ver ON template(key, version);
+"""
+
+
+def migrate_tpl(conn):
+    """Add the review state to template libraries created before review tooling."""
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(template)")}
+        if "status" not in columns:
+            conn.execute("ALTER TABLE template ADD COLUMN status TEXT NOT NULL DEFAULT 'pending'")
+
+
+def migrate_main(conn):
+    """给老库补列（SQLite 没有 ADD COLUMN IF NOT EXISTS，只能自己查）。"""
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(task)").fetchall()}
+    for name in ("hint1", "hint2", "hint3"):
+        if name not in cols:
+            conn.execute("ALTER TABLE task ADD COLUMN %s TEXT" % name)
+    acols = {r[1] for r in conn.execute("PRAGMA table_info(attempt)").fetchall()}
+    for name, decl in (("evidence", "TEXT"), ("answer", "TEXT"),
+                       ("judge", "TEXT"), ("judge_reason", "TEXT")):
+        if acols and name not in acols:
+            conn.execute("ALTER TABLE attempt ADD COLUMN %s %s" % (name, decl))
+    if "est_minutes" not in cols:
+        # 单题预计用时：项目题可能 10 小时，套历史中位数会把配额算错
+        conn.execute("ALTER TABLE task ADD COLUMN est_minutes REAL DEFAULT 0")
+    if "hint_used" not in cols:
+        conn.execute("ALTER TABLE task ADD COLUMN hint_used INTEGER DEFAULT 0")
+    if "task_kind" not in cols:
+        # 老题一律算常规求解题；新题由 task_add(task_kind=...) 指定
+        conn.execute(
+            "ALTER TABLE task ADD COLUMN task_kind TEXT NOT NULL DEFAULT 'solve'")
+    if "samples" not in cols:
+        # 一道题默认产 1 份可判定样本；大题（12 个 SKU / 10 个场景）显式写
+        conn.execute(
+            "ALTER TABLE task ADD COLUMN samples INTEGER NOT NULL DEFAULT 1")
+    if "assessment" not in cols:
+        conn.execute("ALTER TABLE task ADD COLUMN assessment TEXT")
+    ncols = {r[1] for r in conn.execute("PRAGMA table_info(note)").fetchall()}
+    if "audience" not in ncols:
+        conn.execute("ALTER TABLE note ADD COLUMN audience TEXT")
+    acols = {r[1] for r in conn.execute("PRAGMA table_info(attempt)").fetchall()}
+    for name in ("answer", "judge", "judge_reason", "judge_checks"):
+        if name not in acols:
+            conn.execute("ALTER TABLE attempt ADD COLUMN %s TEXT" % name)
+    scols = {r[1] for r in conn.execute("PRAGMA table_info(session)").fetchall()}
+    if "track" not in scols:
+        # 多轨调度的接口位：现在都跑 main，将来并行时不改表
+        conn.execute("ALTER TABLE session ADD COLUMN track TEXT DEFAULT 'main'")
+    if "paused_until" not in scols:
+        conn.execute("ALTER TABLE session ADD COLUMN paused_until TEXT")
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS dig("
+        " id TEXT PRIMARY KEY, session_id TEXT NOT NULL, root TEXT NOT NULL,"
+        " query TEXT NOT NULL, hits INTEGER, created_at TEXT NOT NULL)"
+    )
+    dig_cols = {row[1] for row in conn.execute("PRAGMA table_info(dig)")}
+    if "matched_paths" not in dig_cols:
+        conn.execute("ALTER TABLE dig ADD COLUMN matched_paths TEXT")
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS artifact("
+        " id TEXT PRIMARY KEY, session_id TEXT NOT NULL, task_id TEXT,"
+        " name TEXT NOT NULL, path TEXT NOT NULL, sha256 TEXT NOT NULL,"
+        " size INTEGER, created_at TEXT NOT NULL)"
+    )
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS research("
+        " id TEXT PRIMARY KEY, session_id TEXT NOT NULL, question TEXT NOT NULL,"
+        " findings TEXT, sources TEXT, conflicts TEXT, decision TEXT,"
+        " created_at TEXT NOT NULL, dig_id TEXT)"
+    )
+    # 老库的 research 表没有 decision 列（CREATE IF NOT EXISTS 不会补）
+    rcols = {r[1] for r in conn.execute("PRAGMA table_info(research)").fetchall()}
+    if "decision" not in rcols:
+        conn.execute("ALTER TABLE research ADD COLUMN decision TEXT")
+    if "dig_id" not in rcols:
+        conn.execute("ALTER TABLE research ADD COLUMN dig_id TEXT")
+    conn.commit()
+    _migrate_manual_passes(conn)
+
+
+def _migrate_manual_passes(conn):
+    definition = (
+        "(session_id TEXT NOT NULL, band_code TEXT NOT NULL, note TEXT,"
+        " created_at TEXT NOT NULL, path_id TEXT NOT NULL DEFAULT '',"
+        " PRIMARY KEY(session_id, band_code, path_id))"
+    )
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        cols = {row[1]: row[5] for row in conn.execute("PRAGMA table_info(manual_pass)")}
+        if not cols:
+            conn.execute("CREATE TABLE manual_pass" + definition)
+        elif not cols.get("path_id"):
+            conn.execute("CREATE TABLE manual_pass_by_path" + definition)
+            original_path = "COALESCE(path_id, '')" if "path_id" in cols else (
+                "COALESCE((SELECT id FROM path WHERE session_id=manual_pass.session_id"
+                " AND created_at<=manual_pass.created_at ORDER BY version DESC LIMIT 1), '')"
+            )
+            conn.execute("INSERT INTO manual_pass_by_path"
+                         " SELECT session_id, band_code, note, created_at, " + original_path
+                         + " FROM manual_pass")
+            conn.execute("DROP TABLE manual_pass")
+            conn.execute("ALTER TABLE manual_pass_by_path RENAME TO manual_pass")

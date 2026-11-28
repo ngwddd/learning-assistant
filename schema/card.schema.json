@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://study-path.local/schema/card.schema.json",
+  "title": "Card v1.0",
+  "description": "八张前端卡共用结构。内容先落 JSON，文本只是其中一种渲染。",
+  "type": "object",
+  "required": ["version", "card", "title", "fields"],
+  "properties": {
+    "version": { "type": "string", "const": "1.0" },
+    "card": {
+      "type": "string",
+      "enum": [
+        "goal_receipt",
+        "domain_brief",
+        "path_plan",
+        "daily_task",
+        "wrap_up",
+        "weekly_review",
+        "gate_run",
+        "graduation"
+      ]
+    },
+    "title": { "type": "string", "minLength": 1 },
+    "fields": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["label", "value"],
+        "properties": {
+          "label": { "type": "string", "minLength": 1 },
+          "value": { "type": ["string", "array"], "items": { "type": "string" } },
+          "kind": { "type": "string", "enum": ["text", "list", "number", "badge"] }
+        }
+      }
+    },
+    "actions": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "next_hint": { "type": "string" }
+  }
+}
