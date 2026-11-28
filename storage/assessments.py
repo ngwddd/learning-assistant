@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 from errors import ToolError
-from storage.common import now, nid, _json, _load
+from storage.common import now, nid, _json, _load, transaction
 
 
 class AssessmentRecords:
     def eval_save(self, sid: str, kind: str, body: dict) -> dict:
-        with self.main:
+        with transaction(self.main):
             return self._insert_eval(sid, kind, body)
 
     def _insert_eval(self, sid, kind, body, *, recorded_at=None):
@@ -90,8 +90,7 @@ class AssessmentRecords:
 
     def checkpoint_save(self, sid, path_id, band_code, body):
         body = {"path_id": path_id, "band_code": band_code, **body}
-        with self.main:
-            self.main.execute("BEGIN IMMEDIATE")
+        with transaction(self.main, immediate=True):
             active = self.path_active(sid)
             if not active or active["id"] != path_id:
                 raise ToolError("E_CONFLICT", "生效路径已变，请重新读取阶段检查")
@@ -129,8 +128,7 @@ class AssessmentRecords:
                     " ORDER BY rowid DESC LIMIT ?", (sid, limit))]
 
     def complete_session(self, sid: str, stats: dict, *, basis=None) -> str:
-        with self.main:
-            self.main.execute("BEGIN IMMEDIATE")
+        with transaction(self.main, immediate=True):
             stage = self.get_session(sid)["stage"]
             previous = next(iter(self.graduation_history(sid, 1)), {})
             if stage == "F":
@@ -158,8 +156,7 @@ class AssessmentRecords:
 
     def manual_pass(self, sid: str, band_code: str, note: str = "", *, path_id=None) -> dict:
         """记录当前版本的人工确认，据此放行阶段，节点证据仍单独核对。"""
-        with self.main:
-            self.main.execute("BEGIN IMMEDIATE")
+        with transaction(self.main, immediate=True):
             path = self.path_active(sid)
             active_id = path["id"] if path else ""
             if path_id is not None and path_id != active_id:

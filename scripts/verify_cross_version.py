@@ -52,8 +52,12 @@ def main():
                 assert store.restore(snapshot["snapshot"])["scope"] == scope
                 after = store.main if scope == "main" else store.tpl
                 with closing(sqlite3.connect(original.as_uri() + "?mode=ro", uri=True)) as before:
-                    tables = store.table_names(scope)
+                    tables = [row[0] for row in before.execute(
+                        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
                     assert table_rows(before, tables) == table_rows(after, tables)
+                    added = set(store.table_names(scope)) - set(tables)
+                    assert added == ({"web_receipt", "web_draft", "web_model_run"} if scope == "main" else set())
+                    assert all(not rows for rows in table_rows(after, added).values())
             assert store.judgment_history(completed)[0]["attempt_id"] == attempt_id
             assert store.graduation_history(completed)[0]["basis"]["checkpoints"]["B1"] == checkpoint_id
         with client(destination) as mcp:

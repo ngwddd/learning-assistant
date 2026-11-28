@@ -12,12 +12,13 @@ def publish_plan(st, args):
     return launch_plan(st, session, args)
 
 
-def get_learning_state(st, args):
+def get_learning_state(st, args, *, review_details=False):
     sid = args.get("session_id")
     if not sid:
         return {"ok": True, "sessions": st.sessions(args.get("limit", 10), args.get("query", "")),
                 "next_action": "select_session"}
-    return learning_state(st, need_session(st, sid), summary_only=args.get("summary_only", False))
+    return learning_state(st, need_session(st, sid), summary_only=args.get("summary_only", False),
+                          review_details=review_details)
 
 
 def preview_legacy_upgrade(st, args):

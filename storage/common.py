@@ -1,5 +1,6 @@
 """Shared timestamps and serialization for SQLite records."""
 
+from contextlib import contextmanager
 import json
 import uuid
 import learning_clock
@@ -21,3 +22,22 @@ def _load(value, default=None):
         return json.loads(value)
     except (TypeError, ValueError):
         return default
+
+
+@contextmanager
+def transaction(connection, *, immediate=False):
+    """Join an outer write transaction without committing the caller's work."""
+    if connection.in_transaction:
+        connection.execute("SAVEPOINT store_write")
+        try:
+            yield
+        except BaseException:
+            connection.execute("ROLLBACK TO store_write")
+            raise
+        finally:
+            connection.execute("RELEASE store_write")
+    else:
+        with connection:
+            if immediate:
+                connection.execute("BEGIN IMMEDIATE")
+            yield

@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 from artifact_files import file_fingerprint
-from storage.common import now, nid, _json, _load
+from storage.common import now, nid, _json, _load, transaction
 
 
 class EvidenceRecords:
     def dig_save(self, sid: str, root: str, query: str, hits: int, matched_paths=()) -> dict:
         did = nid("dig")
-        with self.main:
+        with transaction(self.main):
             self.main.execute(
                 "INSERT INTO dig(id, session_id, root, query, hits, created_at, matched_paths)"
                 " VALUES(?,?,?,?,?,?,?)", (did, sid, root, query, hits, now(), _json(matched_paths)))
@@ -28,7 +28,7 @@ class EvidenceRecords:
             raise FileNotFoundError("产物文件不存在：%s" % path)
         checksum, size, _ = file_fingerprint(f)
         aid = nid("art")
-        with self.main:
+        with transaction(self.main):
             self.main.execute(
                 "INSERT INTO artifact(id, session_id, task_id, name, path, sha256, size,"
                 " created_at) VALUES(?,?,?,?,?,?,?,?)",
@@ -58,7 +58,7 @@ class EvidenceRecords:
                      conflicts=None, decision: str = "", dig_id: str = "") -> dict:
         """一条调研留痕：问了什么、查到什么、来源在哪、有没有互相打架的结论。"""
         rid = nid("rs")
-        with self.main:
+        with transaction(self.main):
             self.main.execute(
                 "INSERT INTO research(id, session_id, question, findings, sources, conflicts,"
                 " decision, created_at, dig_id) VALUES(?,?,?,?,?,?,?,?,?)",

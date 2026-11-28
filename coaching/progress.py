@@ -112,8 +112,8 @@ class LearningProgress:
                 "checkpoint_reviews": [code for code, item in results.items() if item["status"] == "needs_review"],
                 "mastery_practice": mastery_practice}
 
-    def pending_for_scope(self, sid, scope):
-        pending = self.st.unjudged(sid)
+    def pending_for_scope(self, sid, scope, *, include_inconclusive=False):
+        pending = self.st.unjudged(sid, include_inconclusive=include_inconclusive)
         if scope is None:
             return pending
         if not pending:

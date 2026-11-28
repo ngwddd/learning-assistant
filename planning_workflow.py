@@ -115,7 +115,7 @@ def _attach_launch_notes(st, sid, spec, gate):
             risks.append("旧版检查继续留档，新版须重新确认：" + "、".join(prior))
 
 
-def learning_state(st, session, *, summary_only=False):
+def learning_state(st, session, *, summary_only=False, review_details=False):
     sid = session["id"]
     goal = st.goal_get(sid)
     active = st.path_active(sid)
@@ -137,7 +137,7 @@ def learning_state(st, session, *, summary_only=False):
     practice = coach.practice_scope(sid, spec, passed=passed, mastery=mastery)
     stale_assessment = assessment_needs_recompile(goal, spec)
     action = _next_action(session["stage"], practice, status, stale_assessment or changed_goal)
-    pending = coach.pending_for_scope(sid, practice)
+    pending = coach.pending_for_scope(sid, practice, include_inconclusive=review_details)
     mastery_gaps = coach.mastery_gaps(sid, spec, mastery)
     if action == "graduation" and mastery_gaps:
         action = "day_start"
@@ -151,6 +151,8 @@ def learning_state(st, session, *, summary_only=False):
         legacy_band = coach.current_band(sid) if practice is None else None
         summary = _resume_summary(st, session, goal, active, practice, passed, pending, action, legacy_band)
         summary["graduation_validity"] = validity
+        if review_details:
+            summary["pending_judgments"] = _pending_judgments(pending, details=True)
         if mastery_gaps:
             summary["mastery_gaps"] = mastery_gaps
         if mastery:
@@ -168,8 +170,19 @@ def learning_state(st, session, *, summary_only=False):
             "practice": practice, "passed_nodes": passed, "mastery": mastery, "mastery_gaps": mastery_gaps, "graduation_validity": validity,
             "next_action": action, "assessment_needs_recompile": stale_assessment,
             "goal_changed": changed_goal, "upgrade": status,
-            "pending_judgments": [{"task_id": row["task_id"], "answer": row["answer"]}
-                                  for row in pending[:10]]}
+            "pending_judgments": _pending_judgments(pending, details=review_details)}
+
+
+def _pending_judgments(pending, *, details):
+    items = []
+    for row in pending[:10]:
+        item = {"task_id": row["task_id"], "answer": row["answer"]}
+        if details:
+            item.update(attempt_id=row["id"], review_status="pending")
+            if row["judge"] == "undecidable":
+                item.update(review_status="needs_evidence", reason=row["judge_reason"])
+        items.append(item)
+    return items
 
 
 def _summary_header(session, goal, action):

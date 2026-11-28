@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from storage.common import now, nid, _json, _load
+from storage.common import now, nid, _json, _load, transaction
 
 
 STAGES = ("A", "B", "C", "D", "E", "F", "G", "paused")
@@ -13,7 +13,7 @@ import learning_clock
 class SessionRecords:
     def session_open(self, title: str, raw_goal: str) -> dict:
         sid = nid("s")
-        with self.main:
+        with transaction(self.main):
             self.main.execute(
                 "INSERT INTO session(id, title, raw_goal, stage, created_at) VALUES(?,?,?,?,?)",
                 (sid, title, raw_goal, "A", now()),
@@ -29,7 +29,7 @@ class SessionRecords:
             raise ValueError("未知阶段 %r" % stage)
         if not self.get_session(sid):
             raise LookupError("会话不存在：%s" % sid)
-        with self.main:
+        with transaction(self.main):
             self.main.execute("UPDATE session SET stage=? WHERE id=?", (stage, sid))
         return {"session_id": sid, "stage": stage}
 
@@ -38,7 +38,7 @@ class SessionRecords:
         cons = dict(constraints or {})
         if success_backup:
             cons["success_backup"] = success_backup
-        with self.main:
+        with transaction(self.main):
             self.main.execute(
                 "INSERT INTO goal(session_id, terminal, deadline, hours_week, constraints, confirmed_at)"
                 " VALUES(?,?,?,?,?,?)"
@@ -70,7 +70,7 @@ class SessionRecords:
 
     def term_upsert(self, sid: str, term: str, senses, chosen: str, basis) -> dict:
         tid = nid("t")
-        with self.main:
+        with transaction(self.main):
             self.main.execute(
                 "INSERT INTO term(id, session_id, term, senses, chosen, basis, created_at)"
                 " VALUES(?,?,?,?,?,?,?)",
@@ -83,7 +83,7 @@ class SessionRecords:
         if kind not in ("brief", "backdrop", "weekly", "report", "patch"):
             raise ValueError("note.kind 只能是 brief / backdrop / weekly / report / patch")
         n = nid("nt")
-        with self.main:
+        with transaction(self.main):
             if replace:
                 if kind == "brief" and audience:
                     # 同一目标、不同水平各存一份，互不覆盖
@@ -133,12 +133,12 @@ class SessionRecords:
         """考试周 / 比赛周让路：到 until（ISO 日期）之前不出日常任务。"""
         if not self.get_session(sid):
             raise LookupError("会话不存在：%s" % sid)
-        with self.main:
+        with transaction(self.main):
             self.main.execute("UPDATE session SET paused_until=? WHERE id=?", (until, sid))
         return {"session_id": sid, "paused_until": until}
 
     def clear_pause(self, sid: str) -> dict:
-        with self.main:
+        with transaction(self.main):
             self.main.execute("UPDATE session SET paused_until=NULL WHERE id=?", (sid,))
         return {"session_id": sid, "paused_until": None}
 

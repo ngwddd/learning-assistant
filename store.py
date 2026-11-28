@@ -5,7 +5,7 @@ import sqlite3
 from pathlib import Path
 
 from local_inputs import _local_path, input_path
-from storage.schema import MAIN_DDL, TPL_DDL, migrate_main, migrate_tpl
+from storage.schema import MAIN_DDL, TPL_DDL, migrate_main, migrate_tpl, migrate_web_ledger
 from storage.sessions import SessionRecords
 from storage.plans import PlanRecords
 from storage.practice import PracticeRecords
@@ -56,6 +56,7 @@ class Store(SessionRecords, PlanRecords, PracticeRecords, AssessmentRecords, Evi
         )
         self.main.commit()
         self._migrate_main()
+        migrate_web_ledger(self.main, self.data_dir / 'web' / 'ledger.db')
 
         self.tpl = sqlite3.connect(str(self.tpl_path))
         self.tpl.row_factory = sqlite3.Row

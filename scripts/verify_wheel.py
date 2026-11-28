@@ -30,7 +30,9 @@ def main():
         http = scripts / ("study-path-http.exe" if os.name == "nt" else "study-path-http")
         version = subprocess.check_output([str(server), "--version"], text=True, cwd=root)
         package_version = wheel.name.split("-")[1]
-        assert version.strip() == f"study-path-engine {package_version.removesuffix('a0')}-alpha"
+        runtime_version = (package_version.removesuffix("a0") + "-alpha" if package_version.endswith("a0")
+                           else package_version.replace("rc", "-rc"))
+        assert version.strip() == f"study-path-engine {runtime_version}"
         assert "--root" in subprocess.check_output([str(http), "--help"], encoding="utf-8", cwd=root,
                                                     env={**os.environ, "PYTHONUTF8": "1"})
         messages = [
@@ -49,6 +51,9 @@ def main():
         env = {**os.environ, "STUDY_WEB_CLIENTS": json.dumps({"verify": token}), "PYTHONUTF8": "1"}
         env.pop("OPENAI_API_KEY", None)
         env.pop("OPENAI_MODEL", None)
+        env.pop("DEEPSEEK_API_KEY", None)
+        env.pop("DEEPSEEK_MODEL", None)
+        env.pop("STUDY_MODEL_PROVIDER", None)
         process = subprocess.Popen([str(http), "--root", str(root / "web-root"), "--port", "0"], cwd=root,
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", env=env)
         try:

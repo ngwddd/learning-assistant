@@ -81,12 +81,13 @@ def submit_attempt(st, args):
     return res
 
 
-def record_feedback(st, args):
+def record_feedback(st, args, *, supporting_evidence=None):
     tid = need(args, "task_id")
     check_task_session(st, tid, need(args, "session_id"))
     try:
         res = st.judge_answer(tid, need(args, "verdict"),
-                              args.get("reason", ""), args.get("checks") or [])
+                              args.get("reason", ""), args.get("checks") or [],
+                              supporting_evidence=supporting_evidence)
     except KeyError as exc:
         raise ToolError("E_NOTFOUND", str(exc).strip("'\""))
     except ValueError as exc:
