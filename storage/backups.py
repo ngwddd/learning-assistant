@@ -153,6 +153,11 @@ def _check_main_references(conn):
         "WHERE src.code IS NULL OR dst.code IS NULL LIMIT 1"
     ).fetchone():
         raise ValueError("快照含无效或跨会话的导图边引用")
+    if conn.execute(
+        "SELECT 1 FROM research r LEFT JOIN dig d ON d.id=r.dig_id "
+        "WHERE COALESCE(r.dig_id,'')<>'' AND (d.id IS NULL OR d.session_id<>r.session_id) LIMIT 1"
+    ).fetchone():
+        raise ValueError("快照含无效或跨会话引用：调研的扫描记录")
     _check_event_references(conn)
 
 
@@ -167,6 +172,9 @@ def _check_event_references(conn):
     )}
     for path_id, sid in conn.execute("SELECT path_id, session_id FROM manual_pass WHERE path_id<>''"):
         _require_owned(paths, path_id, sid, "人工放行的学习路径")
+    artifacts = {aid: (sid, sha) for aid, sid, sha in conn.execute(
+        "SELECT id, session_id, sha256 FROM artifact"
+    )}
     events = {eid: (sid, kind, _reference_object(body, kind)) for eid, sid, kind, body in conn.execute(
         "SELECT id, session_id, kind, body FROM eval WHERE kind IN "
         "('checkpoint','checkpoint_review','judgment_revision','graduation','lesson','lesson_completed','term_review')"
@@ -187,6 +195,7 @@ def _check_event_references(conn):
                 raise ValueError("快照含未知阶段的检查记录")
             if kind == "checkpoint":
                 _check_practice_evidence(body, sid, attempts)
+                _check_checkpoint_artifacts(body, sid, artifacts)
             elif kind == "checkpoint_review":
                 _require_checkpoint(events, body.get("checkpoint_id"), sid, path_id, band)
                 attempt_id = body.get("attempt_id")
@@ -234,6 +243,22 @@ def _check_practice_evidence(body, sid, attempts):
                 raise ValueError("快照阶段证据的能力点与作答不匹配")
 
 
+def _check_checkpoint_artifacts(body, sid, artifacts):
+    results = body.get("results") or {}
+    measurement = body.get("measurement") or {}
+    if not isinstance(results, dict) or not isinstance(measurement, dict):
+        raise ValueError("快照阶段附件的证据结构无效")
+    references = [item.get("artifact_id") for item in results.values() if isinstance(item, dict)]
+    references.extend((body.get("submission_artifact_id"), measurement.get("artifact_id")))
+    for artifact_id in references:
+        if artifact_id:
+            _require_owned(artifacts, artifact_id, sid, "阶段检查的附件")
+    if measurement.get("artifact_id") and measurement.get("sha256"):
+        _, digest = _require_owned(artifacts, measurement["artifact_id"], sid, "阶段量化附件")
+        if digest != measurement["sha256"]:
+            raise ValueError("快照阶段量化附件的哈希不一致")
+
+
 def _check_graduation_basis(basis, sid, paths, attempts, events):
     if not isinstance(basis, dict):
         raise ValueError("快照结课依据结构无效")
@@ -246,7 +271,8 @@ def _check_graduation_basis(basis, sid, paths, attempts, events):
         _require_checkpoint(events, checkpoint_id, sid, path_id, band)
     if "latest_attempt_id" in basis:
         _require_owned(attempts, basis["latest_attempt_id"], sid, "结课依据的作答")
-    if "latest_score_revision" in basis:
-        _, kind, _ = _require_owned(events, basis["latest_score_revision"], sid, "结课依据的改判")
-        if kind != "judgment_revision":
-            raise ValueError("快照结课依据的改判记录类型不匹配")
+    for key in ("latest_score_revision", "latest_assurance_revision"):
+        if key in basis:
+            _, kind, _ = _require_owned(events, basis[key], sid, "结课依据的改判")
+            if kind != "judgment_revision":
+                raise ValueError("快照结课依据的改判记录类型不匹配")

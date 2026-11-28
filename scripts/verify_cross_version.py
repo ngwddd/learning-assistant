@@ -1,0 +1,66 @@
+"""Build frozen 0.0.5 snapshots in one process and restore with the current engine."""
+
+from contextlib import closing
+from io import BytesIO
+import json
+from pathlib import Path
+import shutil
+import sqlite3
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from zipfile import ZipFile
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from store import Store
+from tests.test_golden_baseline import client, table_rows
+
+
+OLD_TREE = "4ed2f671211c619a36075ef45cbbfca2af324299"
+BUILD_FIXTURE = """
+import json, sys, unittest
+from contextlib import closing
+from store import Store
+from tests.test_golden_baseline import populate
+
+data = populate(unittest.TestCase(), sys.argv[1])
+with closing(Store(sys.argv[1])) as store:
+    snapshots = [store.snapshot(scope) for scope in ("main", "tpl")]
+print(json.dumps([data, snapshots], ensure_ascii=False))
+"""
+
+
+def main():
+    tree = subprocess.check_output(["git", "archive", "--format=zip", OLD_TREE], cwd=ROOT)
+    with TemporaryDirectory(prefix="study-cross-version-") as temp:
+        root = Path(temp)
+        source = root / "frozen-source"
+        with ZipFile(BytesIO(tree)) as archive:
+            archive.extractall(source)
+        fixture = "tests/test_golden_baseline.py"
+        shutil.copyfile(ROOT / fixture, source / fixture)
+        log = subprocess.check_output([sys.executable, "-X", "utf8", "-c", BUILD_FIXTURE, str(root / "old-data")],
+                                      cwd=source, encoding="utf-8")
+        (active, path_id, completed, attempt_id, checkpoint_id), snapshots = json.loads(log)
+        destination = root / "restored"
+        with closing(Store(destination)) as store, store.operation():
+            for scope, snapshot in zip(("main", "tpl"), snapshots):
+                original = Path(snapshot["path"])
+                shutil.copyfile(original, store.backup_dir / snapshot["snapshot"])
+                assert store.restore(snapshot["snapshot"])["scope"] == scope
+                after = store.main if scope == "main" else store.tpl
+                with closing(sqlite3.connect(original.as_uri() + "?mode=ro", uri=True)) as before:
+                    tables = store.table_names(scope)
+                    assert table_rows(before, tables) == table_rows(after, tables)
+            assert store.judgment_history(completed)[0]["attempt_id"] == attempt_id
+            assert store.graduation_history(completed)[0]["basis"]["checkpoints"]["B1"] == checkpoint_id
+        with client(destination) as mcp:
+            assert mcp.ok("learning_state", {"session_id": active})["path"]["path_id"] == path_id
+            assert mcp.ok("learning_state", {"session_id": completed})["graduation_validity"]["status"] == "valid"
+        print("0.0.5 frozen snapshots -> current engine: both databases and MCP state verified")
+
+
+if __name__ == "__main__":
+    main()

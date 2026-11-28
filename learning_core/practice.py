@@ -1,0 +1,94 @@
+"""Shared task eligibility, submission and evaluator feedback."""
+
+from coach import Coach
+from errors import ToolError
+from .requirements import need, need_session, require_current_plan
+
+
+def require_current_task_plan(st, task_id):
+    task = st.get_task(task_id)
+    if task and task["state"] == "pending":
+        sid = task["session_id"]
+        active = st.path_active(sid)
+        if active:
+            spec = active["spec"]
+            require_current_plan(st, sid, spec)
+            scope = Coach(st).practice_scope(sid, spec)
+            if scope:
+                eligible = scope["review_nodes"] if task["kind"] == "review" else scope["ready_nodes"]
+                if task["node_code"] not in eligible:
+                    raise ToolError("E_CONFLICT", "这道题的前置能力或阶段尚未就绪，请先继续今日学习")
+
+
+def check_task_session(st, tid, sid):
+    task = st.get_task(tid)
+    if not task or task["session_id"] != sid:
+        raise ToolError("E_NOTFOUND", "该学习会话没有这道题")
+
+
+def log_attempt(st, args):
+    task_id = need(args, "task_id")
+    require_current_task_plan(st, task_id)
+    try:
+        res = st.attempt_log(task_id, int(args.get("hint_level", 0) or 0),
+                             int(args.get("elapsed_s", 0) or 0),
+                             need(args, "result"), args.get("note", ""),
+                             judged_by=args.get("judged_by", ""), answer=args.get("answer", ""),
+                             judge_reason=args.get("judge_reason", ""))
+    except LookupError as exc:
+        raise ToolError("E_NOTFOUND", str(exc)) from exc
+    except ValueError as exc:
+        raise ToolError("E_SCHEMA", str(exc))
+    res["ok"] = True
+    return res
+
+
+def start_day(st, args):
+    sid = need(args, "session_id")
+    need_session(st, sid)
+    active = st.path_active(sid)
+    if active:
+        require_current_plan(st, sid, active["spec"])
+    return Coach(st).daily_study(sid, args.get("minutes"), extension_minutes=args.get("extension_minutes"),
+                                 lesson_only=args.get("lesson_only", False))
+
+
+def submit_attempt(st, args):
+    task_id = need(args, "task_id")
+    require_current_task_plan(st, task_id)
+    coach = Coach(st)
+    try:
+        res = coach.finish(task_id, args.get("result", "undecidable"),
+                           int(args.get("elapsed_s", 0) or 0), args.get("note", ""),
+                           answer=args.get("answer", ""),
+                           judged_by=args.get("judged_by", "coach" if args.get("judge_reason", "").strip() else ""),
+                           judge_reason=args.get("judge_reason", ""))
+    except LookupError as exc:
+        raise ToolError("E_NOTFOUND", str(exc))
+    except ValueError as exc:
+        raise ToolError("E_SCHEMA", str(exc))
+    task = st.get_task(task_id)
+    sid, code = task["session_id"], task["node_code"]
+    res["node_passed"] = code in coach.passed_nodes(sid)
+    active = st.path_active(sid)
+    if active and active["spec"].get("launch"):
+        res["mastery"] = coach.mastery(sid, active["spec"]).get(code)
+    if res["verdict"] == "本题过了" and not res["node_passed"]:
+        res["next"] = "本题达标。继续做同一能力点的另一道题，确认是否达到本阶段的练习要求。"
+    if args.get("wrap_up"):
+        res["wrap_up"] = coach.wrap_up(sid)
+    res["ok"] = True
+    return res
+
+
+def record_feedback(st, args):
+    tid = need(args, "task_id")
+    check_task_session(st, tid, need(args, "session_id"))
+    try:
+        res = st.judge_answer(tid, need(args, "verdict"),
+                              args.get("reason", ""), args.get("checks") or [])
+    except KeyError as exc:
+        raise ToolError("E_NOTFOUND", str(exc).strip("'\""))
+    except ValueError as exc:
+        raise ToolError("E_CONFLICT", str(exc))
+    return {"ok": True, **res}

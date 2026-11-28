@@ -1,0 +1,149 @@
+"""Loopback HTTP/stdio and trusted model-provider acceptance."""
+
+from contextlib import contextmanager
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Thread
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+from uuid import uuid4
+import unittest
+
+from errors import ToolError
+from learning_web.http import make_server
+from learning_web.provider import Generation
+from tests.test_golden_baseline import client
+
+
+class FixtureModel:
+    name = "fixture"
+    model = "fixed"
+    capabilities = frozenset({"structured_output"})
+
+    def __init__(self):
+        self.calls = []
+        self.open_answer = False
+        self.failure = None
+
+    def generate(self, task, instructions, context, schema, *, max_output_tokens):
+        self.calls.append((task, context))
+        if self.failure:
+            raise ToolError(self.failure, "模拟模型请求失败")
+        if task == "answer_review":
+            return Generation({"verdict": "ok", "reason": "逐一比对了两种记账分类及其示例"}, "fixture", 40, 20)
+        candidate = {
+            "bands": [{"name": "登记固定支出", "skills": [{
+                "code": "n01", "name": "记录两笔支出", "practice": "分别登记公交和午餐费用", "minutes": 25,
+                "requires": [], "teaching": {"minutes": 4, "explanation": "同一天的不同消费单独登记，每行写金额和类别。",
+                "example": {"prompt": "咖啡八元和书本十元如何记录？", "walkthrough": "分两行写咖啡八元和书本十元。"}}}],
+                "checkpoint": {"task": "交一张支出明细", "criteria": ["可查证每笔记录"]}}],
+            "first_exercises": [{"node_code": "n01", "prompt": "公交四元和午餐十一元一共多少钱？",
+                "reference": "独立答案键 15", "hints": ["先找两笔金额", "把两个金额相加", "验证总和"],
+                "minutes": 7, "answer_type": "open" if self.open_answer else "numeric", "expected": "15"}],
+            "out_of_scope": ["贷款和信用对账"], "first_session_minutes": 15,
+        }
+        return Generation(candidate, "fixture", 100, 300)
+
+
+@contextmanager
+def running(root, model, **options):
+    credentials = {"alpha": "a" * 40, "beta": "b" * 40}
+    with make_server(("127.0.0.1", 0), root, credentials, provider=model,
+                     origins=("https://allowed.example",), **options) as server:
+        thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02})
+        thread.start()
+        try:
+            def call(route, args, *, key=None, token="alpha", origin=None):
+                headers = {"Content-Type": "application/json", "Idempotency-Key": key or uuid4().hex}
+                if token:
+                    headers["Authorization"] = "Bearer " + credentials[token]
+                if origin:
+                    headers["Origin"] = origin
+                url = f"http://127.0.0.1:{server.server_port}/v1/{route}"
+                try:
+                    response = urlopen(Request(url, data=json.dumps(args).encode(), headers=headers), timeout=5)
+                except HTTPError as error:
+                    response = error
+                with response:
+                    return response.status, json.load(response)
+            yield call
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+class PhaseOneHTTPTest(unittest.TestCase):
+    def open(self, call):
+        goal = "我想用电子表格记录每月开支"
+        response = call("goals/open", {"raw_goal": goal}, key="new-course:" + uuid4().hex)
+        self.assertEqual(response[0], 200, response)
+        sid = response[1]["session_id"]
+        result = call("goals/confirm", {"session_id": sid, "terminal": goal, "hours_week": 1})
+        self.assertEqual(result[0], 200, result)
+        return sid
+
+    def publish(self, call, sid):
+        first = call("plans/generate", {"session_id": sid, "materials": ["两笔账须分开列出"]})
+        self.assertEqual(first[0], 200, first)
+        self.assertNotIn("独立答案键", str(first))
+        second = call("plans/publish", {"draft_id": first[1]["draft_id"]})
+        self.assertEqual(second[0], 200, second)
+        self.assertNotIn("独立答案键", str(second))
+        self.assertNotIn("expected", str(second))
+        return second[1]
+
+    def test_deterministic_path_restarts_and_matches_mcp(self):
+        with TemporaryDirectory() as root:
+            model = FixtureModel()
+            with running(root, model) as call:
+                sid = self.open(call)
+                args = {"session_id": sid}
+                self.assertEqual(call("learning/state", args, token=None)[0], 401)
+                self.assertEqual(call("learning/state", args, origin="https://other.example")[0], 403)
+                self.assertEqual(call("learning/state", args, token="beta")[0], 404)
+                plan = self.publish(call, sid)
+                draft_state = call("learning/state", args)[1]
+                with client(Path(root) / "alpha") as mcp:
+                    actual = mcp.ok("learning_state", args)
+                    self.assertEqual(draft_state["path"]["path_id"], actual["path"]["path_id"])
+                    self.assertEqual(draft_state["next_action"], actual["next_action"])
+                task = plan["first_session"]["tasks"][0]["id"]
+                answer = {**args, "task_id": task, "answer": "15"}
+                self.assertEqual(call("learning/submit", {**answer, "result": "ok"})[0], 400)
+                self.assertEqual(call("learning/submit", answer, token="beta")[0], 404)
+                self.assertEqual(call("learning/lesson", {**args, "node_code": "n01", "completed": True})[0], 200)
+                submitted = call("learning/submit", answer, key="task-one")
+                self.assertEqual((submitted[0], submitted[1].get("assurance")), (200, "deterministic"), submitted)
+                self.assertEqual(call("learning/submit", answer, key="task-one"), submitted)
+                self.assertEqual(call("learning/submit", {**answer, "answer": "14"}, key="task-one")[0], 409)
+            with running(root, None) as call:
+                restarted = call("learning/state", args)
+                self.assertEqual(restarted[0], 200)
+                self.assertEqual(restarted[1]["path"]["path_id"], plan["path_id"])
+                self.assertEqual(call("learning/submit", answer, key="task-one"), submitted)
+                self.assertEqual(call("plans/generate", args)[1]["code"], "E_MODEL_CONFIG")
+
+    def test_model_failure_preserves_active_path_and_pending_answer(self):
+        with TemporaryDirectory() as root:
+            model = FixtureModel()
+            model.open_answer = True
+            with running(root, model, call_limit=3) as call:
+                sid = self.open(call)
+                args = {"session_id": sid}
+                plan = self.publish(call, sid)
+                task = plan["first_session"]["tasks"][0]["id"]
+                self.assertEqual(call("learning/lesson", {**args, "node_code": "n01", "completed": True})[0], 200)
+                _, submission = call("learning/submit", {**args, "task_id": task, "answer": "合计十五元"})
+                self.assertEqual(submission["evidence"], "pending-judge")
+                evaluation = {**args, "task_id": task, "attempt_id": submission["attempt_id"]}
+                self.assertEqual(call("learning/evaluate", evaluation, token="beta")[0], 404)
+                model.failure = "E_MODEL_TIMEOUT"
+                self.assertEqual(call("learning/evaluate", evaluation)[0], 504)
+                self.assertEqual(call("learning/state", args)[1]["pending_judgments"][0]["task_id"], task)
+                model.failure = None
+                status, result = call("learning/evaluate", evaluation)
+                self.assertEqual((status, result.get("assurance")), (200, "model_review"), result)
+                self.assertEqual(call("plans/generate", args)[1]["code"], "E_MODEL_BUDGET")
+                self.assertEqual(call("learning/state", args)[1]["path"]["path_id"], plan["path_id"])
+                self.assertEqual(len(model.calls), 3)

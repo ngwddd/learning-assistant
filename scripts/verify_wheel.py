@@ -1,0 +1,71 @@
+"""Install and probe the exact distributable from an isolated working directory."""
+
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from zipfile import ZipFile
+from urllib.request import Request, urlopen
+
+
+def main():
+    directory = Path(sys.argv[1]).resolve()
+    wheel, = directory.glob("*.whl")
+    with ZipFile(wheel) as artifact:
+        names = artifact.namelist()
+        assert len([n for n in names if n.startswith("schema/") and n.endswith(".json")]) == 5
+        assert len([n for n in names if n.startswith("skill/") and n.endswith(".md")]) == 7
+        assert not any(n.startswith(("data/", "tests/")) or n.endswith((".db", ".sqlite", ".pyc")) for n in names)
+    with TemporaryDirectory(prefix="study-wheel-") as temp:
+        root = Path(temp)
+        subprocess.run([sys.executable, "-m", "venv", str(root / "env")], cwd=root, check=True)
+        scripts = root / "env" / ("Scripts" if os.name == "nt" else "bin")
+        python = scripts / ("python.exe" if os.name == "nt" else "python")
+        subprocess.run([str(python), "-m", "pip", "install", "--disable-pip-version-check", "--no-deps", str(wheel)],
+                       cwd=root, check=True)
+        server = scripts / ("study-path.exe" if os.name == "nt" else "study-path")
+        http = scripts / ("study-path-http.exe" if os.name == "nt" else "study-path-http")
+        version = subprocess.check_output([str(server), "--version"], text=True, cwd=root)
+        package_version = wheel.name.split("-")[1]
+        assert version.strip() == f"study-path-engine {package_version.removesuffix('a0')}-alpha"
+        assert "--root" in subprocess.check_output([str(http), "--help"], encoding="utf-8", cwd=root,
+                                                    env={**os.environ, "PYTHONUTF8": "1"})
+        messages = [
+            {"id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25",
+                "capabilities": {}, "clientInfo": {"name": "wheel-verification", "version": "1"}}},
+            {"method": "notifications/initialized"},
+            {"id": 2, "method": "tools/list"},
+        ]
+        payload = "".join(json.dumps(dict(message, jsonrpc="2.0")) + "\n" for message in messages)
+        proc = subprocess.run([str(server), "--root", str(root / "workspace")], cwd=root, check=True, timeout=20,
+                              input=payload, capture_output=True, encoding="utf-8")
+        outputs = [json.loads(line)["result"] for line in proc.stdout.splitlines()]
+        assert outputs[0]["serverInfo"]["version"] in version
+        assert len(outputs[1]["tools"]) == 42
+        token = "artifact-install-verification" * 2
+        env = {**os.environ, "STUDY_WEB_CLIENTS": json.dumps({"verify": token}), "PYTHONUTF8": "1"}
+        env.pop("OPENAI_API_KEY", None)
+        env.pop("OPENAI_MODEL", None)
+        process = subprocess.Popen([str(http), "--root", str(root / "web-root"), "--port", "0"], cwd=root,
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", env=env)
+        try:
+            start = process.stdout.readline().strip()
+            assert start.startswith("Study Path HTTP on http://127.0.0.1:"), start
+            prefix = start.removeprefix("Study Path HTTP on ")
+            request = Request(prefix + "/v1/goals/open", data=b'{"raw_goal":"Verify installed service"}',
+                              headers={"Content-Type": "application/json", "Authorization": "Bearer " + token,
+                                       "Idempotency-Key": "wheel-smoke-goal"})
+            with urlopen(request, timeout=10) as response:
+                assert response.status == 200 and json.load(response)["stage"] == "A"
+        finally:
+            process.terminate()
+            process.communicate(timeout=10)
+    print(version.strip())
+    print(f"Verified {wheel.name}, SHA-256 {sha256(wheel.read_bytes()).hexdigest()}")
+
+
+if __name__ == "__main__":
+    main()

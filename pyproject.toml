@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "study-path-assistant"
-version = "0.0.6a0"
+version = "0.0.7a0"
 description = "Learning Assistant MCP and Skill"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -14,12 +14,13 @@ dependencies = []
 
 [project.scripts]
 study-path = "server:main"
+study-path-http = "learning_web.http:main"
 
 [project.urls]
 Repository = "https://github.com/ngwddd/learning-assistant"
 
 [tool.setuptools]
-packages = ["coaching", "mcp_tools", "storage", "schema", "skill", "skill.references"]
+packages = ["coaching", "mcp_tools", "storage", "learning_core", "learning_web", "schema", "skill", "skill.references"]
 py-modules = [
     "adapters",
     "answer_verification",
