@@ -33,7 +33,7 @@ class Store(SessionRecords, PlanRecords, PracticeRecords, AssessmentRecords, Evi
         self.backup_dir.mkdir(parents=True, exist_ok=True)
         self.main_path = self.data_dir / "study.db"
         self.tpl_path = self.data_dir / "templates.db"
-        self.input_exclusions = (self.backup_dir, self.main_path, self.tpl_path,
+        self.input_exclusions = (self.backup_dir, self.main_path, self.tpl_path, self.data_dir / "web",
                                  *(self.data_dir / (name + suffix)
                                    for name in ("study.db", "templates.db")
                                    for suffix in ("-wal", "-shm", "-journal")))

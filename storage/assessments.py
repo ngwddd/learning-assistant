@@ -109,6 +109,19 @@ class AssessmentRecords:
             "ORDER BY rowid DESC LIMIT 1", (sid,)).fetchone()
         return row["id"] if row else None
 
+    def latest_assurance_revision(self, sid, *, after_graduation=False):
+        sql = (
+            "SELECT id FROM eval WHERE session_id=? AND kind='judgment_revision' "
+            "AND json_extract(body, '$.previous.result') = json_extract(body, '$.current.result') "
+            "AND json_extract(body, '$.previous.assurance') IS NOT json_extract(body, '$.current.assurance') "
+        )
+        params = (sid,)
+        if after_graduation:
+            sql += "AND rowid > COALESCE((SELECT MAX(rowid) FROM eval WHERE session_id=? AND kind='graduation'),0) "
+            params += (sid,)
+        row = self.main.execute(sql + "ORDER BY rowid DESC LIMIT 1", params).fetchone()
+        return row["id"] if row else None
+
     def graduation_history(self, sid, limit=10):
         return [{"eval_id": row["id"], "recorded_at": row["created_at"], **_load(row["body"], {})}
                 for row in self.main.execute(

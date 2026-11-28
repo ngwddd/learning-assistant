@@ -249,11 +249,22 @@ class LearningProgress:
         checkpoints = self.st.checkpoint_results(sid, path["id"])
         latest = self.st.latest_score_revision(sid)
         attempt = self.st.latest_attempt_id(sid)
+        assurance_revision = self.st.latest_assurance_revision(sid)
         return {"path_id": path["id"],
                 **({"latest_attempt_id": attempt} if attempt else {}),
                 "checkpoints": {code: item["eval_id"] for code, item in checkpoints.items() if item["status"] == "pass"},
                 "manual_passes": {row["band_code"]: row["created_at"] for row in self.st.manual_passes(sid)},
-                **({"latest_score_revision": latest} if latest else {})}
+                **({"latest_score_revision": latest} if latest else {}),
+                **({"latest_assurance_revision": assurance_revision} if assurance_revision else {})}
+
+    def _same_graduation_basis(self, sid, path, history):
+        current = self.graduation_basis(sid, path)
+        confirmed = history.get("basis") or {}
+        if "latest_assurance_revision" not in confirmed and not self.st.latest_assurance_revision(
+                sid, after_graduation=True):
+            # Alpha 0.0.5/6 did not persist revisions that changed only assurance.
+            current.pop("latest_assurance_revision", None)
+        return confirmed == current
 
     def graduation_validity(self, sid, path, *, complete, mastery_gaps, stage, plan_issues=None):
         last = next(iter(self.st.graduation_history(sid, 1)), None)
@@ -265,7 +276,7 @@ class LearningProgress:
             status = "not_confirmed"
         elif not complete or mastery_gaps:
             status = "needs_review"
-        elif not last or last.get("basis") != self.graduation_basis(sid, path):
+        elif not last or not self._same_graduation_basis(sid, path, last):
             status = "needs_confirmation"
         else:
             status = "valid"

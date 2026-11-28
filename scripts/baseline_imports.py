@@ -52,6 +52,7 @@ if __name__ == "__main__":
 
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("ref", nargs="?", default="v0.0.5-alpha")
+    parser.add_argument("--check-core", action="store_true")
     args = parser.parse_args()
     graph = production_graph(args.ref)
     reach = {name: reachable(graph, imports) for name, imports in graph.items()}
@@ -59,5 +60,14 @@ if __name__ == "__main__":
               for name in graph if name in reach[name]}
     print(f"Modules: {len(graph)} | Direct edges: {sum(map(len, graph.values()))}")
     print("Cycles: " + ("; ".join(", ".join(group) for group in sorted(cycles)) or "none"))
+    if args.check_core:
+        core = {name for name in graph if name == "learning_core" or name.startswith("learning_core.")}
+        if not core:
+            parser.exit(1, "Missing shared Core modules\n")
+        forbidden = {"mcp_tools", "server", "learning_web", "tools_registry"}
+        violations = [(module, target) for module in sorted(core) for target in sorted(reach[module])
+                      if target.split(".")[0] in forbidden]
+        if cycles or violations:
+            parser.exit(1, "Circular imports or Core -> transport dependencies: %s\n" % (violations,))
     for name, imports in sorted(graph.items()):
         print(f"{name} -> {', '.join(imports) or '-'}")

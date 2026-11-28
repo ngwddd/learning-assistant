@@ -15,3 +15,6 @@ def read_schema(name):
 def load_schemas():
     for name in ("pathspec", "domainmap", "gatereport", "termcard", "card"):
         SCHEMAS[name] = read_schema(name)
+
+
+load_schemas()
