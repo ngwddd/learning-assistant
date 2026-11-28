@@ -33,6 +33,8 @@ class FixtureModel:
         self.calls.append((task, context))
         if self.failure:
             raise ToolError(self.failure, "模拟模型请求失败")
+        if task == "practice_alignment":
+            return Generation({"aligned": True, "reason": "练习考查讲解的记账规则"}, "fixture", 40, 20)
         if task == "answer_review":
             return Generation({"verdict": self.verdict, "reason": "逐一比对了两种记账分类及其示例"}, "fixture", 40, 20)
         candidate = {
@@ -139,7 +141,7 @@ class PhaseOneHTTPTest(unittest.TestCase):
         with TemporaryDirectory() as root:
             model = FixtureModel()
             model.open_answer = True
-            with running(root, model, call_limit=3) as call:
+            with running(root, model, call_limit=4) as call:
                 sid = self.open(call)
                 args = {"session_id": sid}
                 plan = self.publish(call, sid)
@@ -157,4 +159,4 @@ class PhaseOneHTTPTest(unittest.TestCase):
                 self.assertEqual((status, result.get("assurance")), (200, "model_review"), result)
                 self.assertEqual(call("plans/generate", args)[1]["code"], "E_MODEL_BUDGET")
                 self.assertEqual(call("learning/state", args)[1]["path"]["path_id"], plan["path_id"])
-                self.assertEqual(len(model.calls), 3)
+                self.assertEqual(len(model.calls), 4)

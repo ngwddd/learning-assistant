@@ -27,15 +27,17 @@ else:
 
 
 @contextmanager
-def workspace_lock(path):
+def workspace_lock(path, *, timeout=5, model=False):
     with path.open("a+b") as stream:
-        deadline = monotonic() + 5
+        deadline = monotonic() + timeout
         while True:
             try:
                 _acquire(stream)
                 break
             except OSError as exc:
                 if monotonic() >= deadline:
+                    if model:
+                        raise ToolError("E_MODEL_BUSY", "本工作区正在处理模型请求，请稍后用同一请求重试") from exc
                     raise ToolError("E_CONFLICT", "另一个学习助手进程正在使用数据，请稍后重试") from exc
                 sleep(0.05)
         try:

@@ -68,3 +68,19 @@ def settle_model(db, run_id, status, elapsed, result, cost):
                " cost_usd_estimate=? WHERE id=?",
                (status, elapsed, result.request_id if result else None,
                 result.input_tokens if result else None, result.output_tokens if result else None, cost, run_id))
+
+
+def measure_usage(run, result, requests, reserved_tokens, prices):
+    incoming = result.input_tokens if result else None
+    outgoing = result.output_tokens if result else None
+    known = incoming is not None and outgoing is not None
+    unobserved = max(0, requests - int(known)) * reserved_tokens
+    final = total = None
+    if prices:
+        if known:
+            final = (prices[0] * incoming + prices[1] * outgoing) / 1_000_000
+        if known or unobserved:
+            total = (final or 0) + max(prices) * unobserved / 1_000_000
+    return {"run_id": run, "input_tokens": incoming, "output_tokens": outgoing, "requests": requests,
+            "estimated_unobserved_tokens": unobserved, "cost_usd_estimate": str(total) if total is not None else None,
+            "final_response_cost_usd_estimate": str(final) if final is not None else None}

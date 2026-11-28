@@ -166,6 +166,7 @@ CREATE TABLE IF NOT EXISTS web_receipt (
     id TEXT PRIMARY KEY, digest TEXT NOT NULL, response TEXT);
 CREATE TABLE IF NOT EXISTS web_draft (
     id TEXT PRIMARY KEY, plan TEXT NOT NULL, goal TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS web_memory (id INTEGER PRIMARY KEY, front TEXT NOT NULL, back TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS web_model_run (
     id TEXT PRIMARY KEY, task TEXT NOT NULL, provider TEXT NOT NULL,
     model TEXT NOT NULL, prompt_version TEXT NOT NULL, schema_version TEXT NOT NULL,

@@ -99,7 +99,7 @@ class PlanRecords:
         return out
 
     def path_compile(self, sid: str, spec: dict, version_limit=None, *, starters=None,
-                     base_version=0, expected_goal=None) -> dict:
+                     base_version=0, expected_goal=None, keep_pending=None, inherit_bands=()) -> dict:
         pid = nid("p")
         active = None
         with transaction(self.main, immediate=True):
@@ -127,8 +127,11 @@ class PlanRecords:
                                     % active_version)
                 self._check_practiced_nodes(sid, spec["nodes"])
                 self._replace_map(sid, spec["nodes"], spec["edges"])
-                self.main.execute(
-                    "UPDATE task SET state='archived' WHERE session_id=? AND state='pending'", (sid,))
+                keep = sorted(keep_pending or ())
+                sql = "UPDATE task SET state='archived' WHERE session_id=? AND state='pending'"
+                if keep:
+                    sql += " AND (node_code IS NULL OR node_code NOT IN (%s))" % ",".join("?" for _ in keep)
+                self.main.execute(sql, (sid, *keep))
                 for task in starters:
                     self._task_add(sid, **task)
             if version_limit is not None and previous >= version_limit:
@@ -146,6 +149,20 @@ class PlanRecords:
             )
             if active:
                 self._carry_lesson_progress(sid, active, pid, spec)
+                checked = self.checkpoint_results(sid, active["id"]) if inherit_bands else {}
+                if inherit_bands:
+                    manual = self.main.execute(
+                        "SELECT band_code,note,created_at FROM manual_pass WHERE session_id=? AND path_id=?",
+                        (sid, active["id"]))
+                    self.main.executemany("INSERT INTO manual_pass (session_id,band_code,note,created_at,path_id) VALUES (?,?,?,?,?)",
+                                          ((sid, code, note, stamp, pid) for code, note, stamp in manual
+                                           if code in inherit_bands and checked.get(code, {}).get("status") != "needs_review"))
+                for code in inherit_bands:
+                    item = checked.get(code, {})
+                    if item.get("status") == "pass":
+                        body = {key: value for key, value in item.items() if key not in ("eval_id", "recorded_at")}
+                        body.update(path_id=pid, inherited_from=item.get("inherited_from") or item["eval_id"])
+                        self._insert_eval(sid, "checkpoint", body, recorded_at=item["recorded_at"])
             self.main.execute(
                 "UPDATE session SET stage='D' WHERE id=? AND (stage IN ('C','F','G') OR (stage IN ('B','E') AND ?))",
                 (sid, starters is not None),

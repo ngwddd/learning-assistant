@@ -58,7 +58,7 @@
         "type": "object",
         "required": ["code", "name", "nodes", "hours", "gate"],
         "properties": {
-          "code": { "type": "string", "pattern": "^B[0-9]$" },
+          "code": { "type": "string", "pattern": "^B[0-9]+$" },
           "name": { "type": "string", "minLength": 1 },
           "nodes": { "type": "array", "minItems": 1, "items": { "type": "string" } },
           "hours": { "type": "number", "minimum": 0.016666666666666666 },

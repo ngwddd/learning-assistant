@@ -16,7 +16,7 @@ from storage.workspace_lock import workspace_lock
 from store import Store
 from tools_registry import specs
 from validate import SchemaError, validate
-from . import prompts, records
+from . import phase2, prompts, records
 from .views import public_result
 
 _TRANSPORT_SCHEMAS = {name: (properties, required) for name, _, _, properties, required in specs({"TASK_KINDS": TASK_KINDS})}
@@ -38,8 +38,8 @@ _EXTRAS = {
                            "supporting_evidence": {"type": "string", "pattern": r"\S", "maxLength": 4000}},
                           ["session_id", "task_id", "attempt_id"]),
 }
-_WRITE = (set(_SERVICES) | set(_EXTRAS)) - {"learning/state"}
-_MODEL_ROUTES = {"plans/generate", "learning/evaluate"}
+_WRITE = (set(_SERVICES) | set(_EXTRAS) | set(phase2.ROUTES)) - ({"learning/state"} | phase2.READ_ONLY)
+_MODEL_ROUTES = {"plans/generate", "learning/evaluate"} | phase2.MODEL
 
 
 def _schema(properties, required):
@@ -71,25 +71,28 @@ class Application:
         if route in _SERVICES:
             name, function = _SERVICES[route]
             schema = _schema(*_TRANSPORT_SCHEMAS[name])
-        elif route in _EXTRAS:
-            schema = _schema(*_EXTRAS[route])
+        elif route in _EXTRAS or route in phase2.ROUTES:
+            schema = _schema(*(_EXTRAS[route] if route in _EXTRAS else phase2.ROUTES[route]))
         else:
             raise ToolError("E_NOTFOUND", "接口不存在")
         _check(args, schema)
         if route not in _WRITE:
             with self.store() as store:
-                return 200, public_result(route, function(store, args))
+                return 200, public_result(route, self._mutate(store, route, args))
         if not key or not 1 <= len(key) <= 128:
             raise ToolError("E_SCHEMA", "写入请求需要 Idempotency-Key")
         digest = records.request_digest(route, args)
         if route in _MODEL_ROUTES:
             # The operation lock spans inference. The learning database lock does not.
-            with workspace_lock(self.model_lock):
+            with workspace_lock(self.model_lock, timeout=0, model=True):
                 with self.store() as store:
                     cached = self._cached(store, route, key, digest)
                     if cached is not None:
                         return cached
-                finalize = self.generate(args) if route == "plans/generate" else self.evaluate(args)
+                if route in phase2.MODEL:
+                    finalize = phase2.prepare_model(self, route, args)
+                else:
+                    finalize = self.generate(args) if route == "plans/generate" else self.evaluate(args)
                 return self._commit(route, key, digest, finalize)
         return self._commit(route, key, digest, lambda store: self._mutate(store, route, args))
 
@@ -110,8 +113,12 @@ class Application:
             return 200, result
 
     def _mutate(self, store, route, args):
+        if route in phase2.ROUTES:
+            return phase2.execute_local(store, route, args)
         if route == "plans/publish":
             plan, bound_goal = records.read_draft(store.main, args["draft_id"])
+            if plan.get("kind") == "replan":
+                raise ToolError("E_CONFLICT", "请通过调节草案确认入口应用")
             if store.goal_get(plan["session_id"]) != bound_goal:
                 raise ToolError("E_CONFLICT", "目标有变化，请重新生成草案")
             return publish_plan(store, plan)
@@ -135,24 +142,23 @@ class Application:
 
         start = monotonic()
         result = None
-        cost = None
         status = "E_MODEL_UPSTREAM"
         try:
             result = self.provider.generate(task, instructions, context, schema,
                                             max_output_tokens=output_tokens, on_request=reserve)
-            if self.prices and result.input_tokens is not None and result.output_tokens is not None:
-                cost = str((self.prices[0] * result.input_tokens + self.prices[1] * result.output_tokens) / 1_000_000)
             if validate(result.value, schema):
                 raise ToolError("E_MODEL_OUTPUT", "模型输出不符合生成契约")
             status = "ok"
-            return result.value, {"run_id": run, "input_tokens": result.input_tokens, "output_tokens": result.output_tokens,
-                                  "cost_usd_estimate": cost}
         except ToolError as error:
             status = error.code
             raise
         finally:
             with self.store() as store, transaction(store.main, immediate=True):
-                records.settle_model(store.main, run, status, int((monotonic() - start) * 1000), result, cost)
+                requests = store.main.execute("SELECT requests FROM web_model_run WHERE id=?", (run,)).fetchone()[0]
+                usage = records.measure_usage(run, result, requests, tokens, self.prices)
+                records.settle_model(store.main, run, status, int((monotonic() - start) * 1000),
+                                     result, usage["cost_usd_estimate"])
+        return result.value, usage
 
     def generate(self, args):
         sid = args["session_id"]
@@ -170,6 +176,12 @@ class Application:
                                     if key in goal["constraints"]})
         candidate, usage = self._model("course_plan", prompts.PLAN, context, prompts.PLAN_SCHEMA, 4500)
         plan = prompts.to_plan(sid, candidate, base_version)
+        alignment = None
+        if candidate["first_exercises"] and candidate["bands"] and candidate["bands"][0]["skills"]:
+            initial = candidate["bands"][0]["skills"][0]
+            alignment = self.check_alignment(
+                {"node": initial["name"], "practice": initial["practice"], "lesson": initial["teaching"]},
+                candidate["first_exercises"])
 
         def finalize(store):
             if store.goal_get(sid) != goal:
@@ -186,9 +198,18 @@ class Application:
             draft_id = records.save_draft(store.main, plan, goal)
             outline = [{"name": band["name"], "skills": [node["name"] for node in band["skills"]]}
                        for band in plan["bands"]]
-            return {"draft_id": draft_id, "preview": preview, "outline": outline, "usage": usage}
+            return {"draft_id": draft_id, "preview": preview, "outline": outline, "usage": usage,
+                    "alignment_usage": alignment}
 
         return finalize
+
+    def check_alignment(self, context, exercises):
+        context = {key: context[key] for key in ("node", "practice", "lesson")}
+        context["exercises"] = [{"prompt": item["prompt"], "reference": item["reference"]} for item in exercises]
+        verdict, usage = self._model("practice_alignment", prompts.ALIGN, context, prompts.ALIGN_SCHEMA, 500)
+        if not verdict["aligned"]:
+            raise ToolError("E_EXERCISE_ALIGNMENT", "练习与当前能力点未能对齐，请重新生成")
+        return usage
 
     def evaluate(self, args):
         sid, tid, attempt_id = (args[key] for key in ("session_id", "task_id", "attempt_id"))
@@ -221,14 +242,27 @@ def _pending_answer(store, sid, tid, attempt_id):
         raise ToolError("E_CONFLICT", "这份作答已变更或无需模型复核")
     revisions = store.main.execute(
         "SELECT id,json_extract(body, '$.supporting_evidence') FROM eval WHERE session_id=? "
-        "AND kind='judgment_revision' AND json_extract(body, '$.attempt_id')=? ORDER BY rowid DESC LIMIT 3",
+        "AND kind='judgment_revision' AND json_extract(body, '$.attempt_id')=? ORDER BY rowid DESC",
         (sid, attempt_id)).fetchall()
-    return row["answer"], revisions[0][0] if revisions else None, [item[1] for item in reversed(revisions) if item[1]]
+    items = list(dict.fromkeys(item[1] for item in reversed(revisions) if item[1]))
+    remaining = 12_000
+    evidence = []
+    for index, item in enumerate(items, 1):
+        # Represent all earlier entries in order when possible, with excerpts for long histories.
+        limit = min(4000, remaining // max(1, len(items) - index + 1))
+        if limit < 24:
+            evidence.append(f"另有 {len(items) - index + 1} 条历史证据保留于记录，可由学习者按需补充")
+            break
+        excerpt = item[:limit]
+        evidence.append(excerpt if len(item) <= limit else excerpt + "（节选）")
+        remaining -= len(excerpt)
+    return row["answer"], revisions[0][0] if revisions else None, evidence
 
 
 def error_response(error):
     code = (error.code if isinstance(error, ToolError) else "E_SCHEMA")
-    status = {"E_NOTFOUND": 404, "E_CONFLICT": 409, "E_LEGACY_RECEIPT": 409, "E_MODEL_RATE": 429, "E_MODEL_BUDGET": 429,
+    status = {"E_NOTFOUND": 404, "E_CONFLICT": 409, "E_MODEL_BUSY": 409, "E_EXERCISE_ALIGNMENT": 422, "E_LEGACY_RECEIPT": 409, "E_MODEL_RATE": 429, "E_MODEL_BUDGET": 429,
               "E_MODEL_TIMEOUT": 504, "E_MODEL_CONFIG": 503, "E_MODEL_AUTH": 503, "E_MODEL_QUOTA": 503,
               "E_MODEL_OUTPUT": 502, "E_MODEL_UPSTREAM": 502}.get(code, 400)
-    return status, {"ok": False, "code": code, "message": error.message if isinstance(error, ToolError) else str(error)}
+    return status, {"ok": False, "code": code, "message": error.message if isinstance(error, ToolError) else str(error),
+                    **({"status": "processing", "retry_after_s": 2} if code == "E_MODEL_BUSY" else {})}
