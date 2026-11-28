@@ -7,7 +7,7 @@ import sqlite3
 import uuid
 from contextlib import closing
 from tempfile import TemporaryDirectory
-from storage.schema import MAIN_DDL, TPL_DDL, migrate_main, migrate_tpl
+from storage.schema import MAIN_DDL, TPL_DDL, WEB_MIGRATION, migrate_main, migrate_tpl
 from pathlib import Path
 import learning_clock
 
@@ -62,6 +62,10 @@ class BackupRecords:
                     _check_database(source, required)
                     source.backup(candidate)
                     migrate(candidate)
+                    if scope == "main" and (self.data_dir / "web" / "ledger.db").is_file():
+                        # A deliberate restore must not replay a detached newer ledger.
+                        with candidate:
+                            candidate.execute("INSERT OR IGNORE INTO meta VALUES (?, '1')", (WEB_MIGRATION,))
                     repaired = _repair_legacy_maps(candidate) if scope == "main" and repair_legacy_maps else {}
                     reference.executescript(ddl)
                     migrate(reference)
@@ -159,6 +163,15 @@ def _check_main_references(conn):
     ).fetchone():
         raise ValueError("快照含无效或跨会话引用：调研的扫描记录")
     _check_event_references(conn)
+    for plan, goal in conn.execute("SELECT plan,goal FROM web_draft"):
+        sid = _reference_object(plan, "Web 草案").get("session_id")
+        owner = _reference_object(goal, "Web 草案目标").get("session_id")
+        if not sid or owner != sid or not conn.execute("SELECT 1 FROM session WHERE id=?", (sid,)).fetchone():
+            raise ValueError("快照含无效 Web 草案会话引用")
+    for (response,) in conn.execute("SELECT response FROM web_receipt WHERE response IS NOT NULL"):
+        value = json.loads(response)
+        if not (isinstance(value, list) and len(value) == 2 and type(value[0]) is int and isinstance(value[1], dict)):
+            raise ValueError("快照含无效 Web 回执")
 
 
 def _check_event_references(conn):

@@ -25,20 +25,23 @@ class FixtureModel:
         self.calls = []
         self.open_answer = False
         self.failure = None
+        self.verdict = 'ok'
 
-    def generate(self, task, instructions, context, schema, *, max_output_tokens):
+    def generate(self, task, instructions, context, schema, *, max_output_tokens, on_request=None):
+        if on_request:
+            on_request()
         self.calls.append((task, context))
         if self.failure:
             raise ToolError(self.failure, "模拟模型请求失败")
         if task == "answer_review":
-            return Generation({"verdict": "ok", "reason": "逐一比对了两种记账分类及其示例"}, "fixture", 40, 20)
+            return Generation({"verdict": self.verdict, "reason": "逐一比对了两种记账分类及其示例"}, "fixture", 40, 20)
         candidate = {
             "bands": [{"name": "登记固定支出", "skills": [{
                 "code": "n01", "name": "记录两笔支出", "practice": "分别登记公交和午餐费用", "minutes": 25,
                 "requires": [], "teaching": {"minutes": 4, "explanation": "同一天的不同消费单独登记，每行写金额和类别。",
                 "example": {"prompt": "咖啡八元和书本十元如何记录？", "walkthrough": "分两行写咖啡八元和书本十元。"}}}],
                 "checkpoint": {"task": "交一张支出明细", "criteria": ["可查证每笔记录"]}}],
-            "first_exercises": [{"node_code": "n01", "prompt": "公交四元和午餐十一元一共多少钱？",
+            "first_exercises": [{"prompt": "公交四元和午餐十一元一共多少钱？",
                 "reference": "独立答案键 15", "hints": ["先找两笔金额", "把两个金额相加", "验证总和"],
                 "minutes": 7, "answer_type": "open" if self.open_answer else "numeric", "expected": "15"}],
             "out_of_scope": ["贷款和信用对账"], "first_session_minutes": 15,

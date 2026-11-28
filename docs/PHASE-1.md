@@ -1,5 +1,7 @@
 # Alpha 0.0.7 · Phase 1 本地工程验收
 
+现行版本及 DeepSeek 接入说明见 [RC2 0.07](RC2-0.07.md)。本页记录 0.0.7 Alpha 基线。
+
 0.0.7 提供可独立启动的 HTTP 服务、MCP 共用业务规则和 OpenAI Responses 适配器。当前放行范围为本地与 CI 工程验收。真实模型、Sites 或独立 HTTPS 托管的验收按本轮安排暂缓，Phase 1 产品闸门仍待通过。
 
 ## 本地运行

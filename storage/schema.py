@@ -1,5 +1,13 @@
 """SQLite table declarations and backward-compatible migrations."""
 
+from contextlib import closing
+import json
+import sqlite3
+
+from storage.common import transaction
+
+WEB_MIGRATION = "web_ledger_merged"
+
 MAIN_DDL = """
 CREATE TABLE IF NOT EXISTS meta(
   key   TEXT PRIMARY KEY,
@@ -153,6 +161,20 @@ def migrate_tpl(conn):
             conn.execute("ALTER TABLE template ADD COLUMN status TEXT NOT NULL DEFAULT 'pending'")
 
 
+WEB_DDL = """
+CREATE TABLE IF NOT EXISTS web_receipt (
+    id TEXT PRIMARY KEY, digest TEXT NOT NULL, response TEXT);
+CREATE TABLE IF NOT EXISTS web_draft (
+    id TEXT PRIMARY KEY, plan TEXT NOT NULL, goal TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS web_model_run (
+    id TEXT PRIMARY KEY, task TEXT NOT NULL, provider TEXT NOT NULL,
+    model TEXT NOT NULL, prompt_version TEXT NOT NULL, schema_version TEXT NOT NULL,
+    status TEXT NOT NULL, reserved_tokens INTEGER NOT NULL, request_id TEXT,
+    elapsed_ms INTEGER, input_tokens INTEGER, output_tokens INTEGER,
+    requests INTEGER NOT NULL DEFAULT 0, cost_usd_estimate TEXT);
+"""
+
+
 def migrate_main(conn):
     """给老库补列（SQLite 没有 ADD COLUMN IF NOT EXISTS，只能自己查）。"""
     conn.execute("CREATE INDEX IF NOT EXISTS idx_attempt_session ON attempt(session_id)")
@@ -228,6 +250,28 @@ def migrate_main(conn):
         conn.execute("ALTER TABLE research ADD COLUMN dig_id TEXT")
     conn.commit()
     _migrate_manual_passes(conn)
+    conn.executescript(WEB_DDL)
+
+
+def migrate_web_ledger(conn, legacy_file):
+    if not legacy_file.is_file() or conn.execute("SELECT 1 FROM meta WHERE key=?", (WEB_MIGRATION,)).fetchone():
+        return
+    if legacy_file.is_symlink() or legacy_file.resolve() != legacy_file:
+        raise ValueError("旧 Web 账本必须是工作区内的普通文件")
+    with closing(sqlite3.connect(legacy_file.as_uri() + "?mode=ro", uri=True)) as old, transaction(conn, immediate=True):
+        if old.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+            raise ValueError("旧 Web 账本损坏")
+        conn.executemany("INSERT OR IGNORE INTO web_receipt VALUES (?,?,?)",
+                         old.execute("SELECT id,digest,response FROM receipts"))
+        for row in old.execute("SELECT id,plan,goal FROM drafts"):
+            if conn.execute("SELECT 1 FROM session WHERE id=?", (json.loads(row[1]).get("session_id"),)).fetchone():
+                conn.execute("INSERT OR IGNORE INTO web_draft VALUES (?,?,?)", row)
+        conn.executemany(
+            "INSERT OR IGNORE INTO web_model_run (id,task,provider,model,prompt_version,schema_version,status,"
+            "reserved_tokens,request_id,elapsed_ms,input_tokens,output_tokens,requests) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,1)",
+            old.execute("SELECT id,task,provider,model,prompt_version,schema_version,status,reserved_tokens,"
+                        "request_id,elapsed_ms,input_tokens,output_tokens FROM model_runs"))
+        conn.execute("INSERT INTO meta VALUES (?, '1')", (WEB_MIGRATION,))
 
 
 def _migrate_manual_passes(conn):

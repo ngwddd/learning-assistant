@@ -10,6 +10,6 @@
 
 - [ ] Linux 与 Windows 的 Python 3.10、3.13 四组 CI 均通过。包括 `verify_mvp.py`、无依赖安装及 `study-path --version`。
 - [ ] 如调整路径、判分、证据或迁移，补充针对性用例并核对黄金数据的双库恢复。
-- [ ] 保持历史标签可用。Alpha 的运行时、Python 包和 Git 标签分别采用 `0.0.N-alpha`、`0.0.Na0`、`v0.0.N-alpha`。
+- [ ] 保持历史标签可用。Alpha 的运行时、Python 包和 Git 标签分别采用 `0.0.N-alpha`、`0.0.Na0`、`v0.0.N-alpha`。候选版本使用 `0.0.N-rcK`、`0.0.NrcK`、`v0.0.N-rcK`。
 - [ ] 若需新增或修改依赖，说明用途、版本锁定方式和 CI 验证结果。
 - [ ] 确认提交与验收产物中无真实密钥、用户资料或数据库。

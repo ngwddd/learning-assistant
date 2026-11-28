@@ -7,18 +7,20 @@ from hmac import compare_digest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
+import ssl
 from pathlib import Path
 
 from errors import ToolError
 from validate import SchemaError
 from .application import Application, error_response
-from .provider import OpenAIResponses
+from .provider import DeepSeekResponses, OpenAIResponses
 
 _MAX_BODY = 65536
 _LOG = logging.getLogger(__name__)
 
 
-def make_server(address, root, credentials, *, provider=None, origins=(), call_limit=25, token_limit=250_000):
+def make_server(address, root, credentials, *, provider=None, origins=(), call_limit=25, token_limit=250_000,
+                prices=None, tls_context=None):
     if (not isinstance(credentials, dict) or not credentials or
             any(not isinstance(name, str) or not name.isascii() or not name.replace("-", "").isalnum()
                 or not isinstance(token, str) or not token.isascii() or len(token) < 32
@@ -29,7 +31,7 @@ def make_server(address, root, credentials, *, provider=None, origins=(), call_l
     workspaces = {name: (root / name).resolve() for name in credentials}
     if len(set(workspaces.values())) != len(workspaces) or any(path.parent != root for path in workspaces.values()):
         raise ValueError("工作区必须是根目录下互相独立的目录")
-    applications = [(token, Application(workspaces[name], provider, call_limit=call_limit, token_limit=token_limit))
+    applications = [(token, Application(workspaces[name], provider, call_limit=call_limit, token_limit=token_limit, prices=prices))
                     for name, token in credentials.items()]
 
     class Handler(BaseHTTPRequestHandler):
@@ -95,7 +97,14 @@ def make_server(address, root, credentials, *, provider=None, origins=(), call_l
                 status, data = 500, {"ok": False, "code": "E_INTERNAL"}
             self._response(status, data)
 
-    return ThreadingHTTPServer(address, Handler)
+    server = ThreadingHTTPServer(address, Handler)
+    if tls_context is not None:
+        try:
+            server.socket = tls_context.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
+        except BaseException:
+            server.server_close()
+            raise
+    return server
 
 
 def _invalid_constant(_value):
@@ -107,7 +116,13 @@ def main(argv=None):
     parser.add_argument("--root", required=True, help="工作区父目录，每个用户独立保存")
     parser.add_argument("--port", default=8770, type=int)
     parser.add_argument("--origin", action="append", default=[])
-    parser.add_argument("--model", default=os.environ.get("OPENAI_MODEL"))
+    parser.add_argument("--provider", choices=("deepseek", "openai", "none"),
+                        default=os.environ.get("STUDY_MODEL_PROVIDER", "deepseek"))
+    parser.add_argument("--model", help="覆盖所选供应商的模型 ID")
+    parser.add_argument("--plan-timeout", type=int, default=90)
+    parser.add_argument("--review-timeout", type=int, default=45)
+    parser.add_argument("--tls-cert", help="本机或私有部署的 PEM 证书及证书链")
+    parser.add_argument("--tls-key", help="PEM 私钥路径")
     parser.add_argument("--call-limit", type=int, default=25)
     parser.add_argument("--token-limit", type=int, default=250000)
     parser.add_argument("--budget-usd", help="可选累计费用上限，需配置输入及输出的每百万令牌费率")
@@ -115,6 +130,7 @@ def main(argv=None):
     parser.add_argument("--output-usd-per-million")
     args = parser.parse_args(argv)
     cost_fields = (args.budget_usd, args.input_usd_per_million, args.output_usd_per_million)
+    prices = None
     if any(value is not None for value in cost_fields):
         try:
             budget, input_rate, output_rate = (Decimal(value) for value in cost_fields)
@@ -122,22 +138,37 @@ def main(argv=None):
                 raise ValueError()
             # Use the larger rate for all reserved tokens, including estimated input.
             args.token_limit = min(args.token_limit, int(budget * 1_000_000 / max(input_rate, output_rate)))
+            prices = (input_rate, output_rate)
         except (InvalidOperation, TypeError, ValueError, ArithmeticError):
             parser.error("费用预算需要三个有效正数")
     if min(args.call_limit, args.token_limit) < 1:
         parser.error("预算必须为正数")
-    key = os.environ.get("OPENAI_API_KEY")
-    if bool(key) != bool(args.model):
-        parser.error("使用模型时需配置 OPENAI_API_KEY 与 OPENAI_MODEL")
+    if args.provider not in ("deepseek", "openai", "none"):
+        parser.error("STUDY_MODEL_PROVIDER 必须是 deepseek、openai 或 none")
+    if (not 1 <= args.review_timeout <= 600 or not 1 <= args.plan_timeout <= 600
+            or bool(args.tls_cert) != bool(args.tls_key)):
+        parser.error("模型超时为 1–600 秒，启用 TLS 时需同时提供证书和私钥")
+    selected = args.provider.upper()
+    key = os.environ.get(f"{selected}_API_KEY") if args.provider != "none" else None
+    default_model = "deepseek-flash" if args.provider == "deepseek" else None
+    model = args.model or os.environ.get(f"{selected}_MODEL") or default_model
+    if key and not model:
+        parser.error(f"使用 {args.provider} 时需配置 {selected}_MODEL")
     try:
         clients = json.loads(os.environ.get("STUDY_WEB_CLIENTS", "{}"))
-        provider = OpenAIResponses(key, args.model) if key else None
+        adapter = DeepSeekResponses if args.provider == "deepseek" else OpenAIResponses
+        provider = adapter(key, model, plan_timeout=args.plan_timeout, review_timeout=args.review_timeout) if key else None
+        tls = None
+        if args.tls_cert:
+            tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            tls.load_cert_chain(args.tls_cert, args.tls_key)
         http = make_server(("127.0.0.1", args.port), args.root, clients, provider=provider, origins=args.origin,
-                           call_limit=args.call_limit, token_limit=args.token_limit)
+                           call_limit=args.call_limit, token_limit=args.token_limit, prices=prices, tls_context=tls)
     except (ValueError, OSError) as error:
         parser.error(str(error))
     with http:
-        print(f"Study Path HTTP on http://127.0.0.1:{http.server_port}", flush=True)
+        scheme = "https" if args.tls_cert else "http"
+        print(f"Study Path HTTP on {scheme}://127.0.0.1:{http.server_port}", flush=True)
         try:
             http.serve_forever()
         except KeyboardInterrupt:

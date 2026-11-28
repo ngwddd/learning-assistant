@@ -2,7 +2,7 @@
 
 from errors import ToolError
 from teaching_policy import TERM_PACING_FIELDS, validate_lesson_text, validate_term_pacing
-from storage.common import _load
+from storage.common import _load, transaction
 
 
 class LessonRecords:
@@ -61,8 +61,7 @@ class LessonRecords:
                                   {"budget_charge_s": seconds, "time_is_estimated": estimated})
 
     def _write_lesson(self, sid, path_id, code, kind, data):
-        with self.main:
-            self.main.execute("BEGIN IMMEDIATE")
+        with transaction(self.main, immediate=True):
             active = self.path_active(sid)
             if not active or active["id"] != path_id:
                 raise ToolError("E_CONFLICT", "路径已变，请重新读当前学习状态")

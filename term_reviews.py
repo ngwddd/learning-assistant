@@ -2,6 +2,7 @@
 
 from datetime import date, timedelta
 
+from storage.common import transaction
 from errors import ToolError
 import learning_clock
 from lessons import lesson_inventory, lesson_view
@@ -43,8 +44,7 @@ def due_term_reviews(st, active, lessons, today):
 def confirm_term_reviews(st, active, code, requested):
     sid, path_id = active["session_id"], active["id"]
     today = learning_clock.current().date()
-    with st.main:
-        st.main.execute("BEGIN IMMEDIATE")
+    with transaction(st.main, immediate=True):
         current = st.path_active(sid)
         if not current or current["id"] != path_id:
             raise ToolError("E_CONFLICT", "路径已变，请重新读取今日复习")

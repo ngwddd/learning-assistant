@@ -8,7 +8,7 @@ from problem_identity import check_problem_context
 from errors import ToolError
 from learning_policy import PENDING_PER_NODE, budget_seconds, has_answer, has_observation, verified_attempt
 from domain_constants import TASK_KINDS
-from storage.common import now, nid, _json, _load
+from storage.common import now, nid, _json, _load, transaction
 
 
 class PracticeRecords:
@@ -17,8 +17,7 @@ class PracticeRecords:
                  task_kind: str = "solve", samples: int = 1,
                  est_minutes: float = 0, assessment=None, verification=None, practice_role="practice",
                  problem_family=None, transfer_context=None, transfer_criterion=None) -> dict:
-        with self.main:
-            self.main.execute("BEGIN IMMEDIATE")
+        with transaction(self.main, immediate=True):
             return self._task_add(sid, node_code, prompt, kind, ref_answer, due_at,
                                   hints, task_kind, samples, est_minutes, assessment, verification, practice_role,
                                   problem_family, transfer_context, transfer_criterion)
@@ -133,8 +132,7 @@ class PracticeRecords:
 
     def task_drop(self, tid: str) -> dict:
         """删一道题。已经有作答的不许删，免得统计口径断裂。"""
-        with self.main:
-            self.main.execute("BEGIN IMMEDIATE")
+        with transaction(self.main, immediate=True):
             row = self.main.execute("SELECT id FROM task WHERE id=?", (tid,)).fetchone()
             if not row:
                 raise KeyError("题不存在")
@@ -148,7 +146,7 @@ class PracticeRecords:
     def set_hint_used(self, task_id: str, level: int) -> int:
         """把提示级落到库里，服务重启也不丢。"""
         level = max(0, min(int(level), 3))
-        with self.main:
+        with transaction(self.main):
             self.main.execute("UPDATE task SET hint_used=? WHERE id=?", (level, task_id))
         return level
 
@@ -163,8 +161,7 @@ class PracticeRecords:
         if result not in ("ok", "partial", "fail", "undecidable"):
             raise ValueError("result 只能是 ok / partial / fail / undecidable（证据不足）")
         aid = nid("a")
-        with self.main:
-            self.main.execute("BEGIN IMMEDIATE")
+        with transaction(self.main, immediate=True):
             task = self.get_task(task_id)
             if not task:
                 raise LookupError("题目不存在：%s" % task_id)
@@ -226,8 +223,7 @@ class PracticeRecords:
         if minutes is None:
             row = self.main.execute(query, (sid, day)).fetchone()
             return _load(row[0], {}).get("minutes", 0) if row else 0
-        with self.main:
-            self.main.execute("BEGIN IMMEDIATE")
+        with transaction(self.main, immediate=True):
             if minutes != self.study_extension(sid, day):
                 self._insert_eval(sid, "study_extension", {"minutes": minutes})
         return minutes
@@ -295,7 +291,7 @@ class PracticeRecords:
             (sid, now()),
         ).fetchall()]
 
-    def judge_answer(self, task_id: str, verdict: str, reason: str, checks=None, *, human=False, corrected_key=None) -> dict:
+    def judge_answer(self, task_id: str, verdict: str, reason: str, checks=None, *, human=False, corrected_key=None, supporting_evidence=None) -> dict:
         """对最近一次作答做判定。这是「验算」的落点：谁判、判什么、凭什么。"""
         if verdict not in ("ok", "partial", "fail", "undecidable"):
             raise ValueError("verdict 只能是 ok / partial / fail / undecidable")
@@ -304,8 +300,7 @@ class PracticeRecords:
         for check in checks:
             if not isinstance(check, dict) or not check.get("id"):
                 raise ValueError("checks 每项要有 id（可选 passed / evidence）")
-        with self.main:
-            self.main.execute("BEGIN IMMEDIATE")
+        with transaction(self.main, immediate=True):
             row = self.main.execute(
                 "SELECT a.*, t.node_code, t.verification FROM attempt a JOIN task t ON t.id=a.task_id"
                 " WHERE a.task_id=? ORDER BY a.created_at DESC, a.rowid DESC LIMIT 1",
@@ -334,6 +329,7 @@ class PracticeRecords:
             revision = self._insert_eval(sid, "judgment_revision", {
                 "attempt_id": row["id"], "task_id": task_id, "node_code": row["node_code"],
                 "previous": previous, "current": current,
+                **({"supporting_evidence": supporting_evidence} if supporting_evidence else {}),
                 **({"previous_key": previous_key, "corrected_key": corrected_key} if corrected_key is not None else {}),
             })
             self.main.execute(
@@ -363,10 +359,11 @@ class PracticeRecords:
                 "revision_id": revision["eval_id"], "checkpoint_reviews": pending_review,
                 "note": "判定依据已留痕：%d 项记录" % len(checks)}
 
-    def unjudged(self, sid: str):
+    def unjudged(self, sid: str, *, include_inconclusive=False):
         rows = self.main.execute(
             "SELECT a.*, t.node_code, t.prompt, t.assessment FROM attempt a JOIN task t ON t.id=a.task_id"
-            " WHERE a.session_id=? AND (a.judge IS NULL OR a.judge='')"
+            " WHERE a.session_id=? AND (a.judge IS NULL OR a.judge='' "
+            " OR (? AND a.judge='undecidable' AND a.evidence='judged'))"
             " AND TRIM(COALESCE(a.answer, ''))<>'' AND COALESCE(a.evidence, '') NOT IN ('coach_judged','deterministic','human_review')"
-            " ORDER BY a.created_at, a.rowid", (sid,)).fetchall()
+            " ORDER BY a.created_at, a.rowid", (sid, include_inconclusive)).fetchall()
         return [dict(r) for r in rows if has_answer(r["answer"])]

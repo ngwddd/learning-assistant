@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from errors import ToolError
 from domain_graph import check_dependencies
-from storage.common import now, nid, _json, _load
+from storage.common import now, nid, _json, _load, transaction
 
 
 class PlanRecords:
@@ -16,8 +16,7 @@ class PlanRecords:
         edges.update((req, node["code"]) for node in nodes for req in node.get("requires", []))
         check_dependencies(nodes, edges)
 
-        with self.main:
-            self.main.execute("BEGIN IMMEDIATE")
+        with transaction(self.main, immediate=True):
             version = self._replace_map(sid, nodes, edges)
         return {"map_version": version, "nodes": len(nodes), "edges": len(edges)}
 
@@ -77,7 +76,7 @@ class PlanRecords:
             raise ValueError("低于 3 分的维度必须写理由：%s" % sorted(set(low) - given))
         avg = round(sum(dims[k] for k in need) / 5.0, 2)
         gid = nid("g")
-        with self.main:
+        with transaction(self.main):
             self.main.execute(
                 "INSERT INTO gate(id, session_id, stage, dims, reasons, risks, avg, created_at)"
                 " VALUES(?,?,?,?,?,?,?,?)",
@@ -103,8 +102,7 @@ class PlanRecords:
                      base_version=0, expected_goal=None) -> dict:
         pid = nid("p")
         active = None
-        with self.main:
-            self.main.execute("BEGIN IMMEDIATE")
+        with transaction(self.main, immediate=True):
             row = self.main.execute(
                 "SELECT MAX(version) AS v FROM path WHERE session_id=?", (sid,)
             ).fetchone()
