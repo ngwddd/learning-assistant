@@ -109,9 +109,13 @@ def learning_state(st, session, *, summary_only=False):
     mastery_gaps = coach.mastery_gaps(sid, spec, mastery)
     if action == "graduation" and mastery_gaps:
         action = "day_start"
+    validity = coach.graduation_validity(sid, active,
+                                         complete=practice["complete"] if practice else coach._all_bands_closed(sid),
+                                         mastery_gaps=mastery_gaps, stage=session["stage"])
     if summary_only:
         legacy_band = coach.current_band(sid) if practice is None else None
         summary = _resume_summary(st, session, goal, active, practice, passed, pending, action, legacy_band)
+        summary["graduation_validity"] = validity
         if mastery_gaps:
             summary["mastery_gaps"] = mastery_gaps
         if mastery:
@@ -126,7 +130,7 @@ def learning_state(st, session, *, summary_only=False):
                                       "打开今天的学习任务。") if launch else "")
     return {"ok": True, "session_id": sid, "session": session, "goal": goal, "card": card,
             "path": {"path_id": active["id"], "version": active["version"], "spec": spec},
-            "practice": practice, "passed_nodes": passed, "mastery": mastery, "mastery_gaps": mastery_gaps,
+            "practice": practice, "passed_nodes": passed, "mastery": mastery, "mastery_gaps": mastery_gaps, "graduation_validity": validity,
             "next_action": action, "assessment_needs_recompile": stale_assessment,
             "goal_changed": changed_goal, "upgrade": status,
             "pending_judgments": [{"task_id": row["task_id"], "answer": row["answer"]}

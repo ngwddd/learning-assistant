@@ -5,8 +5,9 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 import json
 
+import learning_clock
 from answer_verification import assurance
-from problem_identity import changed_context, same_problem
+from problem_identity import QuestionSet, changed_context
 
 from learning_policy import (
     PASS_HINT_MAX, assessment_tag_issue, checkpoint_requires_record, has_answer, has_observation, verified_attempt,
@@ -101,10 +102,13 @@ class LearningProgress:
                 ready.append(code)
         review = [row["node_code"] for row in self.st.review_due(sid)
                   if row["node_code"] in nodes and row["node_code"] in completed | set(ready)]
+        mastery_practice = self.mastery_practice(sid, spec) if band is None else {}
+        review = list(dict.fromkeys([*(code for code, item in mastery_practice.items() if item["available"]), *review]))
         return {"band_code": band["code"] if band else None, "ready_nodes": ready, "locked_nodes": locked,
                 "review_nodes": review, "checkpoint_ready": bool(band) and current <= completed and not missing_recheck,
                 "complete": band is None, "remedial_nodes": remedial,
-                "checkpoint_reviews": [code for code, item in results.items() if item["status"] == "needs_review"]}
+                "checkpoint_reviews": [code for code, item in results.items() if item["status"] == "needs_review"],
+                "mastery_practice": mastery_practice}
 
     def pending_for_scope(self, sid, scope):
         pending = self.st.unjudged(sid)
@@ -153,16 +157,26 @@ class LearningProgress:
         launch = spec.get("launch")
         if not launch:
             return {}
-        observed, assessed = {}, set()
+        observed, assessed, identities, disputed = {}, set(), {}, {}
         for attempt, grade in self._guided_assessments(sid, launch):
             node = attempt["node_code"]
             assessed.add(node)
             if grade != "ok":
                 observed.pop(node, None)
+                identities.pop(node, None)
+                disputed.pop(node, None)
                 continue
             history = observed.setdefault(node, [])
-            if attempt["hint_level"] == 0 and not any(same_problem(item["task_prompt"], attempt["task_prompt"]) for item in history):
-                history.append(attempt)
+            if attempt["hint_level"] == 0:
+                if node not in identities:
+                    identities[node] = QuestionSet()
+                match = identities[node].add(attempt["task_prompt"])
+                if match == "distinct":
+                    history.append(attempt)
+                elif match == "review":
+                    pending = disputed.setdefault(node, [])
+                    if len(pending) < 10:
+                        pending.append(attempt["task_id"])
 
         result = {}
         for node in spec["nodes"]:
@@ -177,6 +191,7 @@ class LearningProgress:
                 for attempt in attempts[1:]:
                     context = attempt["task_problem_context"]
                     if (delayed and attempt["task_practice_role"] == "transfer"
+                            and has_answer(attempt.get("answer")) and has_observation(context.get("transfer_criterion"))
                             and changed_context(context, practice_contexts)):
                         status = "transfer"
                         break
@@ -187,9 +202,49 @@ class LearningProgress:
             outcome = ("passed" if code in observed else "needs_practice") if code in assessed else None
             if code in assessed and status == "unassessed":
                 status = "initial"
-            result[code] = {"status": status, "assessment_outcome": outcome, "independent_tasks": len(attempts),
+            delay = (datetime.fromisoformat(attempts[0]["created_at"]) + timedelta(hours=24)
+                     if attempts else None)
+            result[code] = {"status": status, "assessment_outcome": outcome,
+                            "delay_due_at": delay.isoformat(timespec="seconds") if delay else None, "independent_tasks": len(attempts), "question_reviews": disputed.get(code, []),
                             "assurance": sorted({assurance(attempt["evidence"]) for attempt in attempts})}
         return result
+
+    def mastery_practice(self, sid, spec):
+        if not ((self.st.goal_get(sid) or {}).get("constraints") or {}).get("required_mastery"):
+            return {}
+        mastery = self.mastery(sid, spec)
+        now = learning_clock.current()
+        items = {}
+        for code, gap in self.mastery_gaps(sid, spec, mastery).items():
+            current = mastery[code]
+            practice_role = "transfer" if current["status"] == "delayed" else "practice"
+            needs_delay = current["status"] == "independent" and gap["required"] in ("delayed", "transfer")
+            due = datetime.fromisoformat(current["delay_due_at"]) if needs_delay else now
+            items[code] = {**gap, "available": due <= now, "available_at": due.isoformat(timespec="seconds"),
+                           "practice_role": practice_role,
+                           "purpose": "transfer" if practice_role == "transfer" else "delayed" if needs_delay
+                           else "independent"}
+        return items
+
+    def graduation_basis(self, sid, path):
+        checkpoints = self.st.checkpoint_results(sid, path["id"])
+        latest = self.st.latest_score_revision(sid)
+        return {"path_id": path["id"],
+                "checkpoints": {code: item["eval_id"] for code, item in checkpoints.items() if item["status"] == "pass"},
+                "manual_passes": {row["band_code"]: row["created_at"] for row in self.st.manual_passes(sid)},
+                **({"latest_score_revision": latest} if latest else {})}
+
+    def graduation_validity(self, sid, path, *, complete, mastery_gaps, stage):
+        last = next(iter(self.st.graduation_history(sid, 1)), None)
+        if stage != "G":
+            status = "not_confirmed"
+        elif not complete or mastery_gaps:
+            status = "needs_review"
+        elif not last or last.get("basis") != self.graduation_basis(sid, path):
+            status = "needs_confirmation"
+        else:
+            status = "valid"
+        return {"status": status, "last_confirmation": last}
 
     def mastery_gaps(self, sid, spec, mastery=None):
         required = ((self.st.goal_get(sid) or {}).get("constraints") or {}).get("required_mastery")
@@ -202,16 +257,19 @@ class LearningProgress:
                 < levels.index(required)}
 
     def practice_evidence(self, sid, launch):
-        streak = {}
+        streak, identities = {}, {}
         for attempt, grade in self._guided_assessments(sid, launch):
             code = attempt["node_code"]
             if grade != "ok" or attempt["hint_level"] > PASS_HINT_MAX:
                 streak.pop(code, None)
+                identities.pop(code, None)
                 continue
             history = streak.setdefault(code, [])
-            if len(history) < 2 and not any(
-                    same_problem(item["task_prompt"], attempt["task_prompt"]) for item in history):
-                history.append(attempt)
+            if len(history) < 2:
+                if code not in identities:
+                    identities[code] = QuestionSet()
+                if identities[code].add(attempt["task_prompt"]) == "distinct":
+                    history.append(attempt)
         return {code: [row["id"] for row in rows] for code, rows in streak.items() if len(rows) >= 2}
 
     def _node_passed(self, sid):

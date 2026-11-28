@@ -3,7 +3,7 @@
 from collections import Counter
 
 from answer_verification import validate_key
-from problem_identity import same_problem
+from problem_identity import check_problem_context, same_problem
 from assessment_policy import check_assessment_tags
 from domain_graph import check_dependencies
 from errors import ToolError
@@ -137,6 +137,8 @@ def compile_starters(draft, profile, lessons):
         prior.append(exercise["prompt"])
         check_assessment_tags(profile, exercise.get("assessment"), exercise["prompt"])
         validate_key(exercise.get("verification"))
+        check_problem_context(exercise.get("practice_role", "practice"), exercise.get("problem_family"),
+                              exercise.get("transfer_context"), exercise.get("transfer_criterion"))
         if index < len(first) and code not in ready:
             raise ToolError("E_EDGE", "首练只能从第一阶段无需前置的能力点出题：%s" % sorted(ready))
         allowed = lesson_prerequisites(skills, code)
@@ -149,6 +151,7 @@ def compile_starters(draft, profile, lessons):
             "assessment": exercise.get("assessment"), "verification": exercise.get("verification"),
             "practice_role": exercise.get("practice_role", "practice"),
             "problem_family": exercise.get("problem_family"), "transfer_context": exercise.get("transfer_context"),
+            "transfer_criterion": exercise.get("transfer_criterion"),
         })
     first_nodes = {exercise["node_code"] for exercise in first}
     lesson_minutes = sum(lessons.get(code, {}).get("minutes", 0) for code in first_nodes)

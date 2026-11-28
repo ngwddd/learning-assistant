@@ -1502,7 +1502,7 @@ class LearningMVPTest(unittest.TestCase):
             self.cli = Client(self.root)
             info = self.cli.rpc("initialize", {"protocolVersion": version})["result"]
             self.assertEqual(info["protocolVersion"], version)
-            self.assertEqual(info["serverInfo"]["version"], "0.0.3-alpha")
+            self.assertEqual(info["serverInfo"]["version"], "0.0.4-alpha")
         for name, args in [("learning_state", {"session_id": self.sid}), ("day_start", {"minutes": 4})]:
             result = self.cli.rpc("tools/call", {"name": name, "arguments": args})["result"]
             self.assertEqual(result["structuredContent"], json.loads(result["content"][0]["text"]))
@@ -1566,6 +1566,7 @@ class LearningMVPTest(unittest.TestCase):
                                            "prompt": "另一种支出情境，合计应填多少？题号 " + answer,
                                            "problem_family": "合计",
                                            "transfer_context": "交通票价" if role == "transfer" else "家庭支出",
+                                           "transfer_criterion": "从不同票价项目识别需计入总额的各笔开支",
                                            "verification": {"type": "numeric", "expected": answer}})
             outcome = self.cli.ok("finish", {"task_id": task["task_id"], "result": "ok", "answer": answer})
             self.assertEqual(outcome["mastery"]["status"], status)
@@ -1581,7 +1582,11 @@ class LearningMVPTest(unittest.TestCase):
         req = {**args, "dig_id": dig["dig_id"], "question": "交易登记练习", "sources": [entry]}
         self.cli.ok("research_log", req)
         row = self.cli.ok("research_list", args)["items"][0]
+        from hashlib import sha256
         self.assertEqual(row["sources"][0]["source_assurance"], "matched_local_quote")
+        self.assertEqual(row["sources"][0]["source_sha256"],
+                         sha256((materials / "source.txt").read_bytes()).hexdigest())
+        self.assertIn("source_verified_at", row["sources"][0])
         req["sources"] = [{**entry, "quote": "每一行记录十笔交易"}]
         err, result = self.cli.call("research_log", req)
         self.assertEqual((err, result["code"]), (True, "E_SCHEMA"))
@@ -1645,7 +1650,9 @@ class LearningMVPTest(unittest.TestCase):
         self.assertIn(failed["attempt_id"], approved["practice_evidence"]["n01"])
         self.cli.ok("week_report", args)
         self.cli.ok("band_gate", args)
-        self.assertEqual(self.cli.ok("graduation", args)["stage"], "G")
+        first_graduation = self.cli.ok("graduation", args)
+        self.assertEqual(first_graduation["stage"], "G")
+        self.assertEqual(first_graduation["graduation_validity"]["status"], "valid")
         with closing(Store(self.root)) as st, st.operation():
             invalid = st.judge_answer(distinct["task_id"], "fail", "确认迁移作答漏了单独登记交通支出这一步", human=True)
         self.assertEqual(invalid["checkpoint_reviews"], ["B1"])
@@ -1654,20 +1661,34 @@ class LearningMVPTest(unittest.TestCase):
         self.assertEqual((review["status"], review["original_status"], review["eval_id"]),
                          ("needs_review", "pass", approved["eval_id"]))
         self.assertEqual(self.cli.call("graduation", args)[1]["code"], "E_CONFLICT")
-        self.assertEqual(self.cli.ok("learning_state", args)["next_action"], "day_start")
+        reopened = self.cli.ok("learning_state", args)
+        self.assertEqual(reopened["next_action"], "day_start")
+        self.assertEqual(reopened["graduation_validity"]["status"], "needs_review")
         self.assertEqual(self.cli.call("checkpoint_record", checkpoint)[1]["code"], "E_CONFLICT")
         for prompt in ("重新把午餐和方便面费用分行登记", "用另一份购物记录写出两笔单独账目"):
             extra = self.cli.ok("task_add", {**args, "node_code": "n01", "prompt": prompt})
             self.cli.ok("finish", {"task_id": extra["task_id"], "result": "ok",
                                    "judge_reason": "每项费用在不同记录行，金额已经核对正确"})
         self.assertNotEqual(self.cli.ok("checkpoint_record", checkpoint)["eval_id"], approved["eval_id"])
-        terminal = self.cli.ok("learning_state", args)["goal"]["terminal"]
+        current = self.cli.ok("learning_state", args)
+        self.assertEqual(current["graduation_validity"]["status"], "needs_confirmation")
+        terminal = current["goal"]["terminal"]
         self.cli.ok("goal_confirm", {**args, "terminal": terminal, "constraints": {"required_mastery": "delayed"}})
         self.assertEqual(self.cli.call("graduation", args)[1]["code"], "E_CONFLICT")
         self.assertEqual(self.cli.ok("graduation", {**args, "preview": True})["mastery_gaps"]["n01"]["required"],
                          "delayed")
+        planned = self.cli.ok("day_start", args)["practice"]["mastery_practice"]["n01"]
+        self.assertEqual((planned["purpose"], planned["available"]), ("delayed", False))
+        with closing(sqlite3.connect(self.root / "data" / "study.db")) as db, db:
+            db.execute("UPDATE attempt SET created_at=? WHERE session_id=?",
+                       ((date.today() - timedelta(days=2)).isoformat() + "T07:00:00", self.sid))
+        next_task = self.cli.ok("day_start", args)["next_task"]
+        self.assertEqual((next_task["node_code"], next_task["assessment_purpose"]), ("n01", "delayed"))
         self.cli.ok("goal_confirm", {**args, "terminal": terminal, "constraints": {"required_mastery": None}})
-        self.assertEqual(self.cli.ok("graduation", args)["stage"], "G")
+        final = self.cli.ok("graduation", args)
+        self.assertEqual(final["graduation_validity"]["status"], "valid")
+        self.assertEqual(len(final["graduation_history"]), 2)
+        self.assertEqual(len(self.cli.ok("graduation", args)["graduation_history"]), 2)
 
     def test_transfer_requires_a_documented_new_context(self):
         from problem_identity import changed_context, check_problem_context, same_problem
@@ -1696,6 +1717,14 @@ class LearningMVPTest(unittest.TestCase):
         history = self.cli.ok("evidence_read", {**args, "kinds": ["judgment_history"]})["items"][0]["payload"]
         self.assertEqual((history[0]["previous"]["result"], history[0]["current"]["result"]), ("ok", "partial"))
         self.assertEqual(len(history), 2)
+        options = {"task_id": first, "limit": 1, "since": date.today().isoformat()}
+        query = {**args, "kinds": ["judgment_history"], "judgment_history": options}
+        page = self.cli.ok("evidence_read", query)["items"][0]
+        options["before"] = page["next_before"]
+        previous = self.cli.ok("evidence_read", query)["items"][0]
+        self.assertEqual(len(page["payload"]), 1)
+        self.assertEqual(previous["payload"][0]["current"]["result"], "ok")
+        self.assertIsNone(previous["next_before"])
         updated = deepcopy(draft)
         updated["base_version"] = 1
         updated["bands"][0]["skills"][0]["practice"] = "改学费用图表设计"
@@ -1719,3 +1748,23 @@ class LearningMVPTest(unittest.TestCase):
         sources = [{**item, "quote": item["observed"], "source_assurance": "reported_quote"}
                    for item in (scope, sample)]
         self.assertIn("question_style", assessment_sources(profile, [{"sources": sources}], {}))
+
+
+    def test_question_identity_matches_independent_audit_examples(self):
+        from problem_identity import QuestionSet, compare_questions, same_problem
+        self.assertTrue(same_problem("8+3=?", "请计算8+3的结果"))
+        self.assertTrue(same_problem("Read the text and explain the claim.", "read the text and explain the claim."))
+        self.assertFalse(same_problem("请根据上面的实验数据和已知条件，判断这个物体所受到的合力方向是向左还是向右。",
+                                      "请根据上面的实验数据和已知条件，判断这个物体所受到的合力方向是向上还是向右。"))
+        self.assertFalse(same_problem("Write a value for " + chr(96) + "totalCost" + chr(96),
+                                      "Write a value for " + chr(96) + "totalcost" + chr(96)))
+        left = "请认真阅读上面的实验数据和已知条件，根据题面所述的信息说明这个实验证据如何支持给出的结论。"
+        right = left.replace("认真", "仔细")
+        self.assertEqual(compare_questions(left, right), "review")
+        questions = QuestionSet()
+        self.assertEqual(questions.add(left), "distinct")
+        self.assertEqual(questions.add(right), "review")
+        for value in range(100):
+            questions.add("%d+3=?" % value)
+        self.assertEqual(len(questions.recent), 8)
+        self.assertEqual(questions.add(left), "duplicate")

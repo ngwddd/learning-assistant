@@ -16,16 +16,17 @@ class PracticeRecords:
                  ref_answer: str = "", due_at: str = "", hints=None,
                  task_kind: str = "solve", samples: int = 1,
                  est_minutes: float = 0, assessment=None, verification=None, practice_role="practice",
-                 problem_family=None, transfer_context=None) -> dict:
+                 problem_family=None, transfer_context=None, transfer_criterion=None) -> dict:
         with self.main:
             self.main.execute("BEGIN IMMEDIATE")
             return self._task_add(sid, node_code, prompt, kind, ref_answer, due_at,
                                   hints, task_kind, samples, est_minutes, assessment, verification, practice_role,
-                                  problem_family, transfer_context)
+                                  problem_family, transfer_context, transfer_criterion)
 
     def _task_add(self, sid, node_code, prompt, kind="new", ref_answer="", due_at="",
                   hints=None, task_kind="solve", samples=1, est_minutes=0, assessment=None,
-                  verification=None, practice_role="practice", problem_family=None, transfer_context=None):
+                  verification=None, practice_role="practice", problem_family=None,
+                  transfer_context=None, transfer_criterion=None):
         """hints 是 [H1, H2, H3] 三级提示，只给方向不给答案。
 
         task_kind 是题型（solve/build/debug/judge/explain），和 kind（new/review）分开：
@@ -34,8 +35,9 @@ class PracticeRecords:
         门的 n_min 只能靠题上写的 samples 累加，不许在 check 里凭空乘一个系数。
         """
         validate_key(verification)
-        check_problem_context(practice_role, problem_family, transfer_context)
-        context = {"problem_family": problem_family or "", "transfer_context": transfer_context or ""}
+        check_problem_context(practice_role, problem_family, transfer_context, transfer_criterion)
+        context = {"problem_family": problem_family or "", "transfer_context": transfer_context or "",
+                   "transfer_criterion": transfer_criterion or ""}
         if task_kind not in TASK_KINDS:
             raise ValueError("task_kind 只能是 %s 之一" % " / ".join(TASK_KINDS))
         if isinstance(samples, bool) or not isinstance(samples, int) or samples < 1:

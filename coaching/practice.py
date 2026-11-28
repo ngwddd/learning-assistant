@@ -219,6 +219,12 @@ class DailyPractice:
                 task = {"node_code": code, "minutes": minutes}
                 if reviews:
                     task["kind"] = "review"
+                target = practice["mastery_practice"].get(code)
+                if target and target["available"]:
+                    task.update(practice_role=target["practice_role"], assessment_purpose=target["purpose"])
+                    hint = "「%s」还需要 %s 练习。请教练准备一道没做过的题。"
+                    label = {"transfer": "新情境迁移", "delayed": "延迟复测", "independent": "独立作答"}[target["purpose"]]
+                    return "task_add", hint % (names.get(code, code), label), task, None
                 kind = "复习题" if reviews else "补练题" if code in practice["remedial_nodes"] else "新题"
                 hint = "还有 %d 个能力点可练。「%s」正在等教练准备%s，准备好后可继续。"
                 return "task_add", hint % (len(nodes), names.get(code, code), kind), task, None
@@ -226,6 +232,10 @@ class DailyPractice:
             return None, "当前考点没有讲解，先请教练补上基础概念和例题。", None, None
         if practice and practice["checkpoint_ready"] and not tasks and not practice["remedial_nodes"]:
             return "band_gate", "准备好后可查看当前阶段的检查任务。", None, None
+        if practice and practice["mastery_practice"] and not tasks and not any(
+                item["available"] for item in practice["mastery_practice"].values()):
+            earliest = min(item["available_at"] for item in practice["mastery_practice"].values())
+            return None, "下一次专项复测可在 %s 开始。" % earliest.replace("T", " "), None, None
         return None, self._daily_next_step(practice, result, available, minutes), None, None
 
     @staticmethod

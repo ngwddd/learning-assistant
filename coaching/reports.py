@@ -167,10 +167,13 @@ class LearningReports:
         stats = {"attempts": len(all_a), "ok": len(ok)}
         if mastery:
             stats["mastery_counts"] = dict(Counter(item["status"] for item in mastery.values()))
-        if not preview and stage == "F":
-            stage = self.st.complete_session(sid, stats)
+        if not preview and stage in ("F", "G"):
+            stage = self.st.complete_session(sid, stats, basis=self.graduation_basis(sid, spec))
+        validity = self.graduation_validity(sid, spec, complete=self._all_bands_closed(sid),
+                                             mastery_gaps=mastery_gaps, stage=stage)
         return {"card": card, "stage": stage, "stats": stats, "preview": preview,
-                "mastery_gaps": mastery_gaps}
+                "mastery_gaps": mastery_gaps, "graduation_validity": validity,
+                "graduation_history": self.st.graduation_history(sid)}
 
     def _weakest(self, sid):
         fails = {}

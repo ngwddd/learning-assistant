@@ -39,7 +39,7 @@ class BackupRecords:
                          "restorable": scope != "legacy"})
         return {"backups": rows}
 
-    def restore(self, snapshot: str) -> dict:
+    def restore(self, snapshot: str, *, repair_legacy_maps=False) -> dict:
         name = Path(snapshot).name
         src = self.backup_dir / name
         if name != snapshot or src.suffix != ".db" or not name.startswith(("main-", "tpl-")):
@@ -62,6 +62,7 @@ class BackupRecords:
                     _check_database(source, required)
                     source.backup(candidate)
                     migrate(candidate)
+                    repaired = _repair_legacy_maps(candidate) if scope == "main" and repair_legacy_maps else {}
                     reference.executescript(ddl)
                     migrate(reference)
                     _check_database(candidate, _tables(reference), reference)
@@ -70,7 +71,10 @@ class BackupRecords:
                     candidate.backup(target)
         except sqlite3.DatabaseError as exc:
             raise ValueError("无法读取、迁移或还原快照：%s" % name) from exc
-        return {"restored": name, "scope": scope, "recovery_snapshot": recovery}
+        result = {"restored": name, "scope": scope, "recovery_snapshot": recovery}
+        if repaired:
+            result["legacy_orphans_removed"] = repaired
+        return result
 
     def table_names(self, scope: str = "main"):
         conn = self.main if scope == "main" else self.tpl
@@ -100,6 +104,8 @@ def _check_database(conn, required, reference=None):
         actual_refs = {tuple(row[2:8]) for row in conn.execute("PRAGMA foreign_key_list(" + name + ")")}
         if not expected_refs <= actual_refs:
             raise ValueError("快照数据关系不兼容：" + name)
+    if "path" in required:
+        _check_main_references(conn)
     queries = ("SELECT spec FROM path", "SELECT constraints FROM goal") if "path" in required else (
         "SELECT body FROM template",)
     for query in queries:
@@ -109,3 +115,49 @@ def _check_database(conn, required, reference=None):
                     raise ValueError()
             except (ValueError, TypeError, RecursionError) as exc:
                 raise ValueError("快照路径、目标或模板含不可读数据") from exc
+
+
+def _repair_legacy_maps(conn):
+    """Remove unreachable draft metadata only in the operator-approved staging copy."""
+    repaired = {}
+    with conn:
+        for table in ("goal", "node", "edge"):
+            count = conn.execute(
+                f"DELETE FROM {table} WHERE NOT EXISTS "
+                f"(SELECT 1 FROM session WHERE session.id={table}.session_id)"
+            ).rowcount
+            if count:
+                repaired[table] = count
+    return repaired
+
+
+def _check_main_references(conn):
+    tables = ("goal", "term", "note", "node", "edge", "path", "gate", "task", "attempt",
+              "review", "eval", "dig", "artifact", "research", "manual_pass")
+    for table in tables:
+        if conn.execute(
+            f"SELECT 1 FROM {table} AS entry LEFT JOIN session s ON s.id=entry.session_id "
+            "WHERE s.id IS NULL LIMIT 1"
+        ).fetchone():
+            raise ValueError("快照含无效会话引用：" + table)
+    for table, condition in (
+        ("attempt", "t.id IS NULL OR t.session_id<>entry.session_id"),
+        ("artifact", "COALESCE(entry.task_id,'')<>'' AND (t.id IS NULL OR t.session_id<>entry.session_id)"),
+    ):
+        if conn.execute(f"SELECT 1 FROM {table} AS entry LEFT JOIN task t ON t.id=entry.task_id "
+                        f"WHERE {condition} LIMIT 1").fetchone():
+            raise ValueError("快照含无效或跨会话的题目引用：" + table)
+    paths = dict(conn.execute("SELECT id, session_id FROM path"))
+    for path_id, session_id in conn.execute("SELECT path_id, session_id FROM manual_pass WHERE path_id<>''"):
+        if paths.get(path_id) != session_id:
+            raise ValueError("快照含无效的人工放行引用")
+    for id_, sid, encoded in conn.execute(
+        "SELECT id, session_id, body FROM eval WHERE kind IN "
+        "('checkpoint','checkpoint_review','lesson','lesson_completed','term_review')"
+    ):
+        try:
+            path_id = json.loads(encoded)["path_id"]
+            if paths.get(path_id) != sid:
+                raise ValueError()
+        except (ValueError, TypeError, KeyError, RecursionError) as exc:
+            raise ValueError("快照含无效或跨会话的学习路径引用：" + id_) from exc

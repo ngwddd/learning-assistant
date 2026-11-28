@@ -323,3 +323,32 @@ class RestoreValidationTest(unittest.TestCase):
             self.assertEqual(input_path(alias / data.name, {alias: canonical}), data)
             with self.assertRaises(ToolError):
                 input_path(alias / ".." / data.name, {alias: canonical})
+
+
+    def test_backup_restore_rejects_business_references_without_foreign_keys(self):
+        with tempfile.TemporaryDirectory() as root, closing(Store(root)) as store:
+            sid = store.session_open("在用会话", "备份复核")["session_id"]
+            task = store.task_add(sid, "x", "核对练习记录")["task_id"]
+            store.attempt_log(task, None, 5, "ok")
+            backup = store.snapshot()
+            with closing(sqlite3.connect(backup["path"])) as db, db:
+                db.execute("UPDATE attempt SET task_id='missing'")
+            with self.assertRaisesRegex(ValueError, "题目引用"):
+                store.restore(backup["snapshot"])
+            self.assertEqual(store.attempts(sid)[0]["task_id"], task)
+
+
+    def test_restore_can_explicitly_repair_unreachable_legacy_map_metadata(self):
+        with tempfile.TemporaryDirectory() as root, closing(Store(root)) as store:
+            sid = store.session_open("正常会话", "读取历史路径")["session_id"]
+            store.goal_confirm(sid, "复习原来的路线")
+            backup = store.snapshot()
+            with closing(sqlite3.connect(backup["path"])) as db, db:
+                db.execute("INSERT INTO goal(session_id, terminal) VALUES(?,?)", ("obsolete", "旧草稿"))
+            with self.assertRaisesRegex(ValueError, "会话引用"):
+                store.restore(backup["snapshot"])
+            restored = store.restore(backup["snapshot"], repair_legacy_maps=True)
+            self.assertEqual(restored["legacy_orphans_removed"], {"goal": 1})
+            self.assertEqual(store.goal_get(sid)["terminal"], "复习原来的路线")
+            with closing(sqlite3.connect(backup["path"])) as db:
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM goal WHERE session_id='obsolete'").fetchone()[0], 1)

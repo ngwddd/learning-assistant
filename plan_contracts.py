@@ -181,6 +181,7 @@ EXERCISE_SCHEMA = {
         "hints": {"type": "array", "items": TEXT},
         "task_kind": {"type": "string", "enum": list(TASK_KINDS)},
         "assessment": ASSESSMENT_TAGS, "verification": ANSWER_VERIFICATION, "practice_role": PRACTICE_ROLE, "problem_family": PROBLEM_LABEL, "transfer_context": PROBLEM_LABEL,
+        "transfer_criterion": {**TEXT, "maxLength": 512},
         "terms": {"type": "array", "items": TEXT, "description": "本题实际要用的已讲术语"},
     },
 }

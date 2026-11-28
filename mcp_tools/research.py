@@ -1,6 +1,10 @@
 """MCP handlers for research."""
 
+from datetime import date, timedelta
+from hashlib import sha256
 from pathlib import Path
+
+import learning_clock
 
 import adapters
 import feasibility
@@ -21,9 +25,20 @@ def t_evidence_read(st, args):
                           "confidence": 0.6 if note else 0.0,
                           "payload": (note or {}).get("body_md", "")[:400]})
         elif kind == "judgment_history":
+            options = dict(args.get("judgment_history") or {})
+            try:
+                start = date.fromisoformat(options.pop("since")) if "since" in options else None
+                end = date.fromisoformat(options.pop("until")) if "until" in options else None
+                if start and end and start > end:
+                    raise ValueError()
+                since = start.isoformat() if start else None
+                until = (end + timedelta(days=1)).isoformat() if end else None
+            except (ValueError, OverflowError) as exc:
+                raise ToolError("E_SCHEMA", "审核历史须提供有效且顺序正确的日期") from exc
+            page, before = st.judgment_history_page(sid, since=since, until=until, **options)
             history = [{key: value for key, value in row.items() if key not in ("previous_key", "corrected_key")}
-                       for row in st.judgment_history(sid)]
-            items.append({"source": kind, "available": bool(history), "payload": history})
+                       for row in page]
+            items.append({"source": kind, "available": bool(history), "payload": history, "next_before": before})
         elif kind == "performance":
             attempts = st.attempts(sid)
             ok = sum(1 for a in attempts if a["result"] == "ok")
@@ -112,7 +127,7 @@ def t_research_log(st, args):
 def _source_provenance(st, source, scan):
     if not isinstance(source, dict):
         return source
-    entry = {key: value for key, value in source.items() if key != "source_assurance"}
+    entry = {key: value for key, value in source.items() if key not in ("source_assurance", "source_sha256", "source_verified_at")}
     quote = entry.get("quote")
     if quote is None:
         return entry
@@ -136,7 +151,8 @@ def _source_provenance(st, source, scan):
         raise ToolError("E_SCHEMA", "无法读取引文所在的 UTF-8 文本") from exc
     if " ".join(quote.split()) not in " ".join(text.split()):
         raise ToolError("E_SCHEMA", "在已扫描原文中找不到这段引文，请核对出处")
-    entry["source_assurance"] = "matched_local_quote"
+    entry.update(source_assurance="matched_local_quote", source_sha256=sha256(content).hexdigest(),
+                 source_verified_at=learning_clock.current().astimezone().isoformat(timespec="seconds"))
     return entry
 
 

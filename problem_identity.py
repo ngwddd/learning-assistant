@@ -1,11 +1,15 @@
 """Question identity and transfer metadata. Similarity is a conservative heuristic."""
 
+from collections import deque
 from difflib import SequenceMatcher
+from functools import lru_cache
 from hashlib import sha256
+from typing import NamedTuple
 import re
 from unicodedata import normalize
 
 from errors import ToolError
+from learning_policy import has_observation
 
 
 def _key(value):
@@ -18,25 +22,88 @@ def _key(value):
     return "".join(segments)
 
 
+class QuestionIdentity(NamedTuple):
+    kind: str
+    text: str
+    digest: str
+    tokens: tuple
+
+
+@lru_cache(maxsize=4096)
+def question_identity(prompt):
+    text = _key(prompt)
+    options = re.findall(r"(?:^|\s)[A-D][.)、：:]", normalize("NFKC", prompt))
+    code = (chr(96) in prompt or bool(re.search(
+        r"(?m)^\s*(?:def\s+\w+\s*\(|class\s+\w+\s*[:(]|(?:from\s+\w+\s+)?import\s+\w+|\w+\s*=\s*['\"])"
+        r"|\bSELECT\b.+\bFROM\b", prompt)))
+    expression = re.fullmatch(
+        r"(?:请)?(?:计算|求)\s*([0-9.+*/^()−\-]+)(?:的(?:结果|值))?[：:]?"
+        r"|([0-9.+*/^()−\-]+)=\s*", text)
+    if len(options) >= 2:
+        kind = "choice"
+    elif code:
+        kind = "code"
+        text = normalize("NFC", prompt).replace("\r\n", "\n").strip()
+    elif expression and re.search(r"[+*/^−-]", expression.group(1) or expression.group(2)):
+        kind, text = "arithmetic", (expression.group(1) or expression.group(2)).replace("−", "-")
+    else:
+        kind = "prose"
+    if kind in ("prose", "choice"):
+        text = text.casefold()
+    tokens = tuple(re.findall(
+        r"向[左右上下前后东西南北]|顺时针|逆时针|[增减大小升降正负]|不|未|至少|至多|"
+        r"[a-zA-Z0-9.]+|[=+*/^<>%−-]", text))
+    digest = sha256((kind + ":" + text).encode("utf-8")).hexdigest()
+    return QuestionIdentity(kind, text, digest, tokens)
+
+
 def fingerprint(prompt):
-    return sha256(_key(prompt).encode("utf-8")).hexdigest()
+    return question_identity(prompt).digest
+
+
+def compare_questions(left, right):
+    return _compare(question_identity(left), question_identity(right))
+
+
+def _compare(left, right):
+    if left.digest == right.digest:
+        return "duplicate"
+    if (left.kind not in ("prose", "choice") or left.kind != right.kind or left.tokens != right.tokens
+            or min(len(left.text), len(right.text)) < 24 or max(len(left.text), len(right.text)) > 512):
+        return "distinct"
+    similarity = SequenceMatcher(None, left.text, right.text, autojunk=False).ratio()
+    return "review" if similarity >= 0.94 else "distinct"
 
 
 def same_problem(left, right):
-    if fingerprint(left) == fingerprint(right):
-        return True
-    left, right = _key(left), _key(right)
-    if not (24 <= min(len(left), len(right)) and max(len(left), len(right)) <= 512):
-        return False
-    # A changed operand, operator, unit token, or identifier may change the problem itself.
-    tokens = r"[a-zA-Z0-9.]+|[=+*/^<>%−-]"
-    return (re.findall(tokens, left) == re.findall(tokens, right)
-            and SequenceMatcher(None, left, right, autojunk=False).ratio() >= 0.94)
+    return compare_questions(left, right) == "duplicate"
 
 
-def check_problem_context(role, family, context):
-    if role == "transfer" and (not (family or "").strip() or not (context or "").strip()):
+class QuestionSet:
+    """Deduplicate exact fingerprints and compare at most eight recent variants per attempt."""
+
+    def __init__(self):
+        self.seen = set()
+        self.recent = deque(maxlen=8)
+
+    def add(self, prompt):
+        item = question_identity(prompt)
+        if item.digest in self.seen:
+            return "duplicate"
+        if any(_compare(item, previous) == "review" for previous in self.recent):
+            return "review"
+        self.seen.add(item.digest)
+        self.recent.append(item)
+        return "distinct"
+
+
+def check_problem_context(role, family, context, criterion=None):
+    if role != "transfer":
+        return
+    if not (family or "").strip() or not (context or "").strip():
         raise ToolError("E_SCHEMA", "迁移题需注明题型 problem_family 和新情境 transfer_context")
+    if not has_observation(criterion):
+        raise ToolError("E_SCHEMA", "迁移题须用 transfer_criterion 说明要在新情境中观察到的操作或判断")
 
 
 def changed_context(current, practiced):

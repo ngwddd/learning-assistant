@@ -70,11 +70,23 @@ class AssessmentRecords:
                 flagged.append(code)
         return flagged
 
+    def judgment_history_page(self, sid, *, task_id=None, since=None, until=None, before=None, limit=50):
+        sql = "SELECT rowid, id, body, created_at FROM eval WHERE session_id=? AND kind='judgment_revision'"
+        parameters = [sid]
+        for condition, value in (
+            ("json_extract(body, '$.task_id')=?", task_id), ("created_at>=?", since),
+            ("created_at<?", until), ("rowid<?", before),
+        ):
+            if value is not None:
+                sql += " AND " + condition
+                parameters.append(value)
+        rows = self.main.execute(sql + " ORDER BY rowid DESC LIMIT ?", [*parameters, limit + 1]).fetchall()
+        entries = [{"revision_id": row["id"], "recorded_at": row["created_at"], **_load(row["body"], {})}
+                   for row in rows[:limit]]
+        return entries, rows[limit - 1]["rowid"] if len(rows) > limit else None
+
     def judgment_history(self, sid):
-        return [{"revision_id": row["id"], "recorded_at": row["created_at"], **_load(row["body"], {})}
-                for row in self.main.execute(
-                    "SELECT id, body, created_at FROM eval WHERE session_id=? AND kind='judgment_revision'"
-                    " ORDER BY rowid DESC LIMIT 50", (sid,))]
+        return self.judgment_history_page(sid)[0]
 
     def checkpoint_save(self, sid, path_id, band_code, body):
         body = {"path_id": path_id, "band_code": band_code, **body}
@@ -90,14 +102,28 @@ class AssessmentRecords:
                 raise ToolError("E_CONFLICT", "该阶段已通过检查，请读取当前学习状态")
             return {**self._insert_eval(sid, "checkpoint", body), **body}
 
-    def complete_session(self, sid: str, stats: dict) -> str:
+    def latest_score_revision(self, sid):
+        row = self.main.execute(
+            "SELECT id FROM eval WHERE session_id=? AND kind='judgment_revision' "
+            "AND json_extract(body, '$.previous.result') <> json_extract(body, '$.current.result') "
+            "ORDER BY rowid DESC LIMIT 1", (sid,)).fetchone()
+        return row["id"] if row else None
+
+    def graduation_history(self, sid, limit=10):
+        return [{"eval_id": row["id"], "recorded_at": row["created_at"], **_load(row["body"], {})}
+                for row in self.main.execute(
+                    "SELECT id, body, created_at FROM eval WHERE session_id=? AND kind='graduation'"
+                    " ORDER BY rowid DESC LIMIT ?", (sid, limit))]
+
+    def complete_session(self, sid: str, stats: dict, *, basis=None) -> str:
         with self.main:
-            updated = self.main.execute("UPDATE session SET stage='G' WHERE id=? AND stage='F'", (sid,))
-            if updated.rowcount:
-                self.main.execute(
-                    "INSERT INTO eval(id, session_id, kind, body, created_at) VALUES(?,?,?,?,?)",
-                    (nid("e"), sid, "graduation", _json(stats), now()),
-                )
+            self.main.execute("BEGIN IMMEDIATE")
+            stage = self.get_session(sid)["stage"]
+            previous = next(iter(self.graduation_history(sid, 1)), {})
+            if stage == "F":
+                self.main.execute("UPDATE session SET stage='G' WHERE id=?", (sid,))
+            if stage == "F" or (stage == "G" and basis is not None and previous.get("basis") != basis):
+                self._insert_eval(sid, "graduation", {**stats, "basis": basis})
             return self.get_session(sid)["stage"]
 
     def patch_save(self, sid: str, patch: dict) -> dict:
