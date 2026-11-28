@@ -30,7 +30,7 @@ def __getattr__(name):
 
 ROOT = Path(__file__).resolve().parent
 SERVER_NAME = "study-path-engine"
-SERVER_VERSION = "0.0.5-alpha"
+SERVER_VERSION = "0.0.6-alpha"
 MAX_MESSAGE_BYTES = 1_048_576
 MAX_NESTING = 64
 PROTOCOL_VERSION = "2025-11-25"
