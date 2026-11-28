@@ -2,6 +2,8 @@
 
 from io import BytesIO
 import json
+from threading import Event
+from time import monotonic
 from urllib.error import HTTPError
 from unittest import TestCase
 from unittest.mock import patch
@@ -89,3 +91,17 @@ class ProviderTest(TestCase):
             requests = opener.return_value.open.call_args_list
         self.assertEqual((len(starts), result.value["verdict"]), (2, "ok"))
         self.assertEqual(json.loads(requests[1].args[0].data)["text"]["format"]["type"], "json_object")
+
+    def test_header_wait_has_wall_clock_deadline(self):
+        release = Event()
+        model = OpenAIResponses("fixture", "model", timeout=0.06)
+        with patch("learning_web.provider.build_opener") as opener:
+            opener.return_value.open.side_effect = lambda *args, **kwargs: release.wait(2)
+            start = monotonic()
+            try:
+                with self.assertRaises(ToolError) as timeout:
+                    model.generate("answer_review", "instructions", {}, EVALUATION_SCHEMA, max_output_tokens=700)
+                self.assertEqual(timeout.exception.code, "E_MODEL_TIMEOUT")
+                self.assertLess(monotonic() - start, 1)
+            finally:
+                release.set()

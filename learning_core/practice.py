@@ -1,6 +1,10 @@
 """Shared task eligibility, submission and evaluator feedback."""
 
-from coach import Coach
+from coach import Coach, hint_ladder_issue
+from domain_constants import TASK_KINDS
+from lessons import lesson_inventory
+from teaching_policy import lesson_prerequisites, validate_taught_content
+from assessment_policy import check_assessment_tags
 from errors import ToolError
 from .requirements import need, need_session, require_current_plan
 
@@ -92,4 +96,65 @@ def record_feedback(st, args, *, supporting_evidence=None):
         raise ToolError("E_NOTFOUND", str(exc).strip("'\""))
     except ValueError as exc:
         raise ToolError("E_CONFLICT", str(exc))
+    return {"ok": True, **res}
+
+
+def add_task(st, args):
+    sid = need(args, "session_id")
+    need_session(st, sid)
+    node_code = need(args, "node_code")
+    active = st.path_active(sid)
+    spec = (active or {}).get("spec", {})
+    require_current_plan(st, sid, spec)
+    scope = Coach(st).practice_scope(sid, spec)
+    if scope:
+        allowed = scope["review_nodes"] if args.get("kind") == "review" else scope["ready_nodes"]
+        if node_code not in allowed:
+            raise ToolError("E_CONFLICT", "当前可练的能力点：%s，请先读 learning_state" % allowed)
+    profile = spec.get("launch", {}).get("assessment_profile")
+    prompt = need(args, "prompt")
+    check_assessment_tags(profile, args.get("assessment"), prompt)
+    if scope:
+        lessons, _ = lesson_inventory(st, active)
+        validate_taught_content("练习 " + node_code, prompt + "\n" + args.get("ref_answer", ""), args.get("terms", []),
+                               lesson_prerequisites(spec["nodes"], node_code), lessons,
+                               {node["code"]: node["name"] for node in spec["nodes"]})
+    hint_warning = hint_ladder_issue(args.get("hints") or [])
+    task_kind = args.get("task_kind") or "solve"
+    if task_kind not in TASK_KINDS:
+        raise ToolError("E_SCHEMA", "task_kind 只认 %s" % "/".join(TASK_KINDS))
+    samples = args.get("samples", 1)
+    try:
+        res = st.task_add(sid, node_code, need(args, "prompt"),
+                          args.get("kind", "new"), args.get("ref_answer", ""),
+                          args.get("due_at", ""), hints=args.get("hints") or [],
+                          task_kind=task_kind, samples=samples,
+                          est_minutes=float(args.get("est_minutes") or 0), assessment=args.get("assessment"),
+                          verification=args.get("verification"), practice_role=args.get("practice_role", "practice"),
+                          problem_family=args.get("problem_family"), transfer_context=args.get("transfer_context"),
+                          transfer_criterion=args.get("transfer_criterion"))
+    except ValueError as exc:
+        raise ToolError("E_CONFLICT", str(exc))
+    out = {"ok": True, **res}
+    if hint_warning:
+        out["hint_warning"] = hint_warning
+    return out
+
+
+
+def next_hint(st, args):
+    task_id = need(args, "task_id")
+    try:
+        res = Coach(st).hint(task_id)
+    except LookupError as exc:
+        raise ToolError("E_NOTFOUND", str(exc))
+    res["ok"] = True
+    return res
+
+
+
+def week_report(st, args):
+    sid = need(args, "session_id")
+    need_session(st, sid)
+    res = Coach(st).weekly(sid)
     return {"ok": True, **res}

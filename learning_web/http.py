@@ -17,6 +17,8 @@ from .provider import DeepSeekResponses, OpenAIResponses
 
 _MAX_BODY = 65536
 _LOG = logging.getLogger(__name__)
+_ASSETS = {"/": ("index.html", "text/html"), "/app.css": ("app.css", "text/css"),
+           "/app.js": ("app.js", "text/javascript")}
 
 
 def make_server(address, root, credentials, *, provider=None, origins=(), call_limit=25, token_limit=250_000,
@@ -45,6 +47,11 @@ def make_server(address, root, credentials, *, provider=None, origins=(), call_l
         def log_error(self, *_args):
             pass
 
+        def _origin_allowed(self, origin):
+            scheme = "https" if tls_context else "http"
+            port = self.server.server_port
+            return origin in origins or origin in (f"{scheme}://127.0.0.1:{port}", f"{scheme}://localhost:{port}")
+
         def _response(self, status, result=None):
             body = json.dumps(result, ensure_ascii=False).encode() if result is not None else b""
             self.send_response(status)
@@ -52,8 +59,10 @@ def make_server(address, root, credentials, *, provider=None, origins=(), call_l
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Vary", "Origin")
+            if result and result.get("code") == "E_MODEL_BUSY":
+                self.send_header("Retry-After", str(result["retry_after_s"]))
             origin = self.headers.get("Origin")
-            if origin and origin in origins:
+            if origin and self._origin_allowed(origin):
                 self.send_header("Access-Control-Allow-Origin", origin)
                 self.send_header("Access-Control-Allow-Methods", "POST, OPTIONS")
                 self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type, Idempotency-Key")
@@ -61,13 +70,30 @@ def make_server(address, root, credentials, *, provider=None, origins=(), call_l
             if body:
                 self.wfile.write(body)
 
+        def do_GET(self):
+            asset = _ASSETS.get(self.path)
+            if not asset:
+                return self._response(404, {"code": "E_NOTFOUND"})
+            name, mime = asset
+            body = (Path(__file__).resolve().parent / "static" / name).read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", mime + "; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; "
+                             "connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
+            self.end_headers()
+            self.wfile.write(body)
+
         def do_OPTIONS(self):
-            allowed = self.headers.get("Origin") in origins
+            allowed = self._origin_allowed(self.headers.get("Origin"))
             self._response(204 if allowed else 403)
 
         def do_POST(self):
             origin = self.headers.get("Origin")
-            if origin and origin not in origins:
+            if origin and not self._origin_allowed(origin):
                 return self._response(403, {"code": "E_ORIGIN"})
             supplied = self.headers.get("Authorization", "").removeprefix("Bearer ")
             if supplied == self.headers.get("Authorization", "") or not supplied.isascii():

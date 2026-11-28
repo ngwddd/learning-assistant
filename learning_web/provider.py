@@ -2,6 +2,8 @@
 
 from dataclasses import dataclass
 import json
+from queue import Empty, Queue
+from threading import Thread
 import socket
 import time
 from typing import Protocol
@@ -31,6 +33,12 @@ class ModelProvider(Protocol):
 class _NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
+
+
+class _HTTPFailure(Exception):
+    def __init__(self, code, body):
+        self.code = code
+        self.body = body
 
 
 class OpenAIResponses:
@@ -88,24 +96,9 @@ class OpenAIResponses:
                 if remaining <= 0:
                     self._timeout()
             try:
-                with opener.open(request, timeout=remaining) as response:
-                    if hasattr(response, "read1"):
-                        content = bytearray()
-                        while chunk := response.read1(16384):
-                            content.extend(chunk)
-                            if time.monotonic() >= deadline:
-                                self._timeout()
-                            if len(content) > 4_194_304:
-                                raise ToolError("E_MODEL_OUTPUT", "模型响应超过可读取大小")
-                        reply = json.loads(content)
-                    else:
-                        reply = json.load(response)
-                    if time.monotonic() >= deadline:
-                        self._timeout()
-                    return reply, response.headers.get("x-request-id", "")
-            except HTTPError as error:
-                with error:
-                    usage_error = error.read(16384) if error.code == 429 else b""
+                return self._exchange(opener, request, deadline, remaining)
+            except _HTTPFailure as error:
+                usage_error = error.body
                 if b'insufficient_quota' in usage_error or error.code == 402:
                     raise ToolError("E_MODEL_QUOTA", "模型项目余额或用量配额不足") from None
                 if error.code in (401, 403):
@@ -125,6 +118,47 @@ class OpenAIResponses:
                 raise ToolError("E_MODEL_UPSTREAM", "无法连接模型服务") from None
             except (ValueError, UnicodeError):
                 raise ToolError("E_MODEL_OUTPUT", "模型响应格式无效") from None
+
+    def _exchange(self, opener, request, deadline, remaining):
+        # Enforce the caller's wall-clock deadline even during DNS, TLS and slow headers.
+        # The in-flight provider request may still be billable after the caller stops waiting.
+        result = Queue(maxsize=1)
+
+        def receive():
+            try:
+                with opener.open(request, timeout=remaining) as response:
+                    if hasattr(response, "read1"):
+                        content = bytearray()
+                        while chunk := response.read1(16384):
+                            content.extend(chunk)
+                            if time.monotonic() >= deadline:
+                                self._timeout()
+                            if len(content) > 4_194_304:
+                                raise ToolError("E_MODEL_OUTPUT", "模型响应超过可读取大小")
+                        reply = json.loads(content)
+                    else:
+                        reply = json.load(response)
+                    result.put((True, (reply, response.headers.get("x-request-id", ""))))
+            except HTTPError as error:
+                try:
+                    with error:
+                        body = error.read(16384) if error.code == 429 else b""
+                    result.put((False, _HTTPFailure(error.code, body)))
+                except Exception as read_error:
+                    result.put((False, read_error))
+            except Exception as error:
+                result.put((False, error))
+
+        Thread(target=receive, daemon=True).start()
+        try:
+            success, value = result.get(timeout=max(0, deadline - time.monotonic()))
+        except Empty:
+            self._timeout()
+        if time.monotonic() >= deadline:
+            self._timeout()
+        if not success:
+            raise value
+        return value
 
     @staticmethod
     def _timeout():

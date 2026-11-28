@@ -7,6 +7,9 @@ def _pick(value, fields):
 
 def lesson(value):
     result = _pick(value, "node_code path_id code name minutes explanation terms resource_ids completed")
+    for key in ("terms", "resource_ids"):
+        if key in result:
+            result[key] = _strings(result[key])
     if value.get("example"):
         result["example"] = _pick(value["example"], "prompt walkthrough")
     return result
@@ -17,15 +20,19 @@ def _path(value):
     spec = value.get("spec")
     if spec:
         goal = _pick(spec.get("goal", {}), "terminal deadline hours_week")
-        result["spec"] = {"goal": goal, "edges": spec["edges"],
-                          "nodes": [_pick(row, "code name desc requires hours band") for row in spec["nodes"]],
-                          "bands": [_pick(row, "code name nodes hours") for row in spec["bands"]],
-                          "out_of_scope": spec.get("out_of_scope", [])}
+        result["spec"] = {"goal": goal, "edges": [edge for edge in spec["edges"] if isinstance(edge, list)
+                                                 and len(edge) == 2 and len(_strings(edge)) == 2],
+                          "nodes": [{**_pick(row, "code name desc hours band"), "requires": _strings(row.get("requires", []))}
+                                    for row in spec["nodes"]],
+                          "bands": [{**_pick(row, "code name hours"), "nodes": _strings(row.get("nodes", []))}
+                                    for row in spec["bands"]],
+                          "out_of_scope": _strings(spec.get("out_of_scope", []))}
     return result
 
 
 def _day(value):
-    return {**_pick(value, "ok minutes estimated_minutes remaining_daily_minutes quota next_action warnings"),
+    return {**_pick(value, "ok minutes estimated_minutes remaining_daily_minutes quota next_action"),
+            "warnings": _strings(value.get("warnings", [])),
             "tasks": [_pick(t, "id node_code prompt task_kind verification_type due_at") for t in value.get("tasks", [])],
             "lessons": [lesson(row) for row in value.get("lessons", [])]}
 
@@ -44,7 +51,10 @@ def _state(value):
     if value.get("graduation_validity"):
         result["graduation_validity"] = _pick(value["graduation_validity"], "status")
     if value.get("practice"):
-        result["practice"] = _pick(value["practice"], "band_code ready_nodes review_nodes complete checkpoint_ready")
+        practice = value["practice"]
+        result["practice"] = {**_pick(practice, "band_code complete checkpoint_ready"),
+                              "ready_nodes": _strings(practice.get("ready_nodes", [])),
+                              "review_nodes": _strings(practice.get("review_nodes", []))}
     if value.get("current_stage"):
         result["current_stage"] = _pick(value["current_stage"], "code name")
     if value.get("ready_nodes"):
@@ -64,6 +74,12 @@ def _state(value):
 
 
 def public_result(route, value):
+    if route.startswith(("knowledge/", "memory/")) or route in {
+        "learning/next_exercise", "learning/hint", "learning/gate", "learning/sources",
+        "learning/week", "learning/checkpoint", "learning/graduate", "plans/history",
+        "plans/replan", "plans/restore_preview", "plans/apply_replan", "plans/cancel_replan",
+    }:
+        return _phase2(route, value)
     if route == "learning/state":
         return _state(value)
     if route == "learning/day":
@@ -77,12 +93,63 @@ def public_result(route, value):
         return {**_pick(value, "ok stage version path_id status reused"),
                 "path": _path(value["path"]), "first_session": _day(value["first_session"])}
     if route == "plans/generate":
-        return {**_pick(value, "draft_id usage"),
-                "preview": _pick(value["preview"], "ok preview bands current_version warnings"),
-                "outline": [_pick(row, "name skills") for row in value["outline"]]}
+        return {**_pick(value, "draft_id"), "usage": _usage(value.get("usage", {})),
+                "preview": {**_pick(value["preview"], "ok preview bands current_version"),
+                            "warnings": _strings(value["preview"].get("warnings", []))},
+                 "outline": [{"name": row["name"], "skills": _strings(row["skills"])} for row in value["outline"]],
+                **({"alignment_usage": _usage(value["alignment_usage"])} if value.get("alignment_usage") else {})}
     if route == "goals/confirm":
         return {**_pick(value, "ok stage"), "goal": _pick(value["goal"], "session_id terminal hours_week stage")}
     if route == "goals/open":
         return _pick(value, "ok session_id stage note")
-    return _pick(value, "ok attempt_id result verdict judge assurance evidence review_status next_action "
-                        "review_interval_days reason revision_id checks_total usage")
+    result = _pick(value, "ok attempt_id result verdict judge assurance evidence review_status next_action "
+                          "review_interval_days reason revision_id checks_total")
+    if "usage" in value:
+        result["usage"] = _usage(value["usage"])
+    return result
+
+
+def _strings(items):
+    return [item for item in items if isinstance(item, str)]
+
+
+def _usage(value):
+    return _pick(value, "run_id input_tokens output_tokens requests estimated_unobserved_tokens "
+                        "cost_usd_estimate final_response_cost_usd_estimate")
+
+
+def _phase2(route, value):
+    info = _pick(value, "ok stage path_id version status complete draft_id base_version expires cancelled "
+                        "task_id hint text label exhausted level answer source_status revision_id assessment_origin")
+    for key in ("usage", "alignment_usage"):
+        if key in value:
+            info[key] = _usage(value[key])
+    if "versions" in value:
+        info["versions"] = [_pick(row, "path_id version status created_at") for row in value["versions"]]
+    if "followups" in value:
+        info["followups"] = _strings(value["followups"])[:3]
+    if "sources" in value:
+        info["sources"] = [_pick(row, "title locator url verified_at status") for row in value["sources"]]
+    if "cards" in value:
+        info["cards"] = [_pick(row, "id front back") for row in value["cards"]]
+    if route == "memory/save":
+        info.update(_pick(value, "id front back"))
+    if "diff" in value:
+        diff = value["diff"]
+        info["diff"] = {"kept": _strings(diff["kept"]), "removed": _strings(diff["removed"]),
+                        "added": [_pick(row, "code name") for row in diff["added"]],
+                        "remaining_minutes_delta": diff["remaining_minutes_delta"]}
+    if value.get("band"):
+        info["band"] = _pick(value["band"], "code name")
+    if value.get("checkpoint"):
+        check = value["checkpoint"]
+        info["checkpoint"] = {**_pick(check, "task minutes retest_minutes"),
+                              "criteria": [_pick(row, "id text detect criterion kind") for row in check.get("criteria", [])]}
+    if "checkpoint_results" in value:
+        info["checkpoint_results"] = {key: _pick(row, "status original_status recorded_at assessment_origin")
+                                      for key, row in value["checkpoint_results"].items()}
+    if "stats" in value:
+        info["stats"] = _pick(value["stats"], "attempts ok total clean verified pending_judge")
+    if "graduation_validity" in value:
+        info["graduation_validity"] = _pick(value["graduation_validity"], "status")
+    return info

@@ -1,0 +1,201 @@
+"""Phase 2 workflow and regression tests through the authenticated HTTP API."""
+
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from copy import deepcopy
+from decimal import Decimal
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Event
+import unittest
+
+from errors import ToolError
+from learning_web.application import Application
+from learning_web.provider import Generation
+from store import Store
+from tests.test_phase1_http import FixtureModel, running
+
+
+class WebModel(FixtureModel):
+    aligned = True
+    exercise_no = 0
+
+    def generate(self, task, instructions, context, schema, *, max_output_tokens, on_request=None):
+        if task in ("course_plan", "replan_segment"):
+            sample = super().generate(task, instructions, context, schema,
+                                      max_output_tokens=max_output_tokens, on_request=on_request)
+            value = deepcopy(sample.value)
+            if task == "replan_segment":
+                value["bands"][0]["name"] = "应用：核对月度账单"
+            else:
+                base = value["bands"][0]
+                for n, title, dependency in ((2, "按类别核对支出", "n01"), (3, "整理季度记录", "n02"),
+                                              (4, "识别记录格式", "n02")):
+                    added = deepcopy(base)
+                    added["name"] = title
+                    added["skills"][0].update(code=f"n0{n}", name=title, requires=[dependency])
+                    value["bands"].append(added)
+            return Generation(value, "fixture", 100, 180)
+        if on_request:
+            on_request()
+        if task == "practice_alignment":
+            value = {"aligned": self.aligned, "reason": "以本节实际知识点核对题目"}
+        elif task == "practice_question":
+            self.exercise_no += 1
+            labels = ("图书与便当", "车费与文具", "衣物与打印")
+            value = {"prompt": f"整理{labels[self.exercise_no - 1]}两笔独立支出，分别是7元和8元，合计多少？",
+                     "reference": "两项相加得到十五元", "hints": ["找出两笔金额", "分别列出两项", "合计后核对"],
+                     "minutes": 2, "answer_type": "numeric", "expected": "15"}
+        elif task == "checkpoint_review":
+            value = {"results": [{"id": item["id"], "status": "pass", "evidence": "按固定判据对照了两笔独立费用"}
+                                  for item in context["criteria"]]}
+        else:
+            value = {"answer": "二细和三细的名称通常描述粗细分级。", "followups": ["为什么各店叫法不同？"]}
+        return Generation(value, "fixture", 75, 40)
+
+
+def expect(call, route, body, expected=200, **kwargs):
+    status, value = call(route, body, **kwargs)
+    if status != expected:
+        raise AssertionError((route, status, value))
+    return value
+
+
+def create(call):
+    sid = expect(call, "goals/open", {"raw_goal": "学习记账"})["session_id"]
+    scope = {"session_id": sid}
+    expect(call, "goals/confirm", {**scope, "terminal": "做出可核对的账单", "hours_week": 2})
+    draft = expect(call, "plans/generate", scope)
+    path = expect(call, "plans/publish", {"draft_id": draft["draft_id"]})
+    return scope, path
+
+
+class Phase2Test(unittest.TestCase):
+    def test_replanning_preserves_two_completed_chapters_and_sibling_pending_task(self):
+        with TemporaryDirectory() as root, running(root, WebModel()) as call:
+            scope, initial = create(call)
+            sid = scope["session_id"]
+            original = initial["first_session"]["tasks"][0]["id"]
+            first_attempts = []
+            for index in (1, 2):
+                code = f"n0{index}"
+                expect(call, "learning/lesson", {**scope, "node_code": code, "completed": True})
+                ids = [original] if index == 1 else []
+                for _ in range(2 - len(ids)):
+                    ids.append(expect(call, "learning/next_exercise", {**scope, "node_code": code})["task_id"])
+                for tid in ids:
+                    submitted = expect(call, "learning/submit", {**scope, "task_id": tid, "answer": "15"})
+                    self.assertEqual(submitted["assurance"], "deterministic")
+                    first_attempts.append(submitted["attempt_id"])
+                gate = expect(call, "learning/gate", scope)
+                self.assertEqual(gate["band"]["code"], f"B{index}")
+                checked = expect(call, "learning/checkpoint", {**scope, "band_code": f"B{index}",
+                                 "submission": "我已分两行保存书籍和交通费，并逐笔核对实际金额。"})
+                self.assertEqual((checked["status"], checked["assessment_origin"]), ("pass", "model_review"))
+            with closing(Store(Path(root) / "alpha")) as store:
+                untouched = store.task_add(sid, "n04", "旧课程的格式识别题")["task_id"]
+                replaced = store.task_add(sid, "n03", "旧课程的季度辨析题")["task_id"]
+                checks = store.checkpoint_results(sid, initial["path_id"])
+            body = {**scope, "after_band": "B2", "band_codes": ["B3"], "instruction": "改成月度账单实战"}
+            stale = expect(call, "plans/replan", body)
+            with closing(Store(Path(root) / "alpha")) as store:
+                store.task_add(sid, "n04", "其他设备新增的格式辨认练习")
+            stale_result = expect(call, "plans/apply_replan", {"draft_id": stale["draft_id"]}, 409)
+            self.assertEqual(stale_result["code"], "E_CONFLICT")
+            new = expect(call, "plans/replan", body)
+            self.assertEqual(new["diff"]["kept"], ["B1", "B2", "B4"])
+            self.assertEqual(new["diff"]["removed"], ["B3"])
+            req = {"draft_id": new["draft_id"]}
+            other = expect(call, "plans/apply_replan", req, 404, token="beta")
+            self.assertEqual(other["code"], "E_NOTFOUND")
+            applied = expect(call, "plans/apply_replan", req, key="apply-once")
+            self.assertEqual(applied, expect(call, "plans/apply_replan", req, key="apply-once"))
+            state = expect(call, "learning/state", scope)
+            self.assertEqual(state["path"]["version"], 2)
+            self.assertEqual([item["code"] for item in state["path"]["spec"]["bands"]], ["B1", "B2", "B5", "B4"])
+            with closing(Store(Path(root) / "alpha")) as store:
+                self.assertEqual(store.get_task(untouched)["state"], "pending")
+                self.assertEqual(store.get_task(replaced)["state"], "archived")
+                self.assertEqual([row["id"] for row in store.attempts(sid)], first_attempts)
+                latest = store.checkpoint_results(sid, applied["path_id"])
+                self.assertEqual(latest["B1"]["inherited_from"], checks["B1"]["eval_id"])
+                self.assertEqual(latest["B2"]["practice_evidence"], checks["B2"]["practice_evidence"])
+                snapshot = store.snapshot()
+                self.assertEqual(store.restore(snapshot["snapshot"])["scope"], "main")
+            restore = expect(call, "plans/restore_preview", {**scope, "version": 1})
+            cancelled = expect(call, "plans/cancel_replan", {"draft_id": restore["draft_id"]})
+            self.assertTrue(cancelled["cancelled"])
+            self.assertEqual(expect(call, "learning/state", scope)["path"]["version"], 2)
+            restore = expect(call, "plans/restore_preview", {**scope, "version": 1})
+            expect(call, "plans/apply_replan", {"draft_id": restore["draft_id"]})
+            history = expect(call, "plans/history", scope)
+            self.assertEqual([row["version"] for row in history["versions"]], [3, 2, 1])
+
+    def test_bad_alignment_refuses_draft_and_knowledge_does_not_open_course(self):
+        model = WebModel()
+        model.aligned = False
+        with TemporaryDirectory() as root, running(root, model) as call:
+            answer = expect(call, "knowledge/answer", {"question": "二细和三细有什么区别？"})
+            self.assertEqual(answer["source_status"], "unverified")
+            self.assertEqual(expect(call, "learning/state", {})["sessions"], [])
+            saved = expect(call, "memory/save", {"front": "二细", "back": answer["answer"]})
+            self.assertEqual(expect(call, "memory/list", {})["cards"][0], saved)
+            self.assertEqual(expect(call, "memory/list", {}, token="beta")["cards"], [])
+            sid = expect(call, "goals/open", {"raw_goal": "极限的定义"})["session_id"]
+            scope = {"session_id": sid}
+            expect(call, "goals/confirm", {**scope, "terminal": "学会极限定义"})
+            refused = expect(call, "plans/generate", scope, 422)
+            self.assertEqual(refused["code"], "E_EXERCISE_ALIGNMENT")
+            self.assertIsNone(expect(call, "learning/state", scope)["path"])
+
+    def test_restoring_old_snapshot_does_not_reset_meter(self):
+        with TemporaryDirectory() as root:
+            app = Application(root, WebModel(), call_limit=1)
+            with closing(Store(root)) as store:
+                snapshot = store.snapshot()["snapshot"]
+            app.execute("knowledge/answer", {"question": "二细是什么？"}, "one")
+            with closing(Store(root)) as store:
+                store.restore(snapshot)
+            with self.assertRaises(ToolError) as blocked:
+                app.execute("knowledge/answer", {"question": "三细是什么？"}, "two")
+            self.assertEqual(blocked.exception.code, "E_MODEL_BUDGET")
+
+    def test_busy_model_status_and_replay_without_second_supplier_call(self):
+        entered = Event()
+        released = Event()
+
+        class SlowModel(WebModel):
+            def generate(self, *args, **options):
+                entered.set()
+                if not released.wait(4):
+                    raise TimeoutError()
+                return super().generate(*args, **options)
+
+        with TemporaryDirectory() as root, running(root, SlowModel()) as call, ThreadPoolExecutor(1) as pool:
+            args = {"question": "有什么区别？"}
+            request = pool.submit(call, "knowledge/answer", args, key="same")
+            try:
+                self.assertTrue(entered.wait(2))
+                busy = expect(call, "knowledge/answer", args, 409, key="same")
+                self.assertEqual((busy["code"], busy["status"]), ("E_MODEL_BUSY", "processing"))
+            finally:
+                released.set()
+            status, data = request.result(timeout=5)
+            self.assertEqual(status, 200)
+            self.assertEqual(expect(call, "knowledge/answer", args, key="same"), data)
+            with closing(Store(Path(root) / "alpha")) as store:
+                self.assertEqual(store.main.execute("SELECT SUM(requests) FROM web_model_run").fetchone()[0], 1)
+
+    def test_retry_usage_estimates_separate_unobserved_requests(self):
+        class RetryingModel(WebModel):
+            def generate(self, *args, **options):
+                options["on_request"]()
+                return super().generate(*args, **options)
+
+        with TemporaryDirectory() as root:
+            app = Application(root, RetryingModel(), prices=(Decimal("0.3"), Decimal("1.2")))
+            _, answer = app.execute("knowledge/answer", {"question": "回归用量"}, "usage")
+            usage = answer["usage"]
+            self.assertEqual(usage["requests"], 2)
+            self.assertGreater(usage["estimated_unobserved_tokens"], 0)
+            self.assertGreater(Decimal(usage["cost_usd_estimate"]), Decimal(usage["final_response_cost_usd_estimate"]))

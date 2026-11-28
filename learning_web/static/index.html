@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>学习助手</title>
+<link rel="stylesheet" href="/app.css">
+<script defer src="/app.js"></script>
+</head>
+<body>
+<header class="site-header">
+  <a href="/" class="brand">学习助手</a>
+  <div class="header-actions"><button type="button" id="theme" class="quiet">深色</button>
+  <button type="button" id="connect" class="quiet">连接工作区</button></div>
+</header>
+<main class="layout">
+  <section class="hero" aria-labelledby="main-title">
+    <h1 id="main-title">今天想学什么？</h1>
+    <div class="modes" role="group" aria-label="学习方式">
+      <button type="button" data-mode="answer" aria-pressed="true">了解</button>
+      <button type="button" data-mode="explore" aria-pressed="false">探索</button>
+      <button type="button" data-mode="learn" aria-pressed="false">学会</button>
+      <button type="button" data-mode="memory" aria-pressed="false">记住</button>
+    </div>
+    <form id="entry" class="entry">
+      <label class="sr-only" for="question">问题、学习目标或记忆卡片</label>
+      <textarea id="question" rows="3" required placeholder="例如，二细和三细有什么区别？"></textarea>
+      <label id="material-row" hidden>学习资料<textarea id="materials" rows="2" maxlength="3000" placeholder="粘贴相关资料片段"></textarea></label>
+      <div class="entry-actions"><button type="submit" id="go">获取答案</button></div>
+    </form>
+    <p id="status" class="status" role="status" aria-live="polite"></p>
+    <section id="result" aria-label="学习内容" class="result" hidden></section>
+  </section>
+  <aside class="sidebar" aria-label="学习记录">
+    <section>
+      <div class="section-heading"><h2>最近学习</h2><button id="refresh" type="button" class="quiet">刷新</button></div>
+      <ul id="recent" class="plain-list"></ul>
+    </section>
+    <section>
+      <div class="section-heading"><h2>记忆卡片</h2><button id="cards" type="button" class="quiet">查看</button></div>
+      <ul id="memory-list" class="plain-list"></ul>
+    </section>
+  </aside>
+</main>
+<dialog id="access-dialog" aria-labelledby="access-title">
+  <form id="access-form">
+    <h2 id="access-title">连接工作区</h2>
+    <label for="token">工作区访问令牌</label>
+    <input id="token" type="password" autocomplete="off" spellcheck="false" required>
+    <div class="button-row"><button type="button" id="cancel-access" class="quiet">取消</button><button type="submit">连接</button></div>
+  </form>
+</dialog>
+</body>
+</html>

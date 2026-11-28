@@ -60,6 +60,11 @@ def main():
             start = process.stdout.readline().strip()
             assert start.startswith("Study Path HTTP on http://127.0.0.1:"), start
             prefix = start.removeprefix("Study Path HTTP on ")
+            with urlopen(prefix + "/", timeout=10) as page:
+                assert "学习助手" in page.read().decode("utf-8")
+                assert "connect-src 'self'" in page.headers["Content-Security-Policy"]
+            with urlopen(prefix + "/app.js", timeout=10) as script:
+                assert b"plans/apply_replan" in script.read()
             request = Request(prefix + "/v1/goals/open", data=b'{"raw_goal":"Verify installed service"}',
                               headers={"Content-Type": "application/json", "Authorization": "Bearer " + token,
                                        "Idempotency-Key": "wheel-smoke-goal"})

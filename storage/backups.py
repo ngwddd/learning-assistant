@@ -70,6 +70,8 @@ class BackupRecords:
                     reference.executescript(ddl)
                     migrate(reference)
                     _check_database(candidate, _tables(reference), reference)
+                    if scope == "main":
+                        self._preserve_model_usage(candidate)
                     recovery = self.snapshot(scope)["snapshot"]
                     # SQLite commits the destination only when the backup completes.
                     candidate.backup(target)
@@ -79,6 +81,19 @@ class BackupRecords:
         if repaired:
             result["legacy_orphans_removed"] = repaired
         return result
+
+    def _preserve_model_usage(self, candidate):
+        # The provider has already accepted these requests, independent of course history.
+        rows = self.main.execute("SELECT * FROM web_model_run").fetchall()
+        fields = ("id", "task", "provider", "model", "prompt_version", "schema_version", "status",
+                  "reserved_tokens", "request_id", "elapsed_ms", "input_tokens", "output_tokens", "requests",
+                  "cost_usd_estimate")
+        columns = ",".join(fields)
+        placeholders = ",".join("?" for _ in fields)
+        with candidate:
+            candidate.executemany(
+                f"INSERT OR REPLACE INTO web_model_run ({columns}) VALUES ({placeholders})",
+                (tuple(row[field] for field in fields) for row in rows))
 
     def table_names(self, scope: str = "main"):
         conn = self.main if scope == "main" else self.tpl
@@ -209,6 +224,12 @@ def _check_event_references(conn):
             if kind == "checkpoint":
                 _check_practice_evidence(body, sid, attempts)
                 _check_checkpoint_artifacts(body, sid, artifacts)
+                if body.get("inherited_from"):
+                    _, kind, origin = _require_owned(events, body["inherited_from"], sid, "继承的阶段检查")
+                    if (kind != "checkpoint" or origin.get("path_id") == path_id
+                            or origin.get("band_code") != band or origin.get("status") != "pass"
+                            or origin.get("practice_evidence") != body.get("practice_evidence")):
+                        raise ValueError("快照含不一致的阶段继承依据")
             elif kind == "checkpoint_review":
                 _require_checkpoint(events, body.get("checkpoint_id"), sid, path_id, band)
                 attempt_id = body.get("attempt_id")
