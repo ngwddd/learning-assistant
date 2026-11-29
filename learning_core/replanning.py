@@ -36,7 +36,8 @@ def compare_history(store, sid, older, newer):
             raise ToolError("E_NOTFOUND", "课程版本不存在")
         spec = _load(row["spec"], {})
         return {"path_id": row["id"], "version": version, "state": row["status"],
-                "nodes": [{key: node[key] for key in ("code", "name", "band", "requires") if key in node}
+                "nodes": [{**{key: node[key] for key in ("code", "name", "desc", "band", "requires") if key in node},
+                           "lesson_digest": sha256(_json(spec.get("lessons", {}).get(node["code"])).encode()).hexdigest()}
                           for node in spec["nodes"]],
                 "checks": {code: {"recorded_status": value.get("original_status", value["status"]),
                                   "current_status": value["status"]}

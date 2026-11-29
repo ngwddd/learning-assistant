@@ -260,7 +260,6 @@ class LearningProgress:
                     context = record["task_problem_context"]
                     if record["task_practice_role"] != "transfer":
                         repeated = record
-                        transferred = None
                         setback = None
                     elif (repeated and has_observation(context.get("transfer_criterion"))
                           and changed_context(context, [repeated["task_problem_context"]])):

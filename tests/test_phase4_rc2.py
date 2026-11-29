@@ -129,8 +129,12 @@ class Phase4RC2(TestCase):
 
         class ProfessionalModel(ReviewModel):
             fail_review = False
+            fail_next_answer = False
 
             def generate(self, task, instructions, context, schema, **options):
+                if task == "answer_review" and self.fail_next_answer:
+                    options["on_request"]()
+                    return Generation({"verdict": "fail", "reason": "未提交能覆盖新情境的完整推导。"}, "fixture", 15, 20)
                 if task in ("practice_question", "transfer_question"):
                     options["on_request"]()
                     previous = context["assessment_purpose"] != "transfer"
@@ -147,7 +151,8 @@ class Phase4RC2(TestCase):
 
         clock = datetime(2026, 1, 2, 8)
         with TemporaryDirectory() as root, patch("learning_clock.current", return_value=clock) as timer:
-            app = Application(root, ProfessionalModel())
+            model = ProfessionalModel()
+            app = Application(root, model)
             sid = seed(root, "数学：严格证明数列 1/n 的极限")
             scope = {"session_id": sid}
             node = {**scope, "node_code": "n01"}
@@ -195,3 +200,13 @@ class Phase4RC2(TestCase):
                 self.assertEqual((lower["status"], lower["assessment_outcome"]), ("delayed", "needs_practice"))
                 self.assertEqual(lower["professional_evidence"]["reassessment_attempt_id"], transfer["id"])
             self.assertEqual(post("agenda/today", {})["scheduled"][0]["purpose"], "transfer")
+
+            with app.store() as store:
+                store.judge_answer(transfer["task_id"], "ok", "已核对完整作答覆盖指定新情境。", human=True)
+            timer.return_value += timedelta(days=30)
+            model.fail_next_answer = True
+            complete("subsequent-review")
+            with app.store() as store:
+                current = Coach(store).mastery(sid, store.path_active(sid)["spec"])["n01"]
+                self.assertEqual((current["status"], current["assessment_outcome"]), ("initial", "needs_practice"))
+            self.assertEqual(post("agenda/today", {})["scheduled"][0]["purpose"], "delayed")

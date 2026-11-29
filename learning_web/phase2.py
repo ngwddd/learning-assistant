@@ -321,6 +321,8 @@ def prepare_model(app, route, args):
                 and row["task_problem_context"].get("problem_family") == "web_learning_objective"
                 for row in store.attempts(sid)))
             method_state = method_execution.course_evidence(store, sid, active, {node["code"]}).get(node["code"], {})
+            if kind == "review" and method_state.get("verified_at"):
+                professional_id = professional_id or method_state["review_id"]
             purpose = ("transfer_preparation" if transfer and not transfer_ready else target.get(
                 "purpose", "delayed" if kind == "review" and method_state.get("verified_at") else "normal"))
             transfer = transfer_ready
