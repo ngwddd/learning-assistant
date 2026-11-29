@@ -193,7 +193,9 @@ class LearningProgress:
                 for attempt in attempts[1:]:
                     context = attempt["task_problem_context"]
                     if (delayed and attempt["task_practice_role"] == "transfer"
-                            and has_answer(attempt.get("answer")) and has_observation(context.get("transfer_criterion"))
+                            and attempt.get("evidence") in ("judged", "human_review", "coach_judged")
+                            and (has_observation(attempt.get("answer")) or attempt.get("transfer_support"))
+                            and has_observation(context.get("transfer_criterion"))
                             and changed_context(context, practice_contexts)):
                         status = "transfer"
                         break

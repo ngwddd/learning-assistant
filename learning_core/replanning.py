@@ -9,8 +9,9 @@ from path_compiler import compile_path
 from planner import build_plan
 from planning_workflow import _current_assessment_research
 from storage.common import _json, _load
-from storage.history import path_versions, reusable_checkpoints
+from storage.history import path_versions, reusable_checkpoints, reusable_manual_passes
 from study_schedule import course_timing, planned_minutes
+from .domain import profile, research_excerpts, strategies
 from .requirements import need_session, require_current_plan
 
 
@@ -48,11 +49,13 @@ def model_context(store, sid, active, anchor, chosen, instruction):
     overrides, read = store.lesson_snapshot(sid, active["id"])
     lessons = {**spec.get("lessons", {}), **overrides}
     preferred = sorted(spec["nodes"], key=lambda item: item["band"] != anchor)
+    node_methods = strategies(store, sid, goal, preferred[:36])
     nodes = [{
         "id": node["code"], "band": node["band"], "ability": node["name"][:160],
         "practice": node.get("desc", "")[:220], "prerequisites": node["requires"],
         "read": node["code"] in read, "mastery": mastery.get(node["code"], {}).get("status", "unassessed"),
         "successful_independent_tasks": mastery.get(node["code"], {}).get("independent_tasks", 0),
+        "method": node_methods[node["code"]]["method"],
         "lesson_summary": lessons.get(node["code"], {}).get("explanation", "")[:240],
     } for node in preferred[:36]]
     weak = [{"node": row["node_code"], "result": row["result"], "question": row["task_prompt"][:180],
@@ -70,13 +73,14 @@ def model_context(store, sid, active, anchor, chosen, instruction):
     return {"goal": {"terminal": goal["terminal"], "deadline": goal["deadline"], "hours_per_week": goal["hours_week"]},
             "constraints": {key: constraints[key] for key in ("daily_minutes", "daily_cap_min", "baseline",
                                                                "required_mastery") if key in constraints},
-            "anchor": anchor, "instruction": instruction,
+            "anchor": anchor, "instruction": instruction, "domain_strategy": profile(goal),
             "scope": [{"code": band["code"], "name": band["name"], "replace": band["code"] in chosen,
                        "checkpoint_closed": band["code"] in closed, "criterion": band["gate"].get("rubric", [])[:4]}
                       for band in spec["bands"]],
             "nodes": nodes, "omitted_node_count": max(0, len(preferred) - len(nodes)), "recent_gaps": weak,
             "remaining_minutes": _estimate_remaining(spec["bands"], closed), "remaining_checkpoint_minutes": check_minutes,
-            "sources": research[:5], "teaching_mode": spec["launch"].get("teaching_mode", "guided")}
+            "sources": research[:5], "domain_research": research_excerpts(store, sid, active["id"]),
+            "teaching_mode": spec["launch"].get("teaching_mode", "guided")}
 
 
 def active_plan(store, sid):
@@ -196,12 +200,14 @@ def prepare(store, sid, active, spec, *, reason, historical=False):
     candidates = [band["code"] for band in spec["bands"]] if historical else kept
     inherited, review = reusable_checkpoints(store, sid, spec, sources, candidates, historical=historical)
     closed = Coach(store)._closed_bands(sid, active)
-    new_closed = set(inherited) | (closed & set(kept))
+    manual = reusable_manual_passes(store, sid, spec, sources, candidates, review)
+    new_closed = set(inherited) | set(manual) | (closed & set(kept))
     new_closed.difference_update(review)
     before_remaining = _estimate_remaining(current["bands"], closed)
     after_remaining = _estimate_remaining(spec["bands"], new_closed)
     paths.update(remaining_minutes_delta=after_remaining-before_remaining, before_remaining=before_remaining,
-                 after_remaining=after_remaining, recovered_evidence=list(inherited), recheck=review,
+                 after_remaining=after_remaining, recovered_evidence=list(dict.fromkeys([*inherited, *manual])),
+                 recheck=list(review), recheck_details=list(review.values()),
                  completed_kept=[code for code in kept if code in new_closed],
                  removed_details=[{"code": code, "name": before[code]["name"]} for code in paths["removed"]],
                  kept_details=[{"code": code, "name": before[code]["name"]} for code in kept],

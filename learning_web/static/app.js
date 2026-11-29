@@ -1,7 +1,8 @@
 "use strict";
 
 const $ = selector => document.querySelector(selector);
-const state = {mode: "auto", session: null, token: sessionStorage.getItem("study-access") || ""};
+const state = {mode: "auto", session: null, token: sessionStorage.getItem("study-access") || "",
+  workspace: new AbortController(), sessionKey: null};
 const result = $("#result");
 const status = $("#status");
 
@@ -15,7 +16,10 @@ function node(tag, text = "", className = "") {
 function button(text, action, primary = false) {
   const element = node("button", text, primary ? "" : "quiet");
   element.type = "button";
-  element.addEventListener("click", () => perform(action, element));
+  const workspace = state.workspace;
+  element.addEventListener("click", () => {
+    if (workspace === state.workspace) perform(action, element);
+  });
   return element;
 }
 
@@ -41,19 +45,30 @@ async function api(path, data = {}, signal, logicalId) {
     $("#access-dialog").showModal();
     throw new Error("请先连接工作区");
   }
-  const token = state.token;
+  const {token, workspace} = state;
   const handle = await requestKey(path, data, token, logicalId);
-  if (state.token !== token) throw new Error("工作区已切换，请重新操作");
-  const response = await fetch("/v1/" + path, {
-    method: "POST", body: JSON.stringify(data), signal,
-    headers: {"Content-Type": "application/json", "Authorization": "Bearer " + state.token,
-      ...(handle.key ? {"Idempotency-Key": handle.key} : {})}
-  });
-  const payload = await response.json();
+  workspace.signal.throwIfAborted();
+  const request = new AbortController();
+  const abort = () => request.abort();
+  workspace.signal.addEventListener("abort", abort, {once: true});
+  signal?.addEventListener("abort", abort, {once: true});
+  if (signal?.aborted) abort();
+  let response, payload;
+  try {
+    response = await fetch("/v1/" + path, {
+      method: "POST", body: JSON.stringify(data), signal: request.signal,
+      headers: {"Content-Type": "application/json", "Authorization": "Bearer " + token,
+        ...(handle.key ? {"Idempotency-Key": handle.key} : {})}
+    });
+    payload = await response.json();
+    request.signal.throwIfAborted();
+  } finally {
+    workspace.signal.removeEventListener("abort", abort);
+    signal?.removeEventListener("abort", abort);
+  }
   if (response.status === 401) {
     if (state.token !== token) throw new Error("工作区已切换，请重新操作");
-    state.token = "";
-    sessionStorage.removeItem("study-access");
+    resetWorkspace("");
     $("#access-dialog").showModal();
     throw new Error("工作区令牌不可用");
   }
@@ -67,15 +82,16 @@ async function api(path, data = {}, signal, logicalId) {
 }
 
 async function perform(action, control) {
+  const workspace = state.workspace;
   if (control) control.disabled = true;
   status.textContent = "处理中…";
   try {
     await action();
-    if (status.textContent === "处理中…") status.textContent = "";
+    if (workspace === state.workspace && status.textContent === "处理中…") status.textContent = "";
   } catch (error) {
-    status.textContent = error.name === "AbortError" ? "已取消等待。" : error.message;
+    if (workspace === state.workspace) status.textContent = error.name === "AbortError" ? "已取消等待。" : error.message;
   } finally {
-    if (control) control.disabled = false;
+    if (control && workspace === state.workspace) control.disabled = false;
   }
 }
 
@@ -119,13 +135,16 @@ async function answer(question, parent = "") {
   }), button("创建学习路径", () => newCourse(question)));
 }
 
-async function courseJobKey() {
-  return (await workspaceNamespace(state.token)) + ":course";
+async function workspaceKey(key) {
+  const {workspace, token} = state;
+  const namespace = await workspaceNamespace(token);
+  workspace.signal.throwIfAborted();
+  return namespace + ":" + key;
 }
 
 async function newCourse(goal) {
   if (!state.token) return api("goals/open", {raw_goal: goal});
-  const storage = await courseJobKey();
+  const storage = await workspaceKey("course");
   let job = JSON.parse(sessionStorage.getItem(storage) || "null");
   if (job && job.goal !== goal) throw new Error("请先继续或放弃尚未发布的课程草案");
   if (!job) {
@@ -140,7 +159,7 @@ async function resumeJob(job, storage) {
   const opened = await api("goals/open", {raw_goal: job.goal}, undefined, suffix("open"));
   const sid = opened.session_id;
   state.session = sid;
-  sessionStorage.setItem("study-session", sid);
+  if (state.sessionKey) sessionStorage.setItem(state.sessionKey, sid);
   await api("goals/confirm", {session_id: sid, terminal: job.goal}, undefined, suffix("confirm"));
   await recent();
   await draftCourse(sid, {job, storage});
@@ -251,12 +270,15 @@ function checkpointBlock(gate, sid) {
   return block;
 }
 
-function drawDiff(block, draft, sid) {
+function drawDiff(block, draft, sid, storage) {
   const box = node("div");
   box.append(node("p", "保留：" + (draft.diff.kept_details.map(item => item.name).join("、") || "无")));
   box.append(node("p", "替换：" + (draft.diff.removed_details.map(item => item.name).join("、") || "无")));
   if (draft.diff.recovered_evidence.length) box.append(node("p", "可继承 " + draft.diff.recovered_evidence.length + " 段验收证据。"));
   if (draft.diff.recheck.length) box.append(node("p", "需要重新核对：" + draft.diff.recheck.join("、")));
+  for (const item of draft.diff.recheck_details || []) {
+    box.append(node("p", item.code + " · " + item.reason + " · 原记录 " + item.checkpoint_id, "line-note"));
+  }
   if (draft.diff.unbudgeted_checkpoints.length) box.append(node("p", "部分旧阶段未登记考核时长。", "line-note"));
   if (draft.diff.added.length) box.append(node("p", "新增：" + draft.diff.added.map(item => item.name).join("、")));
   const delta = draft.diff.remaining_minutes_delta;
@@ -264,15 +286,17 @@ function drawDiff(block, draft, sid) {
     " 分钟（" + (delta > 0 ? "+" : "") + delta + "）", "line-note"));
   actions(box, button("应用新版本", async () => {
     await api("plans/apply_replan", {draft_id: draft.draft_id});
+    sessionStorage.removeItem(storage);
     await openCourse(sid);
   }, true), button("取消调节", async () => {
     await api("plans/cancel_replan", {draft_id: draft.draft_id});
+    sessionStorage.removeItem(storage);
     box.remove();
   }));
   block.append(box);
 }
 
-function adjustment(bands, sid) {
+function adjustment(bands, sid, pending, storage) {
   const block = section("调节学习路径");
   const label = node("label", "从哪个阶段之后调整？");
   const anchor = node("select");
@@ -314,9 +338,11 @@ function adjustment(bands, sid) {
       const cancel = button("取消等待", () => request.abort());
       block.append(cancel);
       try {
-        const draft = await api("plans/replan", {session_id: sid, after_band: anchor.value, band_codes: selected,
-          instruction: text.value.trim()}, request.signal);
-        drawDiff(block, draft, sid);
+        const job = {session_id: sid, after_band: anchor.value, band_codes: selected, instruction: text.value.trim()};
+        sessionStorage.setItem(storage, JSON.stringify({job}));
+        const draft = await api("plans/replan", job, request.signal);
+        sessionStorage.setItem(storage, JSON.stringify({draft, job}));
+        drawDiff(block, draft, sid, storage);
       } finally {
         cancel.remove();
       }
@@ -329,18 +355,175 @@ function adjustment(bands, sid) {
       const item = node("li", "版本 " + record.version + (record.status === "active" ? " · 当前" : ""));
       if (record.status === "archived") item.append(button("预览恢复", async () => {
         const draft = await api("plans/restore_preview", {session_id: sid, version: record.version});
-        drawDiff(block, draft, sid);
+        sessionStorage.setItem(storage, JSON.stringify({draft}));
+        drawDiff(block, draft, sid, storage);
       }));
       list.append(item);
     }
     block.append(list);
   }));
+  if (pending?.draft?.expires > Date.now() / 1000) drawDiff(block, pending.draft, sid, storage);
+  else if (pending?.job && !pending.draft) {
+    actions(block, button("继续上次调节", async () => {
+      const draft = await api("plans/replan", pending.job);
+      sessionStorage.setItem(storage, JSON.stringify({...pending, draft}));
+      await openCourse(sid);
+    }), button("放弃调节", async () => {
+      sessionStorage.removeItem(storage);
+      await openCourse(sid);
+    }));
+  }
+  return block;
+}
+
+function researchResults(record) {
+  const block = node("div");
+  if (record.historical) block.append(node("p", "此调研来自旧路径，请按当前章节核对。", "line-note"));
+  if (record.limitation) block.append(node("p", record.limitation, "line-note"));
+  const names = {content: "知识内容", method: "学习方法", assessment: "评价方法"};
+  const statuses = {direct_read: "已读取并定位", metadata_only: "仅索引", unavailable: "读取失败"};
+  for (const [track, entry] of Object.entries(record.tracks)) {
+    const group = section(names[track]);
+    group.append(node("p", entry.question, "line-note"));
+    for (const source of entry.sources) {
+      const row = node("p");
+      const link = node("a", source.title);
+      const url = new URL(source.url);
+      if (url.protocol === "https:") {
+        link.href = url.href;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        row.append(link, document.createTextNode(" · " + statuses[source.status]));
+      }
+      group.append(row);
+    }
+    if (!entry.sources.length) group.append(node("p", "暂无外部来源", "line-note"));
+    block.append(group);
+  }
+  return block;
+}
+
+function proofForm() {
+  const form = node("div");
+  const fields = {};
+  for (const [key, title] of [["odd_limit", "奇数子列极限"], ["even_limit", "偶数子列极限"]]) {
+    const label = node("label", title);
+    const input = node("input");
+    input.type = "number";
+    label.append(input);
+    form.append(label);
+    fields[key] = input;
+  }
+  const premise = node("label", "数列被 1 界定");
+  const bounded = node("input");
+  bounded.type = "checkbox";
+  premise.prepend(bounded);
+  form.append(premise);
+  const conclusion = node("select");
+  for (const [value, text] of [["", "选择论证"], ["subsequence", "收敛数列的所有子列同极限，此处发散"],
+    ["finite", "检查几个候选值就可证明发散"], ["converges", "有界数列都收敛"]]) {
+    const option = node("option", text);
+    option.value = value;
+    conclusion.append(option);
+  }
+  const label = node("label", "子列判据与结论");
+  label.append(conclusion);
+  form.append(label);
+  return {form, read: () => Object.fromEntries([
+    ...Object.entries(fields).filter(([, item]) => item.value).map(([key, item]) => [key, Number(item.value)]),
+    ["bounded_by_one", bounded.checked],
+    ["rule", conclusion.value === "subsequence" ? "same_limit_for_all_subsequences_if_convergent" : "other"],
+    ["conclusion", conclusion.value === "converges" ? "converges" : "diverges"]
+  ])};
+}
+
+function domainLab(kind, sid) {
+  const block = section(kind === "mathematics" ? "检验交替数列的证明" : "测试 Python 筛选结果");
+  let read, example;
+  if (kind === "mathematics") {
+    example = proofForm();
+    block.append(node("p", "对 aₙ = (−1)ⁿ，写出两条子列的极限，再选择能覆盖一般情形的结论。"), example.form);
+    read = example.read;
+  } else {
+    block.append(node("p", "用自己的程序保留 ≥60 的成绩，顺序不变。依次使用 [58,72,45,90,60]、[]、[59,60,61]、[60,60]。"));
+    const input = node("textarea");
+    input.rows = 3;
+    const label = node("label", "把四组输出作为一个 JSON 数组提交");
+    label.append(input);
+    block.append(label);
+    read = () => ({outputs: JSON.parse(input.value)});
+  }
+  const feedback = node("p", "", "line-note");
+  actions(block, button("独立核对", async () => {
+    const checked = await api("domain/lab", {session_id: sid,
+      case: kind === "mathematics" ? "alternating" : "passing_scores", answer: read()});
+    feedback.textContent = (checked.status === "pass" ? "通过。" : "仍需修改。") + checked.detail;
+  }));
+  block.append(feedback);
+  return block;
+}
+
+function domainWorkbench(info, current, sid) {
+  const block = section("领域学习");
+  const strategy = info.nodes[current];
+  if (strategy) {
+    block.append(node("h4", strategy.label));
+    const list = node("ol");
+    for (const step of strategy.steps) list.append(node("li", step));
+    block.append(list, node("p", "所需证据 · " + strategy.evidence),
+      node("p", "完成条件 · " + strategy.exit_criterion, "line-note"));
+    const methods = node("select");
+    for (const [key, name] of Object.entries(info.methods)) {
+      const option = node("option", name);
+      option.value = key;
+      option.selected = key === strategy.method;
+      methods.append(option);
+    }
+    const label = node("label", "调整当前节点的方法");
+    label.append(methods);
+    block.append(label);
+    actions(block, button("应用学习方法", async () => {
+      await api("domain/method", {session_id: sid, node_code: current, method: methods.value});
+      await openCourse(sid);
+    }));
+  }
+  if (info.profile.safety) block.append(node("p", info.profile.safety, "line-note"));
+  if (["mathematics", "programming"].includes(info.profile.domain)) {
+    const lab = node("details");
+    lab.append(node("summary", "独立核对示例"), domainLab(info.profile.domain, sid));
+    block.append(lab);
+  }
+  const research = node("details");
+  research.append(node("summary", "资料与调研"));
+  const query = node("input");
+  query.maxLength = 120;
+  const label = node("label", "可公开检索的主题");
+  label.append(query);
+  const depth = node("select");
+  for (const value of ["R0", "R1", "R2", "R3"]) {
+    const option = node("option", value);
+    option.value = value;
+    option.selected = value === "R" + info.profile.research_depth;
+    depth.append(option);
+  }
+  const depthLabel = node("label", "调研深度");
+  depthLabel.append(depth);
+  const results = node("div");
+  if (info.research) results.append(researchResults(info.research));
+  research.append(label, depthLabel);
+  actions(research, button("调研", async () => {
+    if (query.value.trim().length < 2) throw new Error("请填写可发送至公开索引的主题");
+    const record = await api("domain/research", {session_id: sid, topic: query.value.trim(), depth: depth.value});
+    results.replaceChildren(researchResults(record));
+  }));
+  research.append(results);
+  block.append(research);
   return block;
 }
 
 async function openCourse(sid) {
   state.session = sid;
-  sessionStorage.setItem("study-session", sid);
+  if (state.sessionKey) sessionStorage.setItem(state.sessionKey, sid);
   const data = await api("learning/state", {session_id: sid});
   show(data.session?.title || "学习路径");
   if (!data.path) {
@@ -352,6 +535,11 @@ async function openCourse(sid) {
     return;
   }
   const course = data.path.spec;
+  const domain = await api("domain/strategy", {session_id: sid});
+  const current = course.bands.find(band => band.code === data.practice?.band_code)?.nodes
+    .find(code => data.practice?.ready_nodes?.includes(code)) ||
+    course.bands.find(band => band.code === data.practice?.band_code)?.nodes[0] ||
+    Object.keys(data.mastery_gaps || {})[0];
   result.append(node("p", course.goal.terminal));
   const list = node("ol", "", "path-bands");
   for (const band of course.bands) {
@@ -401,7 +589,9 @@ async function openCourse(sid) {
       }, true));
     }
   }
-  result.append(adjustment(course.bands, sid));
+  result.append(domainWorkbench(domain, current, sid));
+  const storage = await workspaceKey("replan:" + sid);
+  result.append(adjustment(course.bands, sid, JSON.parse(sessionStorage.getItem(storage) || "null"), storage));
 }
 
 const modes = {
@@ -424,6 +614,19 @@ $("#entry").addEventListener("submit", event => {
   if (!content) return;
   perform(async () => {
     const mode = state.mode === "auto" ? (await api("knowledge/intent", {question: content})).mode : state.mode;
+    if (mode === "ambiguous") {
+      let suggestion = "answer";
+      try {
+        suggestion = (await api("knowledge/interpret", {question: content})).mode;
+      } catch (error) {
+        if (error.name === "AbortError") throw error;
+      }
+      show("选择这次学习方式");
+      result.append(node("p", "可直接回答，也可以把它变成一条学习路径。"));
+      actions(result, button("直接回答", () => answer(content), suggestion !== "learn"),
+        button("生成学习路径", () => newCourse(content), suggestion === "learn"));
+      return;
+    }
     if (mode === "learn") return newCourse(content);
     if (mode === "memory") {
       const newline = content.indexOf("\n");
@@ -441,13 +644,28 @@ $("#entry").addEventListener("submit", event => {
 });
 $("#connect").addEventListener("click", () => $("#access-dialog").showModal());
 $("#cancel-access").addEventListener("click", () => $("#access-dialog").close());
+function resetWorkspace(token) {
+  state.workspace.abort();
+  state.workspace = new AbortController();
+  state.token = token;
+  state.session = null;
+  state.sessionKey = null;
+  if (token) sessionStorage.setItem("study-access", token);
+  else sessionStorage.removeItem("study-access");
+  sessionStorage.removeItem("study-session");
+  result.replaceChildren();
+  result.hidden = true;
+  for (const id of ["#recent", "#memory-list", "#usage-info", "#status"]) $(id).replaceChildren();
+  for (const id of ["#question", "#materials"]) $(id).value = "";
+  for (const id of ["#go", "#refresh", "#cards", "#usage"]) $(id).disabled = false;
+}
+
 $("#access-form").addEventListener("submit", event => {
   event.preventDefault();
-  state.token = $("#token").value.trim();
-  sessionStorage.setItem("study-access", state.token);
+  resetWorkspace($("#token").value.trim());
   $("#token").value = "";
   $("#access-dialog").close();
-  perform(async () => { await recent(); await memories(); });
+  perform(restoreWorkspace);
 });
 $("#refresh").addEventListener("click", () => perform(recent, $("#refresh")));
 $("#cards").addEventListener("click", () => perform(memories, $("#cards")));
@@ -458,15 +676,17 @@ $("#usage").addEventListener("click", () => perform(async () => {
     (info.estimated_cost_usd == null ? "" : " · 估算 $" + info.estimated_cost_usd.toFixed(4)) +
     (info.past_deadline ? " · 有已超时的连接仍在结束中" : "");
 }, $("#usage")));
-if (state.token) perform(async () => {
+async function restoreWorkspace() {
+  state.sessionKey = await workspaceKey("session");
   await recent();
   await memories();
-  const storage = await courseJobKey();
+  const storage = await workspaceKey("course");
   const job = JSON.parse(sessionStorage.getItem(storage) || "null");
   if (job) return showPendingJob(job, storage);
-  const sid = sessionStorage.getItem("study-session");
+  const sid = sessionStorage.getItem(state.sessionKey);
   if (sid) await openCourse(sid);
-});
+}
+if (state.token) perform(restoreWorkspace);
 
 function theme(value) {
   document.documentElement.dataset.theme = value;

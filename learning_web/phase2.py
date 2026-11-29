@@ -6,13 +6,13 @@ from time import time
 from coach import Coach
 from errors import ToolError
 from learning_policy import verified_attempt
-from learning_core import replanning
+from learning_core import domain, domain_checks, replanning
 from learning_core.assessment import band_gate, graduation, record_checkpoint
 from learning_core.practice import add_task, check_task_session, next_hint, require_current_task_plan, week_report
 from learning_core.requirements import need_session
 from planning_workflow import _current_assessment_research
 
-from . import prompts, records
+from . import prompts, records, research
 from .provider import network_status
 
 ID = {"type": "string", "minLength": 1, "maxLength": 128}
@@ -21,7 +21,21 @@ SID = {"session_id": ID}
 TASK = {**SID, "task_id": ID}
 ROUTES = {
     "knowledge/intent": ({"question": TEXT}, ["question"]),
+    "knowledge/interpret": ({"question": TEXT}, ["question"]),
     "model/status": ({}, []),
+    "domain/strategy": (SID, list(SID)),
+    "domain/lab": ({**SID, "case": {"enum": ["alternating", "passing_scores"]},
+                    "answer": {"type": "object", "properties": {
+                        "bounded_by_one": {"type": "boolean"}, "odd_limit": {"type": "integer"},
+                        "even_limit": {"type": "integer"}, "rule": ID, "conclusion": ID,
+                        "outputs": {"type": "array", "maxItems": 4, "items": {"type": "array", "maxItems": 5,
+                                                                               "items": {"type": "integer"}}},
+                    }, "additionalProperties": False}},
+                   ["session_id", "case", "answer"]),
+    "domain/method": ({**SID, "node_code": ID, "method": {"enum": list(domain.METHODS)}},
+                      ["session_id", "node_code", "method"]),
+    "domain/research": ({**SID, "topic": {"type": "string", "minLength": 2, "maxLength": 120, "pattern": r"\S"},
+                         "depth": {"enum": list(research.DEPTH)}}, ["session_id", "topic", "depth"]),
     "knowledge/answer": ({"question": TEXT, "parent": TEXT}, ["question"]),
     "learning/next_exercise": ({**SID, "node_code": ID, "review": {"type": "boolean"}}, ["session_id", "node_code"]),
     "learning/hint": (TASK, list(TASK)),
@@ -40,8 +54,8 @@ ROUTES = {
     "memory/save": ({"front": TEXT, "back": TEXT}, ["front", "back"]),
     "memory/list": ({}, []),
 }
-MODEL = {"knowledge/answer", "learning/next_exercise", "learning/checkpoint", "plans/replan"}
-READ_ONLY = {"plans/history", "memory/list", "learning/sources", "knowledge/intent", "model/status"}
+MODEL = {"knowledge/interpret", "domain/research", "knowledge/answer", "learning/next_exercise", "learning/checkpoint", "plans/replan"}
+READ_ONLY = {"domain/strategy", "plans/history", "memory/list", "learning/sources", "knowledge/intent", "model/status"}
 
 
 def _draft(store, result):
@@ -58,6 +72,8 @@ def _read_draft(store, ident):
 
 
 def infer_intent(question):
+    if re.search(r"(是什么|什么意思|有什么区别|区别是什么)[？?。]?\s*$", question):
+        return "answer"
     if re.search(r"记忆卡|闪卡|帮我记|背诵|背下|flashcards?|memorize", question, re.IGNORECASE):
         return "memory"
     if re.search(r"想学|学会|学习计划|系统学习|课程|训练计划|(?:用|花|在).{1,18}(?:周|个月|天).{0,16}学"
@@ -65,6 +81,8 @@ def infer_intent(question):
         return "learn"
     if re.search(r"深入探索|循序探索|逐步探究|explore (?:how|why|the)", question, re.IGNORECASE):
         return "explore"
+    if re.search(r"我希望|准备|目前|一窍不通|不知道从哪|帮我提高|如何入门|I need to|my goal", question, re.I):
+        return "ambiguous"
     return "answer"
 
 
@@ -72,6 +90,34 @@ def execute_local(store, route, args):
     sid = args.get("session_id")
     if route == "knowledge/intent":
         return {"mode": infer_intent(args["question"])}
+    if route == "domain/lab":
+        active = replanning.active_plan(store, sid)
+        goal = domain.profile(store.goal_get(sid))
+        expected_domain = "mathematics" if args["case"] == "alternating" else "programming"
+        if goal["domain"] != expected_domain:
+            raise ToolError("E_CONFLICT", "此独立核对案例与课程领域不同")
+        answer = args["answer"]
+        result = (domain_checks.check_alternating_proof(answer) if args["case"] == "alternating"
+                  else domain_checks.check_python_results(answer.get("outputs")))
+        store._insert_eval(sid, "domain_lab", {"path_id": active["id"], "case": args["case"], "outcome": result})
+        return result
+    if route == "domain/strategy":
+        need_session(store, sid)
+        active = store.path_active(sid)
+        if not active:
+            raise ToolError("E_NOTFOUND", "尚未发布教学路径")
+        goal = store.goal_get(sid)
+        goal_profile = domain.profile(goal)
+        return {"profile": goal_profile, "nodes": domain.strategies(store, sid, goal, active["spec"]["nodes"]),
+                "methods": {key: method[0] for key, method in domain.METHODS.items()
+                            if key != "training" or goal_profile["domain"] == "running"},
+                "research": domain.latest_research(store, sid, active["id"])}
+    if route == "domain/method":
+        active = replanning.active_plan(store, sid)
+        ability = next((node for node in active["spec"]["nodes"] if node["code"] == args["node_code"]), None)
+        if not ability:
+            raise ToolError("E_NOTFOUND", "当前路径中没有此能力点")
+        return domain.change_method(store, sid, ability, args["method"], store.goal_get(sid))
     if route == "model/status":
         count, tokens, cost = store.main.execute(
             "SELECT COALESCE(SUM(requests),0),COALESCE(SUM(CASE WHEN input_tokens IS NOT NULL "
@@ -122,14 +168,21 @@ def execute_local(store, route, args):
 
 
 def prepare_model(app, route, args):
+    if route == "knowledge/interpret":
+        context = {"question": args["question"]}
+        result, usage = app._model("intent", prompts.INTENT, context, prompts.INTENT_SCHEMA, 200)
+        return lambda store: {**result, "usage": usage}
+
     if route == "knowledge/answer":
         answer, usage = app._model("knowledge_answer", prompts.KNOWLEDGE, args, prompts.KNOWLEDGE_SCHEMA, 1200)
         return lambda _store: {**answer, "source_status": "unverified", "usage": usage}
     sid = args["session_id"]
     with app.store() as store:
         active = replanning.active_plan(store, sid)
-        since = replanning.waterline(store, sid)
-        if route == "plans/replan":
+        since = replanning.waterline(store, sid) if route != "domain/research" else None
+        if route == "domain/research":
+            goal_profile = domain.profile(store.goal_get(sid))
+        elif route == "plans/replan":
             anchor = args["after_band"]
             chosen = replanning.replacement_scope(store, sid, active, anchor, args.get("band_codes"))
             context = replanning.model_context(store, sid, active, anchor, chosen, args["instruction"])
@@ -157,7 +210,9 @@ def prepare_model(app, route, args):
             overrides, _ = store.lesson_snapshot(sid, active["id"])
             context = {"node": node["name"], "practice": node["desc"],
                        "lesson": overrides.get(node["code"], active["spec"].get("lessons", {}).get(node["code"], {})),
-                       "recent_prompts": prior, "assessment_purpose": purpose}
+                       "recent_prompts": prior, "assessment_purpose": purpose,
+                       "node_strategy": domain.strategies(store, sid, store.goal_get(sid), [node])[node["code"]],
+                       "research": domain.research_excerpts(store, sid, active["id"])}
         else:
             gate = band_gate(store, {"session_id": sid})
             check = gate.get("checkpoint") or {}
@@ -167,6 +222,19 @@ def prepare_model(app, route, args):
                 raise ToolError("E_CONFLICT", "量化考核继续使用 MCP 提交原始量测")
             context = {"criteria": [{"id": row["id"], "criterion": row.get("criterion")}
                                     for row in check["criteria"]], "submission": args["submission"]}
+
+    if route == "domain/research":
+        result = research.research(args["topic"], goal_profile["domain"], args["depth"])
+
+        def save_research(store):
+            current = replanning.active_plan(store, sid)
+            if current["id"] != active["id"]:
+                raise ToolError("E_CONFLICT", "课程路径已变化，请重新发起调研")
+            result["path_id"] = active["id"]
+            store._insert_eval(sid, "domain_research", result)
+            return result
+
+        return save_research
 
     alignment = None
     if route == "plans/replan":
@@ -188,8 +256,11 @@ def prepare_model(app, route, args):
             result = _draft(store, replanning.prepare(store, sid, current, combined, reason="replace"))
         elif route == "learning/next_exercise":
             exercise = prompts.exercise_args(answer)
+            if context["node_strategy"]["method"] in ("proof", "code", "training"):
+                exercise.pop("verification", None)
             exercise.update(problem_family="web_learning_objective", transfer_context=answer["prompt"])
             if transfer:
+                exercise.pop("verification", None)
                 exercise.update(practice_role="transfer", transfer_context=answer["transfer_context"],
                                 transfer_criterion=answer["transfer_criterion"])
             result = add_task(store, {"session_id": sid, "node_code": node["code"], "kind": kind, **exercise})
