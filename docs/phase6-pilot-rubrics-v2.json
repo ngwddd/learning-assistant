@@ -1,0 +1,53 @@
+{
+  "version": "phase6-pilot-rubrics-v2",
+  "items": {
+    "math-parity": {
+      "prompt": "证明任意两个奇整数之和为偶数，仅使用整数及奇偶定义。",
+      "criteria": {
+        "representation": "两个任意奇整数分别表示为 2m+1、2n+1，m、n 为整数。",
+        "deduction": "推出其和可写为 2(m+n+1)，说明括号内为整数并得出结论。"
+      },
+      "family": "parity"
+    },
+    "python-filter": {
+      "prompt": "某函数按顺序保留列表中大于等于 60 的数。写出 [59, 60, 60, 71] 和空列表的输出，并解释所检验的边界。",
+      "criteria": {
+        "normal": "第一组输出 [60, 60, 71]，空列表输出 []。",
+        "boundary": "解释 60 必须保留、59 必须排除，且相同的合格值不去重。"
+      },
+      "family": "filter"
+    },
+    "english-recall": {
+      "prompt": "不用词典，用中文解释 serene 的词义，并写一个英文短句体现它的含义。",
+      "criteria": {
+        "meaning": "表达宁静、平静或安详，词义与焦躁及快速等概念区分。",
+        "use": "短句把 serene 用作形容词，语境合理体现平静。"
+      },
+      "family": "vocabulary"
+    },
+    "math-even": {
+      "family": "parity",
+      "prompt": "用奇偶定义证明任意两个偶整数之和仍是偶数。",
+      "criteria": {
+        "representation": "两个任意偶数分别写作 2m 和 2n，m、n 为整数。",
+        "deduction": "推出 2(m+n)，说明 m+n 仍属于整数。"
+      }
+    },
+    "python-filter-alt": {
+      "family": "filter",
+      "prompt": "函数按原有顺序保留大于或等于 10 的数。给出 [9, 10, 12, 10] 和空列表的结果，解释边界。",
+      "criteria": {
+        "normal": "输出 [10, 12, 10] 和 []。",
+        "boundary": "指出 10 保留、9 排除，保留原顺序和重复值。"
+      }
+    },
+    "english-recall-alt": {
+      "family": "vocabulary",
+      "prompt": "不用词典，用中文解释 tranquil，并用英语写一个应用该词的短句。",
+      "criteria": {
+        "meaning": "词义为平静、宁静或安宁。",
+        "use": "句子把 tranquil 用作形容词并体现平静。"
+      }
+    }
+  }
+}
