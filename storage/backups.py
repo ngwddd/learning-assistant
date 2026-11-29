@@ -151,9 +151,19 @@ def _check_phase4_references(conn):
     checks = (
         "SELECT 1 FROM memory_item i LEFT JOIN memory_content c ON i.id=c.item_id AND i.revision=c.revision WHERE c.item_id IS NULL",
         "SELECT 1 FROM memory_item i LEFT JOIN memory_item m ON i.merged_into=m.id WHERE i.merged_into IS NOT NULL AND m.id IS NULL",
+        "WITH RECURSIVE links(src,dst) AS (SELECT id,merged_into FROM memory_item WHERE merged_into IS NOT NULL "
+        "UNION SELECT l.src,m.merged_into FROM links l JOIN memory_item m ON m.id=l.dst WHERE m.merged_into IS NOT NULL) "
         "SELECT 1 FROM memory_schedule s JOIN recall_event e ON s.last_event=e.id "
-        "WHERE s.item_id<>e.item_id OR s.revision<>e.revision OR s.direction<>e.direction OR e.status<>'finished'",
+        "WHERE s.direction<>e.direction OR e.status<>'finished' OR "
+        "(s.item_id=e.item_id AND s.revision<>e.revision) OR (s.item_id<>e.item_id AND NOT EXISTS "
+        "(SELECT 1 FROM links l WHERE l.src=e.item_id AND l.dst=s.item_id))",
     )
+    for cycle, replaced, added in conn.execute("SELECT cycle_id,replaced,added FROM practice_cycle_change"):
+        known = {row[0] for row in conn.execute("SELECT id FROM practice_slot WHERE cycle_id=?", (cycle,))}
+        for value in (replaced, added):
+            ids = json.loads(value)
+            if not isinstance(ids, list) or any(not isinstance(ident, str) or ident not in known for ident in ids):
+                raise ValueError("快照周期调整引用不属于原周期")
     if any(conn.execute(query).fetchone() for query in checks):
         raise ValueError("快照含不一致的记忆版本或调度证据")
 

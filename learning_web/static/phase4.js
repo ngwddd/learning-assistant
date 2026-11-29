@@ -65,7 +65,7 @@ async function memoryDesk(seed = "", anchor = {}, batch) {
     await recallCard(reply.queue.slice(0, Number(maxCards.value)), mode, current);
   });
   actions(recall, start("quick", "初学与主动回忆"), start("missed", "重练错项"),
-    start("test", "乱序测试"), start("long", "复习到期项"), button("查看回忆结果", () => memoryResults(current)));
+    start("reinforce", "补练辅助及证据不足项"), start("test", "乱序测试"), start("long", "复习到期项"), button("查看回忆结果", () => memoryResults(current)));
   result.append(recall);
   const list = section("管理记忆项");
   for (const card of items.items) {
@@ -107,12 +107,16 @@ async function memoryResults(batch) {
   const data = await api("memory/stats", batch ? {batch} : {});
   show("回忆结果");
   result.append(node("p", "已覆盖 " + data.covered + " / " + data.total + " 项，未覆盖 " + data.uncovered + " 项。"));
-  for (const [key, label] of [["immediate", "即时独立回忆"], ["24h", "24 小时以上"], ["7d", "7 天以上"], ["30d", "30 天以上"]]) {
+  result.append(node("p", "独立测过 " + data.independent_coverage + " / " + data.total + " 项。"));
+  for (const [key, label] of [["immediate", "即时独立回忆"], ["first_recall", "首次独立回忆"],
+    ["24h", "24 小时至 7 天"], ["7d", "7 至 30 天"], ["30d", "30 至 90 天"], ["90d", "90 天以上"]]) {
     const item = data[key];
     result.append(node("p", label + " · " + (item.measured ? item.correct + " / " + item.measured : "暂无实测")));
   }
   result.append(node("p", "预测保持率 · 暂无估计", "line-note"));
-  for (const event of data.events.filter(event => event.verdict === "pending")) {
+  if (data.legacy_timed_records) result.append(node("p", "有 " + data.legacy_timed_records +
+    " 条历史记录保留原间隔口径，未纳入当前保持率。", "line-note"));
+  for (const event of data.pending_reviews) {
     const review = section("待评阅的回忆");
     actions(review, button("查看已提交的回忆和参考答案", async () => {
       const detail = await api("memory/review_details", {event_id: event.id});
@@ -127,6 +131,9 @@ async function memoryResults(batch) {
     }), button("手动作答核对：未通过", async () => {
       await api("memory/manual_review", {event_id: event.id, verdict: "miss"});
       await memoryResults(batch);
+    }), button("证据不足，安排补练", async () => {
+      await api("memory/manual_review", {event_id: event.id, verdict: "inconclusive"});
+      await memoryResults(batch);
     }));
     result.append(review);
   }
@@ -138,6 +145,7 @@ async function recallCard(queue, mode, batch, startCount = queue.length) {
   const [card, ...remaining] = queue;
   const started = await api("memory/start", {id: card.key || card.id, direction: card.direction,
     mode, timezone_offset: offset()});
+  if (started.status === "pending_review") return memoryResults(batch);
   show("主动回忆 " + (startCount - remaining.length) + " / " + startCount);
   result.append(node("p", started.prompt));
   const answer = input("你的答案", result, field => {field.rows = 3;}, "textarea");
@@ -145,6 +153,9 @@ async function recallCard(queue, mode, batch, startCount = queue.length) {
   result.append(feedback);
   const event = {event_id: started.event_id};
   const next = () => recallCard(remaining, mode, batch, startCount);
+  if (started.mode && started.mode !== mode) {
+    result.append(node("p", "继续这项尚未提交的回忆。", "line-note"));
+  }
   const explanation = {correct: "独立答对", miss: "本次未通过", assisted: "已记录使用提示或查看答案",
     skipped: "已跳过", pending: "等待复核"};
   async function submit(action) {
@@ -211,6 +222,13 @@ async function practiceDesk(anchor = {}, focus = "") {
       block.open = cycle === plan.cycles.at(-1) || cycle.tasks.some(task => task.id === focus);
       block.append(node("summary", "周期 " + cycle.ordinal + " · " + cycle.goal));
       if (cycle.feedback) block.append(node("p", "复盘：" + cycle.feedback));
+      if (cycle.changes?.length) {
+        const history = node("details");
+        history.append(node("summary", "调整记录"));
+        for (const change of cycle.changes) history.append(node("p", change.previous_goal + " → " + change.next_goal +
+          " · 替换 " + change.replaced.length + " 项，新增 " + change.added.length + " 项"));
+        block.append(history);
+      }
       if (cycle.state === "candidate" && plan.state === "active") actions(block, button("确认后开始周期", async () => {
         await api("practice/confirm", {cycle_id: cycle.id});
         await practiceDesk();
@@ -285,6 +303,7 @@ async function todayDesk() {
   }));
   controls.append(node("p", "已用约 " + data.spent_minutes + " 分钟 · 未来 7 天预计到期记忆项 " + data.memory_due_within_7_days,
     "line-note"));
+  if (data.pending_memory_reviews) actions(controls, button("复核 " + data.pending_memory_reviews + " 项待判回忆", () => memoryResults()));
   result.append(controls);
   for (const [label, tasks] of [["预算内待办", data.scheduled], ["预算外待办", data.remaining], ["已暂停或延后", data.deferred]]) {
     const panel = section(label);
@@ -296,7 +315,7 @@ async function todayDesk() {
         actions(row, button("恢复", async () => {await disposition("resume"); await todayDesk();}));
       } else {
         actions(row, button("开始", () => item.kind === "memory" ? recallCard([item], "long", item.batch) :
-          item.kind === "practice" ? practiceDesk({}, item.key) : openCourse(item.session_id)),
+          item.kind === "practice" ? practiceDesk({}, item.key) : openCourse(item.session_id, item.node_code)),
           button("提高优先级", async () => {await disposition("resume", {priority: 9}); await todayDesk();}),
           button("今日跳过", async () => {await disposition("skip"); await todayDesk();}),
           button("暂停", async () => {await disposition("pause"); await todayDesk();}),
