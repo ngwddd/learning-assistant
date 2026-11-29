@@ -68,7 +68,8 @@ def main():
             with urlopen(prefix + "/phase4.js", timeout=10) as script:
                 assert b"agenda/today" in script.read()
             with urlopen(prefix + "/phase5.js", timeout=10) as script:
-                assert b"network/detail" in script.read()
+                assets = script.read()
+                assert b"network/open" in assets and b"library/list" in assets
             request = Request(prefix + "/v1/goals/open", data=b'{"raw_goal":"Verify installed service"}',
                               headers={"Content-Type": "application/json", "Authorization": "Bearer " + token,
                                        "Idempotency-Key": "wheel-smoke-goal"})
