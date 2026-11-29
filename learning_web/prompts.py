@@ -78,6 +78,18 @@ _REPLAN_BAND = _object(name=_TEXT, skills=_array(_REPLAN_SKILL), task=_TEXT, cri
                        checkpoint_minutes=_MINUTES, retest_minutes=_MINUTES)
 REPLAN_SCHEMA = _object(bands=_array(_REPLAN_BAND))
 
+COMPACT_PLAN_SCHEMA = _object(bands=_array(_REPLAN_BAND), first_exercises=_array(_EXERCISE),
+                              out_of_scope=_array(_TEXT), first_session_minutes=_MINUTES)
+COMPACT_PLAN = PLAN + """\n按扁平结构输出。每阶段直接写 task、criteria、checkpoint_minutes 与
+retest_minutes；每个能力点直接写 lesson_minutes、explanation、example_prompt 与 walkthrough。
+没有 teaching、example 或 checkpoint 子对象。用少量能力点给出可执行路线。"""
+
+
+def compact_course(candidate):
+    base = replan_segment(candidate, candidate["first_session_minutes"])
+    return {**base, "first_exercises": candidate["first_exercises"], "out_of_scope": candidate["out_of_scope"]}
+
+
 def replan_segment(answer, first_session_minutes):
     bands = []
     for band in answer["bands"]:

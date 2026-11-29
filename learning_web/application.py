@@ -186,7 +186,12 @@ class Application:
         context["domain_strategy"] = profile(goal)
         context["research_sources"] = sources
         context["learner_confirmed_subjects"] = args.get("subjects", [])
-        candidate, usage = self._model("course_plan", prompts.PLAN, context, prompts.PLAN_SCHEMA, 4500)
+        compact = self.provider is not None and self.provider.name == "deepseek"
+        instructions, schema = ((prompts.COMPACT_PLAN, prompts.COMPACT_PLAN_SCHEMA) if compact
+                                else (prompts.PLAN, prompts.PLAN_SCHEMA))
+        candidate, usage = self._model("course_plan", instructions, context, schema, 4500)
+        if compact:
+            candidate = prompts.compact_course(candidate)
         plan = prompts.to_plan(sid, candidate, base_version)
         alignment = None
         if candidate["first_exercises"] and candidate["bands"] and candidate["bands"][0]["skills"]:

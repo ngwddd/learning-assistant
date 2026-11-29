@@ -96,3 +96,30 @@ class DomainRC2Test(TestCase):
         apply_comparison(record, comparison)
         self.assertEqual(record["state"], "conflict_review")
         self.assertEqual([item["claim"] for item in record["comparison"]], ["different findings"])
+
+
+    def test_compact_supplier_plan_is_normalized_to_the_shared_plan_contract(self):
+        from learning_web.provider import Generation
+
+        class CompactModel(WebModel):
+            name = "deepseek"
+
+            def generate(self, task, instructions, context, schema, **options):
+                result = super().generate(task, instructions, context, schema, **options)
+                if task != "course_plan":
+                    return result
+                candidate = result.value
+                for band in candidate["bands"]:
+                    checkpoint = band.pop("checkpoint")
+                    band.update(**checkpoint, checkpoint_minutes=4, retest_minutes=2)
+                    for item in band["skills"]:
+                        lesson = item.pop("teaching")
+                        item.update(lesson_minutes=lesson["minutes"], explanation=lesson["explanation"],
+                                    example_prompt=lesson["example"]["prompt"], walkthrough=lesson["example"]["walkthrough"])
+                return Generation(candidate, "fixture", 100, 200)
+
+        with TemporaryDirectory() as root, running(root, CompactModel()) as call:
+            scope = self._goal(call, "数学")
+            draft = expect(call, "plans/generate", scope)
+            path = expect(call, "plans/publish", {"draft_id": draft["draft_id"]})
+            self.assertTrue(path["first_session"]["lessons"])
