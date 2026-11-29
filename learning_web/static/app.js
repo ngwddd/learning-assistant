@@ -190,6 +190,18 @@ async function prepareCourse(sid, job, storage) {
   label.append(baseline);
   const summary = node("p", "建议调研 R" + data.profile.research_depth, "line-note");
   result.append(node("p", job.goal), label, summary);
+  const library = await api("library/list");
+  const choices = [];
+  if (library.items.length) {
+    const saved = section("引用学习资料（最多三份）");
+    for (const item of library.items) {
+      const box = input(item.title + " · v" + item.revision, saved, field => {
+        field.type = "checkbox"; field.checked = (job.materialIds || []).includes(item.id);
+      });
+      choices.push([item.id, box]);
+    }
+    result.append(saved);
+  }
   const confirm = async () => {
     const value = baseline.value.trim();
     if (value !== (job.baseline || "")) {
@@ -199,6 +211,9 @@ async function prepareCourse(sid, job, storage) {
     }
   };
   actions(result, button("生成学习路径", async () => {
+    const picked = choices.filter(([, box]) => box.checked).map(([id]) => id);
+    if (picked.length > 3) throw new Error("请选择最多三份资料");
+    job.materialIds = picked;
     await confirm();
     if (job.subjects?.length || job.confirmedLevel) {
       await api("domain/confirm", {session_id: sid, subjects: job.subjects || [], level: job.confirmedLevel || "unknown",
@@ -236,7 +251,8 @@ async function draftCourse(sid, workflow = null) {
   const materials = job ? job.materials : $("#materials").value.trim();
   const id = job ? job.id + "-generate-" + job.revision : undefined;
   const draft = await api("plans/generate", {session_id: sid, method_execution: true, ...(materials ? {materials: [materials]} : {}),
-    ...(job?.subjects?.length ? {subjects: job.subjects} : {})}, undefined, id);
+    ...(job?.subjects?.length ? {subjects: job.subjects} : {}),
+    ...(job?.materialIds?.length ? {material_ids: job.materialIds} : {})}, undefined, id);
   show("课程预览");
   const list = node("ol", "", "path-bands");
   for (const band of draft.outline) list.append(node("li", band.name + " · " + band.skills.join("、")));
@@ -769,6 +785,8 @@ async function openCourse(sid, focusReview) {
     actions(result, button("将当前节点加入记忆", () => memoryDesk(unit?.name || "", anchor)),
       button("为当前节点安排实践", () => practiceDesk(anchor)));
   }
+  actions(result, button("跨课程诊断", () => diagnosticDesk(sid,
+    data.practice?.ready_nodes?.includes(current) ? current : undefined)));
   for (const [code, evidence] of Object.entries(data.professional_retests || {})) {
     const unit = course.nodes.find(item => item.code === code);
     if (data.practice?.review_nodes?.includes(code)) {

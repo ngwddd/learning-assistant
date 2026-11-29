@@ -140,6 +140,27 @@ def _check_database(conn, required, reference=None):
 
 
 def _check_knowledge_references(conn):
+    for ident, revision, content, digest in conn.execute(
+            "SELECT material_id,revision,content,digest FROM learner_material_content"):
+        if digest != content_digest(content):
+            raise ValueError("快照中的资料内容与版本摘要不一致")
+    if conn.execute("SELECT 1 FROM learner_material m LEFT JOIN learner_material_content c ON "
+                    "m.id=c.material_id AND m.revision=c.revision WHERE c.material_id IS NULL").fetchone():
+        raise ValueError("快照中缺少当前资料版本")
+    for sid, raw in conn.execute("SELECT session_id,body FROM eval WHERE kind='planning_materials'"):
+        entry = _reference_object(raw, "课程引用资料")
+        if not conn.execute("SELECT 1 FROM path WHERE id=? AND session_id=?", (entry.get("path_id"), sid)).fetchone():
+            raise ValueError("快照中的资料记录不属于此课程路径")
+        for ref in entry.get("materials", []):
+            if not conn.execute("SELECT 1 FROM learner_material_content WHERE material_id=? AND revision=? AND digest=?",
+                                (ref.get("id"), ref.get("revision"), ref.get("digest"))).fetchone():
+                raise ValueError("快照中的课程引用了不存在的资料修订")
+    for task_sid, target_sid, source_sid, source_spec, source_node in conn.execute(
+            "SELECT t.session_id,p.session_id,s.session_id,s.spec,d.source_node FROM course_diagnostic d "
+            "JOIN task t ON t.id=d.task_id JOIN path p ON p.id=d.target_path JOIN path s ON s.id=d.source_path"):
+        if task_sid != target_sid or target_sid == source_sid or not any(
+                node["code"] == source_node for node in _reference_object(source_spec, "诊断源路径").get("nodes", [])):
+            raise ValueError("快照中的跨课程诊断引用不一致")
     for memory_id, basis, metadata, parent in conn.execute(
             "SELECT memory_id,memory_basis,generation,parent_id FROM knowledge_note "
             "WHERE memory_basis IS NOT NULL OR generation IS NOT NULL"):

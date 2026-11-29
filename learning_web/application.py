@@ -8,7 +8,7 @@ from time import monotonic
 from domain_constants import TASK_KINDS
 from errors import ToolError
 from learning_policy import has_observation
-from learning_core.knowledge import course_context, reuse_candidates
+from learning_core import knowledge
 from learning_core.domain import confirmed_profile, research_basis, research_excerpts, strategy
 from learning_core.goals import confirm_goal, open_goal
 from learning_core.plans import get_learning_state, preview_plan, publish_plan
@@ -35,6 +35,7 @@ _ID = {"type": "string", "minLength": 1, "maxLength": 128}
 _EXTRAS = {
     "plans/generate": ({"session_id": _ID, "materials": {"type": "array", "maxItems": 5,
                        "items": {"type": "string", "maxLength": 3000}},
+                       "material_ids": {"type": "array", "maxItems": 3, "items": _ID},
                        "method_execution": {"type": "boolean"},
                        "subjects": {"type": "array", "maxItems": 6,
                                     "items": {"type": "string", "minLength": 1, "maxLength": 80}}}, ["session_id"]),
@@ -143,9 +144,14 @@ class Application:
             if store.goal_get(plan["session_id"]) != bound_goal:
                 raise ToolError("E_CONFLICT", "目标有变化，请重新生成草案")
             basis = plan.pop("_context_basis", None)
-            if basis is not None and self._plan_basis(store, plan["session_id"], bound_goal) != basis:
-                raise ToolError("E_CONFLICT", "领域档案、调研或路径已更新，请重新生成草案")
-            return publish_plan(store, plan)
+            if basis is not None and self._plan_basis(store, plan["session_id"], bound_goal, basis.get("material_ids")) != basis:
+                raise ToolError("E_CONFLICT", "规划引用的资料、能力证据或课程状态已更新，请重新生成草案")
+            published = publish_plan(store, plan)
+            if basis and "preferences" in basis:
+                store._insert_eval(plan["session_id"], "planning_materials", {
+                    "path_id": published["path_id"], "materials": basis["materials"],
+                    "preferences": basis["preferences"]})
+            return published
         if route == "learning/submit":
             check_task_session(store, args["task_id"], args["session_id"])
             return submit_attempt(store, args)
@@ -185,12 +191,19 @@ class Application:
         return result.value, usage
 
     @staticmethod
-    def _plan_basis(store, sid, goal):
+    def _plan_basis(store, sid, goal, material_ids=None):
         current = store.path_active(sid)
-        return {"version": current["version"] if current else 0,
+        basis = {"version": current["version"] if current else 0,
                 "profile": confirmed_profile(store, sid, goal).get("profile_id"),
                 "research": research_basis(store, sid, current["id"] if current else None, goal).get("research_id"),
-                "inquiries": [item["id"] for item in course_context(store.main, sid)]}
+                "inquiries": [item["id"] for item in knowledge.course_context(store.main, sid)]}
+        if material_ids is not None:
+            materials = [knowledge.read_material(store.main, ident, for_planning=True) for ident in material_ids]
+            basis.update(material_ids=material_ids, materials=[
+                {key: item[key] for key in ("id", "revision", "digest")} for item in materials],
+                preferences=knowledge.preferences(store.main),
+                candidates=knowledge.reuse_candidates(store, sid, goal["terminal"], (store.get_session(sid)["raw_goal"],)))
+        return basis
 
     def generate(self, args):
         sid = args["session_id"]
@@ -204,14 +217,19 @@ class Application:
             sources = research_excerpts(store, sid, active["id"] if active else None, goal)
             basis = research_basis(store, sid, active["id"] if active else None, goal)
             domain_profile = confirmed_profile(store, sid, goal)
-            context_basis = self._plan_basis(store, sid, goal)
-            inquiry = course_context(store.main, sid)
-            candidates = reuse_candidates(store, sid, goal["terminal"], (session["raw_goal"],))
+            material_ids = list(dict.fromkeys(args.get("material_ids", [])))
+            context_basis = self._plan_basis(store, sid, goal, material_ids)
+            inquiry = knowledge.course_context(store.main, sid)
+            candidates = context_basis["candidates"]
+            materials = [{**ref, "content": knowledge.read_material(store.main, ref["id"])["content"]}
+                         for ref in context_basis["materials"]]
         context = {key: goal[key] for key in ("terminal", "hours_week", "deadline")}
         context.update(raw_goal=session["raw_goal"][:4000], materials=args.get("materials", []),
                        constraints={key: goal["constraints"][key] for key in
                                     ("baseline", "daily_minutes", "required_mastery", "required_criteria")
                                     if key in goal["constraints"]})
+        context["workspace_materials"] = materials
+        context["learning_preferences"] = context_basis["preferences"]
         context["domain_strategy"] = domain_profile
         context["research_sources"] = sources
         context["research_basis"] = basis
@@ -241,8 +259,8 @@ class Application:
         def finalize(store):
             if store.goal_get(sid) != goal:
                 raise ToolError("E_CONFLICT", "目标有变化，请重新生成草案")
-            if self._plan_basis(store, sid, goal) != context_basis:
-                raise ToolError("E_CONFLICT", "领域档案、调研或路径已更新，请重新生成草案")
+            if self._plan_basis(store, sid, goal, material_ids) != context_basis:
+                raise ToolError("E_CONFLICT", "规划引用的资料、能力证据或课程状态已更新，请重新生成草案")
             try:
                 _check(plan, _schema(*_TRANSPORT_SCHEMAS["plan_launch"]))
                 if args.get("method_execution"):

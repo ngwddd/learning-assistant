@@ -7,7 +7,8 @@ from coach import Coach
 from errors import ToolError
 from storage.common import _json, _load, content_digest, nid, now
 from .goals import open_goal
-from .requirements import require_current_plan
+from .requirements import need_session, require_current_plan
+from .retention import record_contact
 from . import domain
 
 
@@ -74,11 +75,90 @@ def detail(db, ident):
         "ORDER BY i.rowid DESC LIMIT 25", (ident, entry["memory_id"]))]
     basis = _load(entry.pop("memory_basis"), None)
     generation = _load(entry.pop("generation"), None)
-    current = next((card for card in memory if card["id"] == entry["memory_id"]), None)
     if basis:
-        basis["current"] = bool(current and current["revision"] == basis["revision"])
+        current = db.execute("SELECT revision FROM memory_item WHERE id=?", (entry["memory_id"],)).fetchone()
+        basis["current"] = bool(current and current[0] == basis["revision"])
     return {"note": {**entry, "source_status": "unverified_model", "memory_basis": basis,
                      "generation": generation}, "courses": courses, "memory": memory}
+
+
+def open_note(db, ident):
+    result = detail(db, ident)
+    basis = result["note"]["memory_basis"]
+    if basis:
+        record_contact(db, basis["memory_id"], basis["revision"])
+    for item, revision in db.execute(
+            "SELECT id,revision FROM memory_item WHERE json_extract(source,'$.knowledge_id')=? AND revision=1",
+            (ident,)):
+        record_contact(db, item, revision)
+    return result
+
+
+def preferences(db):
+    row = db.execute("SELECT style,minutes,updated_at FROM learner_preference WHERE id=1").fetchone()
+    return dict(row) if row else {"style": "balanced", "minutes": None, "updated_at": None}
+
+
+def set_preferences(db, args):
+    db.execute("INSERT INTO learner_preference VALUES (1,?,?,?) ON CONFLICT(id) DO UPDATE SET "
+               "style=excluded.style,minutes=excluded.minutes,updated_at=excluded.updated_at",
+               (args["style"], args.get("minutes"), now()))
+    return preferences(db)
+
+
+def save_material(db, args):
+    ident = args.get("id")
+    digest = content_digest(args["content"])
+    if ident:
+        row = db.execute("SELECT revision,archived FROM learner_material WHERE id=?", (ident,)).fetchone()
+        if not row:
+            raise ToolError("E_NOTFOUND", "资料不存在")
+        if row["archived"] or row["revision"] != args.get("base_revision"):
+            raise ToolError("E_CONFLICT", "资料已归档或版本已更改，请重新打开")
+        revision = row["revision"] + 1
+        db.execute("UPDATE learner_material SET title=?,revision=? WHERE id=?", (args["title"], revision, ident))
+    else:
+        ident, revision = nid("mat"), 1
+        db.execute("INSERT INTO learner_material (id,title,revision) VALUES (?,?,?)", (ident, args["title"], revision))
+    db.execute("INSERT INTO learner_material_content VALUES (?,?,?,?)", (ident, revision, args["content"], digest))
+    return {"id": ident, "revision": revision, "digest": digest}
+
+
+def library(db, include_archived=False, before_id=None):
+    rows = [dict(row) for row in db.execute(
+        "SELECT id,title,revision,archived FROM learner_material WHERE (? OR archived=0) "
+        "AND (? IS NULL OR rowid < (SELECT rowid FROM learner_material WHERE id=?)) ORDER BY rowid DESC LIMIT 51",
+        (include_archived, before_id, before_id))]
+    return {"items": rows[:50], "next": rows[49]["id"] if len(rows) > 50 else None}
+
+
+def read_material(db, ident, *, for_planning=False):
+    row = db.execute("SELECT m.*,c.content,c.digest FROM learner_material m JOIN learner_material_content c "
+                     "ON c.material_id=m.id AND c.revision=m.revision WHERE m.id=?", (ident,)).fetchone()
+    if not row:
+        raise ToolError("E_NOTFOUND", "资料不存在")
+    if for_planning and row["archived"]:
+        raise ToolError("E_CONFLICT", "引用资料已归档，请重新选择")
+    return dict(row)
+
+
+def archive_material(db, ident, archive):
+    read_material(db, ident)
+    db.execute("UPDATE learner_material SET archived=? WHERE id=?", (int(archive), ident))
+    return {"id": ident, "archived": archive}
+
+
+def planning_inputs(db, sid, path_id):
+    row = db.execute("SELECT body FROM eval WHERE session_id=? AND kind='planning_materials' "
+                     "AND json_extract(body,'$.path_id')=? ORDER BY rowid DESC LIMIT 1", (sid, path_id)).fetchone()
+    return _load(row[0], {}) if row else {}
+
+
+def pinned_materials(db, sid, path_id):
+    return [{**ref, "content": row[0]} for ref in planning_inputs(db, sid, path_id).get("materials", [])
+            if (row := db.execute("SELECT content FROM learner_material_content "
+                                  "WHERE material_id=? AND revision=? AND digest=?",
+                                  (ref["id"], ref["revision"], ref["digest"])).fetchone())]
 
 
 def to_course(store, args):
@@ -169,14 +249,31 @@ def reuse_candidates(store, sid, goal, target_nodes=()):
                 raise
             continue
         evidence = coach.mastery(row["session_id"], spec)
+        evidence_fingerprints = {}
+        for attempt in store.attempts(row["session_id"]):
+            evidence_fingerprints.setdefault(attempt["node_code"], []).append(
+                [attempt.get(key) for key in ("id", "result", "evidence", "judge", "hint_level")])
         for score, shared, node in matches:
             state = evidence.get(node["code"], {})
             level = state.get("status")
             if level not in ("independent", "delayed", "transfer") and not state.get("professional_evidence"):
                 continue
             ranked.append((score, {"course_id": row["session_id"], "path_version": row["version"],
+                                   "source_path": row["id"],
                                    "node_code": node["code"], "ability": node["name"][:120],
                                    "source_status": level, "matched_terms": shared[:8],
+                                   "evidence_digest": content_digest([state, evidence_fingerprints.get(node["code"], [])]),
                                    "professional_evidence": bool(state.get("professional_evidence")),
                                    "assessment_required": True}))
     return [item for _, item in sorted(ranked, key=lambda pair: -pair[0])[:6]]
+
+
+def diagnostic_history(store, sid):
+    need_session(store, sid)
+    return [dict(row) for row in store.main.execute(
+        "SELECT t.id AS task_id,t.node_code,p.version AS target_version,s.session_id AS source_course,"
+        "s.version AS source_version,d.source_node,d.source_assurance,a.id AS attempt_id,a.result,a.evidence,a.hint_level "
+        "FROM course_diagnostic d JOIN task t ON t.id=d.task_id JOIN path p ON p.id=d.target_path "
+        "JOIN path s ON s.id=d.source_path LEFT JOIN attempt a ON a.id="
+        "(SELECT i.id FROM attempt i WHERE i.task_id=t.id ORDER BY i.rowid DESC LIMIT 1) "
+        "WHERE t.session_id=? ORDER BY d.rowid DESC LIMIT 50", (sid,))]

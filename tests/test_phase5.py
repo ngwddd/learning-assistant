@@ -131,10 +131,23 @@ class Phase5Test(TestCase):
             profile = expect(call, "profile/abilities", {})["courses"][0]
             self.assertEqual(profile["session_id"], sid)
             self.assertTrue(all(ability["status"] == "unassessed" for ability in profile["nodes"]))
+            expect(call, "learning/lesson", {**scope, "node_code": "n01", "completed": True})
+            request = {**scope, "node_code": "n01", "diagnostic": {"course_id": old["session_id"], "node_code": "n01"}}
+            task = expect(call, "learning/next_exercise", request)["task_id"]
+            logged = expect(call, "learning/submit", {**scope, "task_id": task, "answer": "15"})
+            expect(call, "learning/evaluate", {**scope, "task_id": task, "attempt_id": logged["attempt_id"]})
+            [evidence] = expect(call, "learning/diagnostics", scope)["diagnostics"]
+            self.assertEqual((evidence["task_id"], evidence["attempt_id"], evidence["result"]), (task, logged["attempt_id"], "ok"))
+            self.assertEqual((evidence["source_course"], evidence["source_node"]), (old["session_id"], "n01"))
             with closing(Store(Path(root) / "alpha")) as store, store.operation():
                 path = store.path_active(sid)
                 context = model_context(store, sid, path, "B2", ["B3"], "用 Python 记录两笔支出")
                 self.assertEqual(context["prior_ability_candidates"], candidates)
+            stale = expect(call, "plans/generate", scope)["draft_id"]
+            with closing(Store(Path(root) / "alpha")) as store, store.operation():
+                store.judge_answer(more, "fail", "人工复核发现独立作答未达到对应标准", human=True)
+                store.restore(store.snapshot()["snapshot"])
+            expect(call, "plans/publish", {"draft_id": stale}, expected=409)
 
     def test_merge_and_pending_recall_keep_separate_time_boundaries(self):
         initial = datetime(2026, 1, 1, 21, tzinfo=timezone.utc)
@@ -176,3 +189,57 @@ class Phase5Test(TestCase):
             self.assertEqual(expect(call, "agenda/today", {})["new_memory_introduced"], 0)
             expect(call, "memory/manual_review", {"event_id": event, "verdict": "inconclusive"})
             self.assertEqual(expect(call, "agenda/today", {})["new_memory_introduced"], 0)
+
+
+    def test_opening_saved_knowledge_updates_only_observed_revision(self):
+        initial = datetime(2026, 2, 1, 9, tzinfo=timezone.utc)
+        with TemporaryDirectory() as root, patch("learning_clock.current", return_value=initial) as clock, running(root, WebModel()) as call:
+            note = expect(call, "knowledge/answer", {"question": "记录两个数"})["knowledge_id"]
+            batch = expect(call, "memory/import", {"knowledge_id": note, "title": "知识",
+                           "cards": [{"front": "三加五", "back": "8"}]})["batch"]
+            [card] = expect(call, "memory/items", {"batch": batch})["items"]
+            expect(call, "memory/change", {"id": card["id"], "action": "promote"})
+            def recall(key):
+                event = expect(call, "memory/start", {"id": card["id"], "direction": "forward", "mode": "long"},
+                               key=key)["event_id"]
+                expect(call, "memory/recall", {"event_id": event, "action": "submit", "answer": "8"})
+                return event
+            recall("first")
+            clock.return_value += timedelta(days=31)
+            expect(call, "network/open", {"id": note}, key="opened")
+            clock.return_value += timedelta(hours=3)
+            expect(call, "network/detail", {"id": note})
+            expect(call, "network/open", {"id": note}, key="opened")
+            event = recall("delayed")
+            stats = expect(call, "memory/stats", {"batch": batch})
+            self.assertEqual(next(row["retention_s"] for row in stats["events"] if row["id"] == event), 10800)
+            self.assertEqual(stats["30d"]["measured"], 0)
+
+    def test_planning_material_revisions_preferences_and_restore(self):
+        model = ObservedModel()
+        with TemporaryDirectory() as root, running(root, model) as call:
+            item = expect(call, "library/save", {"title": "本地账单样例", "content": "初始示例"})["id"]
+            expect(call, "library/detail", {"id": item}, expected=404, token="beta")
+            expect(call, "profile/preference_save", {"style": "practice", "minutes": 25})
+            self.assertEqual(expect(call, "profile/preferences", {}, token="beta")["style"], "balanced")
+            sid = expect(call, "goals/open", {"raw_goal": "学习记账"})["session_id"]
+            scope = {"session_id": sid}
+            expect(call, "goals/confirm", {**scope, "terminal": "建立可核对的账单"})
+            request = {**scope, "material_ids": [item]}
+            stale = expect(call, "plans/generate", request)["draft_id"]
+            update = {"id": item, "base_revision": 1, "title": "账单", "content": "更新示例"}
+            expect(call, "library/save", update)
+            expect(call, "library/save", update, expected=409)
+            expect(call, "plans/publish", {"draft_id": stale}, expected=409)
+            fresh = expect(call, "plans/generate", request)["draft_id"]
+            context = model.contexts["course_plan"]
+            self.assertEqual(context["learning_preferences"]["minutes"], 25)
+            self.assertEqual(context["workspace_materials"][0]["content"], "更新示例")
+            expect(call, "plans/publish", {"draft_id": fresh})
+            expect(call, "library/archive", {"id": item, "archive": True})
+            expect(call, "plans/generate", request, expected=409)
+            comparison = expect(call, "plans/compare", {**scope, "older": 1, "newer": 1})
+            self.assertEqual(comparison["newer"]["materials"][0]["revision"], 2)
+            with closing(Store(Path(root) / "alpha")) as store, store.operation():
+                store.restore(store.snapshot()["snapshot"])
+            self.assertEqual(expect(call, "library/detail", {"id": item})["revision"], 2)
