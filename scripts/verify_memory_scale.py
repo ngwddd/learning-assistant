@@ -7,6 +7,7 @@ from math import ceil
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from statistics import median
+import secrets
 import sys
 from tempfile import TemporaryDirectory
 from time import perf_counter
@@ -16,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from learning_core import agenda, retention
 from learning_web.application import Application
 from store import Store
+from scripts.verify_phase7_local import reboot, request
 
 
 def benchmark(label, query, expected, repetitions):
@@ -38,7 +40,7 @@ def report(label, samples):
 def main():
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("--events", type=int, default=50000)
-    parser.add_argument("--repetitions", type=int, default=20)
+    parser.add_argument("--repetitions", type=int, default=100)
     parser.add_argument("--mixed", action="store_true", help="Include long, failed, assisted and pending recall, practice cycles and concurrent local API calls")
     parser.add_argument("--allocations", action="store_true", help="Measure a separate Python allocation peak for statistics")
     arguments = parser.parse_args()
@@ -48,9 +50,10 @@ def main():
         parser.error("--events must be non-negative")
     size = 5000
     with TemporaryDirectory(prefix="study-memory-scale-") as root:
-        measure_workspace(root, arguments, size)
+        workspace = Path(root) / "bench"
+        measure_workspace(workspace, arguments, size)
         if arguments.mixed:
-            exercise_concurrent_api(root, arguments.repetitions, size)
+            exercise_concurrent_api(workspace, arguments.repetitions, size)
 
 
 def measure_workspace(root, arguments, size):
@@ -75,6 +78,12 @@ def measure_workspace(root, arguments, size):
         benchmark("daily agenda", lambda: agenda.today(store, 480),
                   lambda data: len(data["scheduled"]) + len(data["remaining"]) == size - (8 if arguments.mixed else 0), arguments.repetitions)
         benchmark("recall statistics", lambda: retention.statistics(db, batch), lambda data: data["total"] == size, arguments.repetitions)
+        def sqlite_write():
+            with db:
+                db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES('bench_write',?)", (str(perf_counter()),))
+            return True
+
+        benchmark("SQLite single-row commit", sqlite_write, bool, arguments.repetitions)
         if arguments.allocations:
             tracemalloc.start()
             retention.statistics(db, batch)
@@ -118,21 +127,27 @@ def exercise_concurrent_api(root, repetitions, size):
                     f"practice-{index}")
         call("practice/confirm", {"cycle_id": plan["cycle_id"]}, f"confirm-{index}")
 
-    def exercise(index):
+    def exercise(index, invoke, prefix):
         start = perf_counter()
         if index % 2:
-            result = call("goals/open", {"raw_goal": f"Write {index}"}, f"sample-{index}")
+            result = invoke("goals/open", {"raw_goal": f"Write {index}"}, f"{prefix}-{index}")
             assert result["session_id"]
         else:
-            agenda_result = call("agenda/today", {})
+            agenda_result = invoke("agenda/today", {}, None)
             assert agenda_result["pending_memory_reviews"] == 8
             assert len(agenda_result["scheduled"]) + len(agenda_result["remaining"]) >= size - 8
         return index % 2, (perf_counter() - start) * 1000
 
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        samples = list(pool.map(exercise, range(repetitions * 2)))
-    for operation, label in ((0, "concurrent agenda read"), (1, "concurrent goal write")):
-        report(label, [elapsed for kind, elapsed in samples if kind == operation])
+    def measure(label, invoke):
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            samples = list(pool.map(lambda index: exercise(index, invoke, label), range(repetitions * 2)))
+        for operation, name in ((0, "agenda read"), (1, "goal write")):
+            report(f"{label} concurrent {name}", [elapsed for kind, elapsed in samples if kind == operation])
+
+    measure("application", call)
+    token = secrets.token_urlsafe(32)
+    reboot(root.parent, {root.name: token}, lambda server: measure(
+        "HTTP", lambda route, args, key: request(server, token, route, args, key=key)))
 
 if __name__ == "__main__":
     main()

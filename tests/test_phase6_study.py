@@ -4,7 +4,7 @@ from copy import deepcopy
 import json
 from unittest import TestCase
 
-from scripts.phase6_study import PROTOCOL, RUBRICS, freeze_plan, seal_records, summarize
+from scripts.phase6_study import LONGITUDINAL, allocation, PROTOCOL, RUBRICS, freeze_plan, seal_records, summarize
 
 
 class StudyProtocolTest(TestCase):
@@ -83,3 +83,60 @@ class StudyProtocolTest(TestCase):
         _, cases, reviewers = self.seal()
         group = summarize(cases, reviewers, [])["intervention"]["24h"]
         self.assertEqual((group["scheduled"], group["measured"], group["outcomes"]["missing_record"]), (1, 0, 1))
+
+    def longitudinal(self):
+        self.rubrics = json.loads(RUBRICS.with_name("phase6-pilot-rubrics-v3.json").read_text(encoding="utf8"))
+        self.plan.update(protocol=LONGITUDINAL, immediate_window_minutes=15, allocation={
+            "method": "stratified-hash-v1", "stratification_basis": "prior experience", "seed": "0" * 32})
+        roster = self.plan["participants"]
+        roster[0]["stratum"] = "novice"
+        arm = allocation(roster, self.plan["allocation"]["seed"])[self.learner]
+        roster[0]["arm"] = self.data["participants"][0]["arm"] = arm
+        self.plan["slots"][0].update(baseline_id="5" * 32, immediate_id="6" * 32, immediate_item="python-filter-third")
+        self.data["protocol"] = LONGITUDINAL
+        self.data["observations"][0].update(
+            baseline={"tested_at": "2026-01-01T10:00:00Z", "assisted": False, "answer": "missed boundary"},
+            learning_ended_at="2026-01-01T10:58:00Z",
+            immediate={"tested_at": "2026-01-01T11:00:00Z", "assisted": False, "answer": "includes boundary"})
+        self.plan_digest = freeze_plan(self.plan, self.rubrics)
+        return arm
+
+    def test_scored_transitions_require_paired_independent_evidence(self):
+        arm = self.longitudinal()
+        _, cases, reviewers = self.seal()
+        votes = []
+        for ident, case in cases.items():
+            packet = case["packet"]
+            for reviewer in reviewers:
+                grade = "fail" if case["window"] == "baseline" else "pass"
+                votes.append({"observation": ident, "reviewer": reviewer, "blinded": True,
+                              "reviewed_at": self.data["sealed_at"], "rubric_version": packet["rubric_version"],
+                              "evidence_digest": packet["evidence_digest"], "reason": "Checked each boundary",
+                              "checks": dict.fromkeys(packet["criteria"], grade)})
+        group = summarize(cases, reviewers, votes)[arm]
+        for stage in ("immediate", "24h"):
+            self.assertEqual(group[stage]["paired_with_baseline"], {"incorrect->correct": 1})
+        del self.data["observations"][0]["baseline"]
+        _, cases, reviewers = self.seal()
+        group = summarize(cases, reviewers, [v for v in votes if v["observation"] != "5" * 32])[arm]
+        self.assertEqual(group["baseline"]["outcomes"], {"missing_record": 1})
+        self.assertFalse(group["24h"]["paired_with_baseline"])
+
+    def test_longitudinal_deadlines_and_allocation(self):
+        arm = self.longitudinal()
+        row = self.data["observations"][0]
+        row["tested_at"] = "2026-01-02T16:01:00Z"
+        with self.assertRaisesRegex(ValueError, "deadline"):
+            self.seal()
+        row["tested_at"] = "2026-01-02T16:00:00Z"
+        self.seal()
+        row["immediate"]["tested_at"] = "2026-01-01T11:14:00Z"
+        with self.assertRaisesRegex(ValueError, "Immediate"):
+            self.seal()
+        self.plan["slots"][0]["window_closes_at"] = "2026-01-02T15:59:59Z"
+        self.plan_digest = freeze_plan(self.plan, self.rubrics)
+        with self.assertRaisesRegex(ValueError, "full actual"):
+            self.seal()
+        self.plan["participants"][0]["arm"] = "control" if arm == "intervention" else "intervention"
+        with self.assertRaisesRegex(ValueError, "allocation"):
+            freeze_plan(self.plan, self.rubrics)

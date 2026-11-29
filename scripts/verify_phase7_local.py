@@ -14,12 +14,13 @@ from uuid import uuid4
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from learning_web.http import make_server
 from store import Store
+from scripts.verify_phase7_remote import exercise
 
 
-def request(server, token, route, data, expected=200):
+def request(server, token, route, data, expected=200, key=None):
     url = f"http://127.0.0.1:{server.server_port}/v1/{route}"
     req = Request(url, json.dumps(data).encode(), headers={"Content-Type": "application/json",
-                  "Authorization": f"Bearer {token}", "Idempotency-Key": uuid4().hex})
+                  "Authorization": f"Bearer {token}", "Idempotency-Key": key or uuid4().hex})
     try:
         response = urlopen(req, timeout=45)
     except HTTPError as error:
@@ -46,29 +47,24 @@ def main():
         root = Path(directory)
         tokens = {key: secrets.token_urlsafe(32) for key in ("alpha", "beta")}
 
-        def seed(server):
-            return request(server, tokens["alpha"], "goals/open", {"raw_goal": "Rehearsal only"})["session_id"]
+        receipt = {"run": uuid4().hex}
 
-        sid = reboot(root, tokens, seed)
+        def check(mode):
+            def scenario(server):
+                def post(workspace):
+                    return lambda route, data, *, key=None, status=200: request(
+                        server, tokens[workspace], route, data, status, key)
+                exercise(mode, receipt, post("alpha"), post("beta"))
+            reboot(root, tokens, scenario)
 
-        def verify_isolation(server):
-            assert request(server, tokens["alpha"], "learning/state", {"session_id": sid})["session_id"] == sid
-            request(server, tokens["beta"], "learning/state", {"session_id": sid}, 404)
-
-        reboot(root, tokens, verify_isolation)
+        check("seed")
         with closing(Store(root / "alpha")) as store, store.operation():
             snapshot = store.snapshot()["snapshot"]
-        later = reboot(root, tokens, seed)
-        assert sid != later
+        check("after-restart")
         with closing(Store(root / "alpha")) as store, store.operation():
             recovery = store.restore(snapshot)["recovery_snapshot"]
             assert (store.backup_dir / recovery).is_file()
-
-        def verify_restore(server):
-            verify_isolation(server)
-            request(server, tokens["alpha"], "learning/state", {"session_id": later}, 404)
-
-        reboot(root, tokens, verify_restore)
+        check("after-restore")
     print("PASS local rehearsal: restart, workspace isolation, snapshot recovery and pre-restore backup")
 
 
