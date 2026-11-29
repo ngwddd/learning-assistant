@@ -10,5 +10,6 @@
   {"id": "t7-start", "window": "7d", "minutes": 10080, "outcome": "partial", "exposure": "none_reported", "assisted": false, "independent_review": true, "expected": "partial"},
   {"id": "t7-end", "window": "7d", "minutes": 11520, "outcome": "insufficient", "exposure": "none_reported", "assisted": false, "independent_review": true, "expected": "insufficient"},
   {"id": "t7-late", "window": "7d", "minutes": 11521, "outcome": "correct", "exposure": "none_reported", "assisted": false, "independent_review": true, "expected": "out_of_window"},
-  {"id": "t7-model-only", "window": "7d", "minutes": 10100, "outcome": "correct", "exposure": "none_reported", "assisted": false, "independent_review": false, "expected": "unreviewed"}
+  {"id": "t7-model-only", "window": "7d", "minutes": 10100, "outcome": "correct", "exposure": "none_reported", "assisted": false, "independent_review": false, "expected": "unreviewed"},
+  {"id": "t7-overlap", "window": "7d", "minutes": 9000, "outcome": "correct", "exposure": "additional", "assisted": true, "independent_review": false, "expected": "out_of_window", "flags": ["out_of_window", "additional_contact", "assisted", "unreviewed"]}
 ]

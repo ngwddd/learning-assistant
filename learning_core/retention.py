@@ -8,6 +8,8 @@ from uuid import uuid4
 
 from errors import ToolError
 import learning_clock
+from lessons import lesson_inventory
+from storage.common import content_digest
 from .disposition import is_blocked
 
 INTERVAL_DAYS = (1, 3, 7, 14, 30, 60)
@@ -45,13 +47,18 @@ def matches(given, expected, kind):
     return _normalized(given) == _normalized(expected)
 
 
-def source(store, session, node):
+def source(store, session, node, *, pin_lesson=False):
     if not session:
         return {}
     path = store.path_active(session)
     if not path or not any(item["code"] == node for item in path["spec"]["nodes"]):
         raise ToolError("E_NOTFOUND", "课程能力点不存在")
-    return {"session_id": session, "path_id": path["id"], "node_code": node}
+    link = {"session_id": session, "path_id": path["id"], "node_code": node}
+    if pin_lesson:
+        lessons, _ = lesson_inventory(store, path)
+        if node in lessons:
+            link["lesson_digest"] = content_digest(lessons[node])
+    return link
 
 
 def _revision(db, ident, revision, data):
@@ -340,12 +347,18 @@ def record_contact(db, ident, revision, channel):
         "WHERE excluded.exposed_at>=memory_contact.exposed_at", (ident, revision, stamp(now()), channel))
 
 
-def record_source_contact(db, channel, **source):
+def record_source_contact(db, channel, *, lesson_version=None, **source):
     clauses = " AND ".join(f"json_extract(i.source,'$.{key}')=?" for key in source)
+    params = tuple(source.values())
+    if lesson_version:
+        version, allow_legacy = lesson_version
+        clauses += " AND (json_extract(i.source,'$.lesson_digest')=? OR "
+        clauses += "(? AND json_extract(i.source,'$.lesson_digest') IS NULL))"
+        params += (version, allow_legacy)
     rows = db.execute("SELECT i.id,i.revision,o.front,o.back,o.kind,c.front,c.back,c.kind FROM memory_item i "
                       "JOIN memory_content o ON o.item_id=i.id AND o.revision=1 "
                       "JOIN memory_content c ON c.item_id=i.id AND c.revision=i.revision "
-                      "WHERE " + clauses, tuple(source.values())).fetchall()
+                      "WHERE " + clauses, params).fetchall()
     for ident, revision, old_front, old_back, old_kind, front, back, kind in rows:
         record_contact(db, ident, 1, channel)
         if (revision != 1 and kind == old_kind and matches(front, old_front, kind) and matches(back, old_back, kind)):

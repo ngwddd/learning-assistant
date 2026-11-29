@@ -287,7 +287,8 @@ function lessonBlock(lesson, sid) {
   block.append(node("p", lesson.explanation, "answer"));
   if (lesson.example) block.append(node("p", lesson.example.prompt), node("p", lesson.example.walkthrough, "answer"));
   actions(block, button("读完了", async () => {
-    await api("learning/lesson", {session_id: sid, node_code: lesson.node_code, completed: true});
+    await api("learning/lesson", {session_id: sid, node_code: lesson.node_code, completed: true,
+      ...(lesson.content_digest && {content_digest: lesson.content_digest})});
     await openCourse(sid);
   }));
   return block;

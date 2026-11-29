@@ -63,7 +63,7 @@ MODEL = {"memory/extract", "memory/model_review", "practice/suggest"}
 def execute(store, route, args):
     db = store.main
     if route == "memory/import":
-        source = retention.source(store, args.get("session_id"), args.get("node_code"))
+        source = retention.source(store, args.get("session_id"), args.get("node_code"), pin_lesson=True)
         source.update(origin="material" if args.get("material_label") else "manual")
         if args.get("knowledge_id"):
             ref = knowledge.get(db, args["knowledge_id"])

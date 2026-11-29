@@ -292,7 +292,17 @@ def diagnostic_history(store, sid):
         "JOIN path s ON s.id=d.source_path LEFT JOIN attempt a ON a.id="
         "(SELECT i.id FROM attempt i WHERE i.task_id=t.id ORDER BY i.rowid DESC LIMIT 1) "
         "WHERE t.session_id=? ORDER BY d.rowid DESC LIMIT 50", (sid,))]
-    histories = {row["attempt_id"]: [] for row in rows if row["attempt_id"]}
+    attempts = {row["task_id"]: [] for row in rows}
+    if not attempts:
+        return rows
+    keys = ",".join("?" for _ in attempts)
+    histories = {}
+    for entry in store.main.execute(
+            "SELECT id,task_id,result,evidence,hint_level,created_at,judge_reason FROM attempt "
+            f"WHERE session_id=? AND task_id IN ({keys}) ORDER BY rowid", (sid, *attempts)):
+        attempt = {**dict(entry), "revisions": []}
+        attempts[entry["task_id"]].append(attempt)
+        histories[entry["id"]] = attempt["revisions"]
     for entry in store.main.execute("SELECT id,created_at,body FROM eval "
                                     "WHERE session_id=? AND kind='judgment_revision' ORDER BY rowid", (sid,)):
         review = _load(entry["body"], {})
@@ -300,5 +310,6 @@ def diagnostic_history(store, sid):
             histories[attempt].append({"id": entry["id"], "at": entry["created_at"], "previous": review["previous"],
                                        "current": review["current"]})
     for row in rows:
+        row["attempts"] = attempts[row["task_id"]]
         row["revisions"] = histories.get(row["attempt_id"], [])
     return rows

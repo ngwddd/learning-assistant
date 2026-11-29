@@ -51,6 +51,7 @@ def specs(env):
         ('day_start', '安排一次学习。minutes 是本次基础分钟；extension_minutes 是当日额外分钟，将与本次基础分钟相加，可用 0 撤回；lesson_only 可先只读讲解。', 't_day_start', daily_params, ['session_id']),
         ('lesson_get', '读取讲解。学习者确认读完传 completed=true；确认回看后，用 review_terms 提交本课到期术语。', 't_lesson_get',
          {'session_id': {'type': 'string'}, 'node_code': {'type': 'string'}, 'completed': {'type': 'boolean'},
+          'content_digest': {'type': 'string', 'pattern': '^[a-f0-9]{64}$'},
           'review_terms': {'type': 'array', 'minItems': 1, 'maxItems': 4,
                            'items': {'type': 'string', 'minLength': 1}},
           'elapsed_s': {'type': 'integer', 'minimum': 0}}, ['session_id', 'node_code']),

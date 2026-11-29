@@ -6,7 +6,7 @@ def _pick(value, fields):
 
 
 def lesson(value):
-    result = _pick(value, "node_code path_id code name minutes explanation terms resource_ids completed")
+    result = _pick(value, "node_code path_id code name minutes explanation terms resource_ids completed content_digest")
     for key in ("terms", "resource_ids"):
         if key in result:
             result[key] = _strings(result[key])
