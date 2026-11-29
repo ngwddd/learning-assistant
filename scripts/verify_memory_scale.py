@@ -47,7 +47,14 @@ def main():
     if arguments.events < 0:
         parser.error("--events must be non-negative")
     size = 5000
-    with TemporaryDirectory(prefix="study-memory-scale-") as root, closing(Store(root)) as store, store.operation():
+    with TemporaryDirectory(prefix="study-memory-scale-") as root:
+        measure_workspace(root, arguments, size)
+        if arguments.mixed:
+            exercise_concurrent_api(root, arguments.repetitions, size)
+
+
+def measure_workspace(root, arguments, size):
+    with closing(Store(root)) as store, store.operation():
         db = store.main
         with db:
             batch = retention.import_cards(db, [
@@ -74,8 +81,6 @@ def main():
             _, peak = tracemalloc.get_traced_memory()
             tracemalloc.stop()
             print(f"statistics Python allocations peak: {peak / (1024 * 1024):.2f} MiB")
-    if arguments.mixed:
-        exercise_concurrent_api(arguments.repetitions)
 
 
 def make_mixed(db, ids, timestamp, events):
@@ -97,37 +102,37 @@ def make_mixed(db, ids, timestamp, events):
     assert db.execute("SELECT COUNT(*) FROM recall_event").fetchone()[0] == events + 8
 
 
-def exercise_concurrent_api(repetitions):
-    with TemporaryDirectory(prefix="study-mixed-api-") as root:
-        app = Application(root)
+def exercise_concurrent_api(root, repetitions, size):
+    app = Application(root)
 
-        def call(route, args, key=None):
-            return app.execute(route, args, key)[1]
+    def call(route, args, key=None):
+        return app.execute(route, args, key)[1]
 
-        for index in range(3):
-            call("goals/open", {"raw_goal": f"Local synthetic course {index}"}, f"setup-{index}")
-        upcoming = retention.stamp(retention.now() + timedelta(hours=1))
-        for index in range(3):
-            plan = call("practice/create", {"title": "Synthetic practice", "domain": "study",
-                        "goal": "Review a fictional written exercise",
-                        "tasks": [{"title": "Read the sample", "due_at": upcoming, "minutes": 5, "recovery": "Pause"}]},
-                        f"practice-{index}")
-            call("practice/confirm", {"cycle_id": plan["cycle_id"]}, f"confirm-{index}")
+    for index in range(3):
+        call("goals/open", {"raw_goal": f"Local synthetic course {index}"}, f"setup-{index}")
+    upcoming = retention.stamp(retention.now() + timedelta(hours=1))
+    for index in range(3):
+        plan = call("practice/create", {"title": "Synthetic practice", "domain": "study",
+                    "goal": "Review a fictional written exercise",
+                    "tasks": [{"title": "Read the sample", "due_at": upcoming, "minutes": 5, "recovery": "Pause"}]},
+                    f"practice-{index}")
+        call("practice/confirm", {"cycle_id": plan["cycle_id"]}, f"confirm-{index}")
 
-        def exercise(index):
-            start = perf_counter()
-            if index % 2:
-                result = call("goals/open", {"raw_goal": f"Write {index}"}, f"sample-{index}")
-                assert result["session_id"]
-            else:
-                assert "scheduled" in call("agenda/today", {})
-            return index % 2, (perf_counter() - start) * 1000
+    def exercise(index):
+        start = perf_counter()
+        if index % 2:
+            result = call("goals/open", {"raw_goal": f"Write {index}"}, f"sample-{index}")
+            assert result["session_id"]
+        else:
+            agenda_result = call("agenda/today", {})
+            assert agenda_result["pending_memory_reviews"] == 8
+            assert len(agenda_result["scheduled"]) + len(agenda_result["remaining"]) >= size - 8
+        return index % 2, (perf_counter() - start) * 1000
 
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            samples = list(pool.map(exercise, range(repetitions * 2)))
-        for operation, label in ((0, "concurrent agenda read"), (1, "concurrent goal write")):
-            report(label, [elapsed for kind, elapsed in samples if kind == operation])
-
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        samples = list(pool.map(exercise, range(repetitions * 2)))
+    for operation, label in ((0, "concurrent agenda read"), (1, "concurrent goal write")):
+        report(label, [elapsed for kind, elapsed in samples if kind == operation])
 
 if __name__ == "__main__":
     main()
