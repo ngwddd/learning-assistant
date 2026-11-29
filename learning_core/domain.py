@@ -51,22 +51,32 @@ def profile(goal):
     terminal = goal["terminal"]
     text = terminal.casefold()
     baseline = str(goal.get("constraints", {}).get("baseline") or "")
-    domain = next((name for name, pattern in DOMAIN_PATTERNS.items() if re.search(pattern, text)), "general")
+    matches = [name for name, pattern in DOMAIN_PATTERNS.items() if re.search(pattern, text)]
+    domain = matches[0] if matches else "general"
+    if "programming" in matches and re.search(r"使用\s*(python|javascript|sql)|\busing\s+(python|javascript|sql)", text):
+        domain = "programming"
     goal_kind = ("exam" if re.search(r"考试|限时|备考|\bexam\b", text) else
-                 "research" if re.search(r"研究|综述|证明|专家|research|proof", text) else "foundations")
-    advanced = bool(re.search(r"熟练|已掌握|能独立|资深|多年|advanced|experienced|already (know|can)", baseline, re.I))
-    evidence_depth = 3 if goal_kind == "research" else 2 if domain != "general" or goal_kind == "exam" else 1
-    return {"domain": domain, "goal_type": goal_kind, "support": "independent" if advanced else "guided",
-            "research_depth": evidence_depth, "default_method": DEFAULTS[domain][goal_kind],
+                 "research" if re.search(r"研究|综述|证明|周期化|research|proof", text) else "foundations")
+    facts = baseline or terminal
+    negative = re.search(r"尚未|还没|没有|未掌握|不会|不能独立|不熟悉|not yet|cannot|beginner", facts, re.I)
+    expert = re.search(r"专家|资深|多年|expert|experienced", facts, re.I)
+    independent = re.search(r"熟练|已掌握|能独立|advanced|already (know|can)", facts, re.I)
+    level = "beginner" if negative else "expert" if expert else "intermediate" if independent else "unknown"
+    evidence_depth = 3 if goal_kind == "research" else 2 if matches or goal_kind == "exam" else 1
+    default = "training" if domain == "running" and level == "expert" else DEFAULTS[domain][goal_kind]
+    return {"domain": domain, "domains": matches or ["general"], "goal_type": goal_kind, "level": level,
+            "confidence": "rule_match" if matches else "needs_confirmation",
+            "support": "independent" if level in ("expert", "intermediate") else "guided",
+            "research_depth": evidence_depth, "default_method": default,
             "safety": "只使用一般训练原则与已进行的活动观察，严禁将测验成绩当成身体表现。"
-                      if domain == "running" else ""}
+                      if "running" in matches else ""}
 
 
 def strategy(goal_profile, node, override=None):
     text = (node["name"] + " " + node.get("desc", "")).casefold()
     inferred = next((item for item, pattern in NODE_PATTERNS.items() if re.search(pattern, text)), None)
     method = override or inferred or goal_profile["default_method"]
-    if method == "training" and goal_profile["domain"] != "running":
+    if method == "training" and "running" not in goal_profile.get("domains", [goal_profile["domain"]]):
         method = "example"
     label, action, evidence, exit_criterion = METHODS[method]
     scaffold = "先读例子并尝试一次，再独立提交。" if goal_profile["support"] == "guided" else "先独立完成，按反馈补查前置。"
@@ -95,11 +105,17 @@ def _identity(node):
     return [*node_identity(node)[:3], sorted(node.get("requires", []))]
 
 
-def change_method(store, sid, node, method, goal):
-    if method not in METHODS or (method == "training" and profile(goal)["domain"] != "running"):
+def change_method(store, sid, node, method, goal, path_id=None):
+    if method not in METHODS or (method == "training" and "running" not in profile(goal)["domains"]):
         raise ToolError("E_SCHEMA", "此学习方法不适用于当前领域")
-    store._insert_eval(sid, "node_method", {"node_code": node["code"], "identity": _identity(node), "method": method})
-    return strategy(profile(goal), node, method)
+    before = strategies(store, sid, goal, [node])[node["code"]]["method"]
+    if before == method:
+        return {**strategy(profile(goal), node, method), "archived_tasks": 0}
+    event = store._insert_eval(sid, "node_method", {"path_id": path_id, "node_code": node["code"],
+                              "identity": _identity(node), "method": method})
+    archived = store.main.execute("UPDATE task SET state='archived' WHERE session_id=? AND node_code=? AND state='pending'",
+                                  (sid, node["code"])).rowcount
+    return {**strategy(profile(goal), node, method), "revision_id": event["eval_id"], "archived_tasks": archived}
 
 
 def latest_research(store, sid, path_id):
@@ -109,12 +125,12 @@ def latest_research(store, sid, path_id):
     if not row:
         return None
     result = _load(row[0], {})
-    return {**result, "historical": True} if result.get("path_id") != path_id else result
+    return {**result, "historical": True} if result.get("path_id") not in (None, path_id) else result
 
 
-def research_excerpts(store, sid, path_id):
+def research_excerpts(store, sid, path_id, goal=None):
     result = latest_research(store, sid, path_id)
-    if not result or result.get("historical"):
+    if not result or result.get("historical") or (goal is not None and result.get("goal") != goal["terminal"]):
         return {}
     return {key: [{field: source[field] for field in ("title", "locator", "excerpt", "checked_at") if field in source}
                   for source in track["sources"] if source["status"] == "direct_read"]

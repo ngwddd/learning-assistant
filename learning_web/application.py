@@ -8,7 +8,7 @@ from time import monotonic
 from domain_constants import TASK_KINDS
 from errors import ToolError
 from learning_policy import has_observation
-from learning_core.domain import profile, strategy
+from learning_core.domain import profile, research_excerpts, strategy
 from learning_core.goals import confirm_goal, open_goal
 from learning_core.plans import get_learning_state, preview_plan, publish_plan
 from learning_core.practice import check_task_session, record_feedback, start_day, submit_attempt
@@ -33,7 +33,9 @@ _SERVICES = {
 _ID = {"type": "string", "minLength": 1, "maxLength": 128}
 _EXTRAS = {
     "plans/generate": ({"session_id": _ID, "materials": {"type": "array", "maxItems": 5,
-                       "items": {"type": "string", "maxLength": 3000}}}, ["session_id"]),
+                       "items": {"type": "string", "maxLength": 3000}},
+                       "subjects": {"type": "array", "maxItems": 6,
+                                    "items": {"type": "string", "minLength": 1, "maxLength": 80}}}, ["session_id"]),
     "plans/publish": ({"draft_id": _ID}, ["draft_id"]),
     "learning/submit": ({"session_id": _ID, "task_id": _ID, "answer": {"type": "string", "pattern": r"\S",
                          "maxLength": 8000}, "elapsed_s": {"type": "integer", "minimum": 0}}, ["session_id", "task_id", "answer"]),
@@ -175,13 +177,21 @@ class Application:
                 raise ToolError("E_CONFLICT", "请先确认学习目标")
             active = store.path_active(sid)
             base_version = active["version"] if active else 0
+            sources = research_excerpts(store, sid, active["id"] if active else None, goal)
         context = {key: goal[key] for key in ("terminal", "hours_week", "deadline")}
         context.update(raw_goal=session["raw_goal"][:4000], materials=args.get("materials", []),
                        constraints={key: goal["constraints"][key] for key in
                                     ("baseline", "daily_minutes", "required_mastery", "required_criteria")
                                     if key in goal["constraints"]})
         context["domain_strategy"] = profile(goal)
-        candidate, usage = self._model("course_plan", prompts.PLAN, context, prompts.PLAN_SCHEMA, 4500)
+        context["research_sources"] = sources
+        context["learner_confirmed_subjects"] = args.get("subjects", [])
+        compact = self.provider is not None and self.provider.name == "deepseek"
+        instructions, schema = ((prompts.COMPACT_PLAN, prompts.COMPACT_PLAN_SCHEMA) if compact
+                                else (prompts.PLAN, prompts.PLAN_SCHEMA))
+        candidate, usage = self._model("course_plan", instructions, context, schema, 4500)
+        if compact:
+            candidate = prompts.compact_course(candidate)
         plan = prompts.to_plan(sid, candidate, base_version)
         alignment = None
         if candidate["first_exercises"] and candidate["bands"] and candidate["bands"][0]["skills"]:

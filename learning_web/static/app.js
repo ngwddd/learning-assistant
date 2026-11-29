@@ -162,7 +162,46 @@ async function resumeJob(job, storage) {
   if (state.sessionKey) sessionStorage.setItem(state.sessionKey, sid);
   await api("goals/confirm", {session_id: sid, terminal: job.goal}, undefined, suffix("confirm"));
   await recent();
-  await draftCourse(sid, {job, storage});
+  if (job.started) return draftCourse(sid, {job, storage});
+  await prepareCourse(sid, job, storage);
+}
+
+async function prepareCourse(sid, job, storage) {
+  const data = await api("domain/profile", {session_id: sid});
+  show("确认学习起点");
+  const label = node("label", "已有基础（可选）");
+  const baseline = node("textarea");
+  baseline.rows = 2;
+  baseline.value = job.baseline || "";
+  baseline.placeholder = "例如：懂数列定义，还不能独立证明";
+  label.append(baseline);
+  const summary = node("p", "建议调研 R" + data.profile.research_depth, "line-note");
+  result.append(node("p", job.goal), label, summary);
+  const confirm = async () => {
+    const value = baseline.value.trim();
+    if (value !== (job.baseline || "")) {
+      await api("goals/confirm", {session_id: sid, terminal: job.goal, constraints: {baseline: value}});
+      job.baseline = value;
+      sessionStorage.setItem(storage, JSON.stringify(job));
+    }
+  };
+  actions(result, button("生成学习路径", async () => {
+    await confirm();
+    job.started = true;
+    sessionStorage.setItem(storage, JSON.stringify(job));
+    await draftCourse(sid, {job, storage});
+  }, true), button("分析学习起点", async () => {
+    await confirm();
+    const analysed = await api("domain/profile", {session_id: sid, assist: true});
+    const suggested = analysed.suggestion;
+    summary.textContent = suggested.subjects.join("、") + " · " + suggested.evidence;
+    if (suggested.baseline_suggestion || suggested.subjects.length) actions(summary, button("采用此建议", () => {
+      if (suggested.baseline_suggestion) baseline.value = suggested.baseline_suggestion;
+      job.subjects = suggested.subjects.map(item => item.slice(0, 80).trim()).filter(Boolean).slice(0, 6);
+      sessionStorage.setItem(storage, JSON.stringify(job));
+    }));
+  }));
+  result.append(researchForm(data.profile, data.research, sid, confirm));
 }
 
 function showPendingJob(job, storage) {
@@ -178,7 +217,8 @@ async function draftCourse(sid, workflow = null) {
   const {job, storage} = workflow || {};
   const materials = job ? job.materials : $("#materials").value.trim();
   const id = job ? job.id + "-generate-" + job.revision : undefined;
-  const draft = await api("plans/generate", {session_id: sid, ...(materials ? {materials: [materials]} : {})}, undefined, id);
+  const draft = await api("plans/generate", {session_id: sid, ...(materials ? {materials: [materials]} : {}),
+    ...(job?.subjects?.length ? {subjects: job.subjects} : {})}, undefined, id);
   show("课程预览");
   const list = node("ol", "", "path-bands");
   for (const band of draft.outline) list.append(node("li", band.name + " · " + band.skills.join("、")));
@@ -381,7 +421,7 @@ function researchResults(record) {
   if (record.historical) block.append(node("p", "此调研来自旧路径，请按当前章节核对。", "line-note"));
   if (record.limitation) block.append(node("p", record.limitation, "line-note"));
   const names = {content: "知识内容", method: "学习方法", assessment: "评价方法"};
-  const statuses = {direct_read: "已读取并定位", metadata_only: "仅索引", unavailable: "读取失败"};
+  const statuses = {direct_read: "已读取并定位", metadata_only: "仅索引", abstract_read: "已读摘要", unavailable: "读取失败"};
   for (const [track, entry] of Object.entries(record.tracks)) {
     const group = section(names[track]);
     group.append(node("p", entry.question, "line-note"));
@@ -393,12 +433,16 @@ function researchResults(record) {
         link.href = url.href;
         link.target = "_blank";
         link.rel = "noopener noreferrer";
-        row.append(link, document.createTextNode(" · " + statuses[source.status]));
+        row.append(link, document.createTextNode(" · " + statuses[source.status] + (source.id ? " · " + source.id : "")));
       }
       group.append(row);
     }
     if (!entry.sources.length) group.append(node("p", "暂无外部来源", "line-note"));
     block.append(group);
+  }
+  if (record.state === "conflict_review") block.append(node("p", "原文出现冲突，暂不采用单一结论。"));
+  for (const finding of record.comparison || []) {
+    block.append(node("p", finding.claim + " · " + finding.limits + " · " + finding.source_ids.join("、")));
   }
   return block;
 }
@@ -463,6 +507,50 @@ function domainLab(kind, sid) {
   return block;
 }
 
+function methodSteps(values, sid) {
+  const block = section("方法任务");
+  const list = node("ol");
+  for (const item of values.steps) {
+    const done = item.assurance === "recorded" ? " · 已记录" : item.assurance ? " · 已独立核对" : "";
+    list.append(node("li", item.label + done));
+  }
+  block.append(list);
+  const next = values.next_step;
+  if (!next) return block;
+  block.append(node("h4", next.label));
+  let read;
+  if (next.case === "alternating") {
+    const proof = proofForm();
+    block.append(node("p", "对 aₙ=(−1)ⁿ 检查奇偶子列和一般论证。"), proof.form);
+    read = proof.read;
+  } else if (next.case === "passing_scores") {
+    const label = node("label", "四组输出：对应 [58,72,45,90,60]、[]、[59,60,61]、[60,60]");
+    const input = node("textarea");
+    label.append(input);
+    block.append(label);
+    read = () => ({outputs: JSON.parse(input.value)});
+  } else {
+    const fields = next.fields.map(field => {
+      const label = node("label", field.label);
+      const input = node(field.id === "minutes" ? "input" : "textarea");
+      if (field.id === "minutes") input.type = "number";
+      label.append(input);
+      block.append(label);
+      return [field.id, input];
+    });
+    read = () => Object.fromEntries(fields.map(([id, input]) => [id, id === "minutes" ? Number(input.value) : input.value.trim()]));
+  }
+  const feedback = node("p", "", "line-note");
+  actions(block, button("提交此步骤", async () => {
+    const updated = await api("domain/step", {session_id: sid, node_code: values.node_code,
+      path_id: values.path_id, revision_id: values.revision_id, step: next.id, evidence: read()});
+    if (updated.feedback) feedback.textContent = updated.feedback.detail;
+    else block.replaceWith(methodSteps(updated, sid));
+  }));
+  block.append(feedback);
+  return block;
+}
+
 function domainWorkbench(info, current, sid) {
   const block = section("领域学习");
   const strategy = info.nodes[current];
@@ -482,10 +570,16 @@ function domainWorkbench(info, current, sid) {
     const label = node("label", "调整当前节点的方法");
     label.append(methods);
     block.append(label);
-    actions(block, button("应用学习方法", async () => {
-      await api("domain/method", {session_id: sid, node_code: current, method: methods.value});
+    actions(block, button("开始或继续方法任务", async () => {
+      const chain = await api("domain/execution", {session_id: sid, node_code: current});
+      path.replaceChildren(methodSteps(chain, sid));
+    }, true), button("应用学习方法", async () => {
+      const changed = await api("domain/method", {session_id: sid, node_code: current, method: methods.value});
       await openCourse(sid);
+      if (changed.archived_tasks) status.textContent = "旧待办已归档，下次练习按新方法生成。";
     }));
+    const path = node("div");
+    block.append(path);
   }
   if (info.profile.safety) block.append(node("p", info.profile.safety, "line-note"));
   if (["mathematics", "programming"].includes(info.profile.domain)) {
@@ -493,6 +587,11 @@ function domainWorkbench(info, current, sid) {
     lab.append(node("summary", "独立核对示例"), domainLab(info.profile.domain, sid));
     block.append(lab);
   }
+  block.append(researchForm(info.profile, info.research, sid));
+  return block;
+}
+
+function researchForm(profile, saved, sid, before = async () => {}) {
   const research = node("details");
   research.append(node("summary", "资料与调研"));
   const query = node("input");
@@ -503,22 +602,22 @@ function domainWorkbench(info, current, sid) {
   for (const value of ["R0", "R1", "R2", "R3"]) {
     const option = node("option", value);
     option.value = value;
-    option.selected = value === "R" + info.profile.research_depth;
+    option.selected = value === "R" + profile.research_depth;
     depth.append(option);
   }
   const depthLabel = node("label", "调研深度");
   depthLabel.append(depth);
   const results = node("div");
-  if (info.research) results.append(researchResults(info.research));
+  if (saved) results.append(researchResults(saved));
   research.append(label, depthLabel);
   actions(research, button("调研", async () => {
     if (query.value.trim().length < 2) throw new Error("请填写可发送至公开索引的主题");
+    await before();
     const record = await api("domain/research", {session_id: sid, topic: query.value.trim(), depth: depth.value});
     results.replaceChildren(researchResults(record));
   }));
   research.append(results);
-  block.append(research);
-  return block;
+  return research;
 }
 
 async function openCourse(sid) {
