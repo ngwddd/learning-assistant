@@ -77,7 +77,7 @@ def strategy(goal_profile, node, override=None):
     inferred = next((item for item, pattern in NODE_PATTERNS.items() if re.search(pattern, text)), None)
     method = override or inferred or goal_profile["default_method"]
     if method == "training" and "running" not in goal_profile.get("domains", [goal_profile["domain"]]):
-        method = "example"
+        method = goal_profile["default_method"]
     label, action, evidence, exit_criterion = METHODS[method]
     scaffold = "先读例子并尝试一次，再独立提交。" if goal_profile["support"] == "guided" else "先独立完成，按反馈补查前置。"
     return {"node_code": node["code"], "method": method, "label": label, "prerequisites": node.get("requires", []),
@@ -88,7 +88,7 @@ def strategy(goal_profile, node, override=None):
 
 
 def strategies(store, sid, goal, nodes):
-    goal_profile = profile(goal)
+    goal_profile = confirmed_profile(store, sid, goal)
     overrides = {}
     for row in store.main.execute("SELECT body FROM eval WHERE session_id=? AND kind='node_method' ORDER BY rowid", (sid,)):
         value = _load(row[0], {})
@@ -97,7 +97,20 @@ def strategies(store, sid, goal, nodes):
     for node in nodes:
         saved = overrides.get(node["code"], {})
         method = saved.get("method") if saved.get("identity") == _identity(node) else None
-        result[node["code"]] = strategy(goal_profile, node, method)
+        profile_entry = _profile_entry(store, sid, goal["terminal"], node)
+        node_profile = {**goal_profile}
+        if profile_entry:
+            node_profile.update(level=profile_entry["level"],
+                                support="independent" if profile_entry["level"] in ("intermediate", "expert") else "guided")
+        elif node_domains := [kind for kind, regex in DOMAIN_PATTERNS.items()
+                              if re.search(regex, node["name"], re.I)]:
+            node_profile.update(domain=node_domains[0], domains=node_domains,
+                                default_method=DEFAULTS[node_domains[0]][goal_profile["goal_type"]])
+        chosen = strategy(node_profile, node, method or (profile_entry or {}).get("preferred_method"))
+        result[node["code"]] = {**chosen, "domains": node_profile["domains"], "level": node_profile["level"],
+                                 "subjects": (profile_entry or node_profile).get("subjects", []),
+                                 "case_id": saved.get("case_id") if saved.get("identity") == _identity(node) else None,
+                                 "source_ids": (profile_entry or {}).get("source_ids", [])}
     return result
 
 
@@ -105,14 +118,22 @@ def _identity(node):
     return [*node_identity(node)[:3], sorted(node.get("requires", []))]
 
 
-def change_method(store, sid, node, method, goal, path_id=None):
+def change_method(store, sid, node, method, goal, path_id=None, case_id=None):
     if method not in METHODS or (method == "training" and "running" not in profile(goal)["domains"]):
         raise ToolError("E_SCHEMA", "此学习方法不适用于当前领域")
-    before = strategies(store, sid, goal, [node])[node["code"]]["method"]
-    if before == method:
+    allowed_case = {"proof": "alternating", "code": "passing_scores"}.get(method)
+    if case_id and case_id != allowed_case:
+        raise ToolError("E_SCHEMA", "请选择适用于此方法的验证案例")
+    if case_id:
+        cue = (r"交替数列|振荡数列|alternating sequence" if case_id == "alternating"
+               else r"筛选成绩|passing scores")
+        if not re.search(cue, node["name"] + " " + node.get("desc", ""), re.I):
+            raise ToolError("E_CONFLICT", "独立案例与节点目标不匹配")
+    before = strategies(store, sid, goal, [node])[node["code"]]
+    if before["method"] == method and before["case_id"] == case_id:
         return {**strategy(profile(goal), node, method), "archived_tasks": 0}
     event = store._insert_eval(sid, "node_method", {"path_id": path_id, "node_code": node["code"],
-                              "identity": _identity(node), "method": method})
+                              "identity": _identity(node), "method": method, "case_id": case_id})
     archived = store.main.execute("UPDATE task SET state='archived' WHERE session_id=? AND node_code=? AND state='pending'",
                                   (sid, node["code"])).rowcount
     return {**strategy(profile(goal), node, method), "revision_id": event["eval_id"], "archived_tasks": archived}
@@ -135,3 +156,74 @@ def research_excerpts(store, sid, path_id, goal=None):
     return {key: [{field: source[field] for field in ("title", "locator", "excerpt", "checked_at") if field in source}
                   for source in track["sources"] if source["status"] == "direct_read"]
             for key, track in result["tracks"].items()}
+
+
+LEVELS = ("unknown", "beginner", "intermediate", "expert")
+
+
+def _profile_entry(store, sid, terminal, node=None):
+    for row in store.main.execute(
+        "SELECT id,body FROM eval WHERE session_id=? AND kind='domain_profile' ORDER BY rowid DESC", (sid,)
+    ):
+        entry = _load(row["body"], {})
+        if entry.get("goal") == terminal and entry.get("identity") == (_identity(node) if node else None):
+            return {**entry, "profile_id": row["id"]}
+    return None
+
+
+def confirmed_profile(store, sid, goal):
+    rules = profile(goal)
+    entry = _profile_entry(store, sid, goal["terminal"])
+    if not entry:
+        return rules
+    level = entry["level"]
+    return {**rules, "subjects": entry["subjects"], "level": level, "profile_id": entry["profile_id"],
+            "confidence": "user_confirmed", "support": "independent" if level in ("intermediate", "expert") else "guided",
+            "default_method": entry.get("preferred_method") or rules["default_method"],
+            "baseline_evidence": entry.get("baseline_evidence", "")}
+
+
+def save_profile(store, sid, goal, args, path=None, node=None):
+    current = confirmed_profile(store, sid, goal)
+    method = args.get("preferred_method")
+    if method == "training" and "running" not in current["domains"]:
+        raise ToolError("E_SCHEMA", "训练观察仅适用于含跑步的课程")
+    sources = research_basis(store, sid, path["id"] if path else None, goal)
+    selected = args.get("source_ids", [])
+    if not set(selected) <= {item["id"] for item in sources.get("sources", []) if item.get("id")}:
+        raise ToolError("E_CONFLICT", "有来源已变化，请更新调研后再绑定")
+    body = {"goal": goal["terminal"], "identity": _identity(node) if node else None,
+            "node_code": node["code"] if node else None, "path_id": path["id"] if path else None,
+            "subjects": list(dict.fromkeys(item.strip() for item in args["subjects"] if item.strip())),
+            "level": args["level"], "preferred_method": method, "source": "learner",
+            "baseline_evidence": args.get("baseline_evidence", "").strip(),
+            "source_ids": selected, "research_id": sources.get("research_id") if selected else None}
+    if node and method:
+        change_method(store, sid, node, method, goal, path["id"])
+    return {**body, "profile_id": store._insert_eval(sid, "domain_profile", body)["eval_id"]}
+
+
+def research_basis(store, sid, path_id, goal=None):
+    result = latest_research(store, sid, path_id)
+    if not result or result.get("historical") or (goal is not None and result.get("goal") != goal["terminal"]):
+        return {}
+    row = store.main.execute("SELECT id FROM eval WHERE session_id=? AND kind='domain_research' ORDER BY rowid DESC LIMIT 1",
+                             (sid,)).fetchone()
+    sources = [{**{key: item[key] for key in ("id", "title", "locator", "excerpt", "status", "checked_at") if key in item},
+                "track": track, "use": "direct_context" if item["status"] == "direct_read" else "abstract_only"}
+               for track, entry in result["tracks"].items() for item in entry["sources"]
+               if item["status"] in ("direct_read", "abstract_read")]
+    direct = {item["id"] for item in sources if "id" in item and item["status"] == "direct_read"}
+    comparison = [item for item in result.get("comparison", []) if item.get("source_ids")
+                  and set(item["source_ids"]) <= direct]
+    return {"research_id": row["id"], "state": result["state"], "sources": sources,
+            "comparison": comparison,
+            "limitation": "摘要仅用于发现线索，冲突待复核，未解决冲突不能作为确定判据。"}
+
+
+def node_research(store, sid, path_id, goal, node):
+    current = research_basis(store, sid, path_id, goal)
+    entry = _profile_entry(store, sid, goal["terminal"], node)
+    if entry and entry.get("source_ids") and entry["research_id"] == current.get("research_id"):
+        current["selected_for_node"] = entry["source_ids"]
+    return current

@@ -12,6 +12,7 @@ from errors import ToolError
 from learning_policy import checkpoint_requires_record, has_observation
 from plan_upgrade import path_upgrade_status
 from assessment_policy import assessment_needs_recompile, plan_goal_changed
+from .method_execution import course_evidence, receipt
 from .requirements import need, need_session, require_current_plan
 
 
@@ -80,9 +81,13 @@ def record_checkpoint(st, args, *, assessment_origin=None):
     body["status"] = "fail" if "fail" in statuses else "undecidable" if "undecidable" in statuses else "pass"
     if measurement_ref:
         body["measurement"] = measurement_ref
+    method = course_evidence(st, sid, path, band["nodes"])
+    current_receipts = {node: receipt(state) for node, state in method.items()}
+    if current_receipts:
+        body["method_evidence"] = current_receipts
     if latest and all(latest.get(key) == value for key, value in body.items()):
         return {"ok": True, **latest}
-    if latest and latest["status"] == "pass":
+    if latest and latest["status"] == "pass" and latest.get("method_evidence", {}) == current_receipts:
         raise ToolError("E_CONFLICT", "该阶段已判定通过，既有记录不可覆盖")
     coach = Coach(st)
     practice = coach.practice_scope(sid, path["spec"])
@@ -93,7 +98,7 @@ def record_checkpoint(st, args, *, assessment_origin=None):
         for check in band["gate"].get("measure", {}).get("checks", []):
             source_nodes.update(check.get("from_nodes", []))
         evidence = coach.practice_evidence(sid, path["spec"]["launch"])
-        body["practice_evidence"] = {node: evidence[node] for node in sorted(source_nodes & evidence.keys())}
+        body["practice_evidence"] = {node: evidence[node] for node in sorted((source_nodes & evidence.keys()) - method.keys())}
     recorded = st.checkpoint_save(sid, path["id"], code, body)
     return {"ok": True, **recorded}
 

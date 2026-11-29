@@ -58,6 +58,8 @@ def _state(value):
         practice = value["practice"]
         result["practice"] = {**_pick(practice, "band_code complete checkpoint_ready"),
                               "ready_nodes": _strings(practice.get("ready_nodes", [])),
+                              "method_nodes": practice.get("method_nodes", {}),
+                              "method_assurance": practice.get("method_assurance", {}),
                               "review_nodes": _strings(practice.get("review_nodes", [])),
                               "mastery_practice": {code: _pick(item, "current required available available_at purpose practice_role")
                                                    for code, item in practice.get("mastery_practice", {}).items()}}

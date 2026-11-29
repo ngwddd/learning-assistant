@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 import json
 
 import learning_clock
+from learning_core.method_execution import course_evidence, receipt
 from assessment_policy import assessment_needs_recompile, plan_goal_changed
 from plan_upgrade import path_upgrade_status
 from answer_verification import assurance
@@ -62,6 +63,13 @@ class LearningProgress:
         passed = {band["code"] for band in path["spec"].get("bands", [])
                   if (entry := results.get(band["code"])) and entry["status"] == "pass"
                   and not checkpoint_requires_recheck(band, entry)}
+        method = course_evidence(self.st, sid, path)
+        for band in path["spec"]["bands"]:
+            required = {code: method[code] for code in band["nodes"] if code in method}
+            if required and (not all(state["execution_passed"] for state in required.values())
+                             or results.get(band["code"], {}).get("method_evidence") !=
+                             {code: receipt(state) for code, state in required.items()}):
+                pending.add(band["code"])
         return (manual.keys() | passed) - pending
 
     def _all_bands_closed(self, sid):
@@ -85,6 +93,7 @@ class LearningProgress:
         active = self.st.path_active(sid)
         results = self.st.checkpoint_results(sid, active["id"])
         closed = self._closed_bands(sid, active, results=results)
+        method = course_evidence(self.st, sid, active)
         done = self._node_passed(sid) if passed is None else set(passed)
         band = self._unfinished_band(bands, done, closed, require_checkpoint=True)
         completed = done | {code for item in bands if item["code"] in closed for code in item["nodes"]}
@@ -110,7 +119,10 @@ class LearningProgress:
                 "review_nodes": review, "checkpoint_ready": bool(band) and current <= completed and not missing_recheck,
                 "complete": band is None, "remedial_nodes": remedial,
                 "checkpoint_reviews": [code for code, item in results.items() if item["status"] == "needs_review"],
-                "mastery_practice": mastery_practice}
+                "mastery_practice": mastery_practice,
+                "method_nodes": {code: state["status"] for code, state in method.items() if code in current},
+                "method_assurance": {code: {"status": state["status"], "verified": state["verified"]}
+                                     for code, state in method.items()}}
 
     def pending_for_scope(self, sid, scope, *, include_inconclusive=False):
         pending = self.st.unjudged(sid, include_inconclusive=include_inconclusive)
@@ -310,12 +322,16 @@ class LearningProgress:
                     history.append(attempt)
         return {code: [row["id"] for row in rows] for code, rows in streak.items() if len(rows) >= 2}
 
+    def method_aware_passes(self, sid, active, ordinary):
+        method = course_evidence(self.st, sid, active)
+        return (set(ordinary) - method.keys()) | {code for code, state in method.items() if state["execution_passed"]}
+
     def _node_passed(self, sid):
         """节点算过：最后一次做对、提示 ≤1，且复习间隔已经 ≥3 天。"""
         active = self.st.path_active(sid)
         launch = (active or {}).get("spec", {}).get("launch")
         if launch:
-            return set(self.practice_evidence(sid, launch))
+            return self.method_aware_passes(sid, active, self.practice_evidence(sid, launch))
         latest = {}
         for a in self._attempts(sid):
             if a.get("node_code"):

@@ -11,7 +11,8 @@ from planning_workflow import _current_assessment_research
 from storage.common import _json, _load
 from storage.history import path_versions, reusable_checkpoints, reusable_manual_passes
 from study_schedule import course_timing, planned_minutes
-from .domain import profile, research_excerpts, strategies
+from .domain import confirmed_profile, research_basis, strategies
+from .method_execution import course_evidence, receipt
 from .requirements import need_session, require_current_plan
 
 
@@ -73,13 +74,13 @@ def model_context(store, sid, active, anchor, chosen, instruction):
     return {"goal": {"terminal": goal["terminal"], "deadline": goal["deadline"], "hours_per_week": goal["hours_week"]},
             "constraints": {key: constraints[key] for key in ("daily_minutes", "daily_cap_min", "baseline",
                                                                "required_mastery") if key in constraints},
-            "anchor": anchor, "instruction": instruction, "domain_strategy": profile(goal),
+            "anchor": anchor, "instruction": instruction, "domain_strategy": confirmed_profile(store, sid, goal),
             "scope": [{"code": band["code"], "name": band["name"], "replace": band["code"] in chosen,
                        "checkpoint_closed": band["code"] in closed, "criterion": band["gate"].get("rubric", [])[:4]}
                       for band in spec["bands"]],
             "nodes": nodes, "omitted_node_count": max(0, len(preferred) - len(nodes)), "recent_gaps": weak,
             "remaining_minutes": _estimate_remaining(spec["bands"], closed), "remaining_checkpoint_minutes": check_minutes,
-            "sources": research[:5], "domain_research": research_excerpts(store, sid, active["id"]),
+            "sources": research[:5], "domain_research": research_basis(store, sid, active["id"], goal),
             "teaching_mode": spec["launch"].get("teaching_mode", "guided")}
 
 
@@ -118,6 +119,12 @@ def replacement_scope(store, sid, active, anchor, selected=None):
 def merge_replacement(store, sid, active, anchor, chosen, segment):
     spec = deepcopy(active["spec"])
     goal = store.goal_get(sid)
+    basis = research_basis(store, sid, active["id"], goal)
+    if basis.get("research_id"):
+        spec["launch"]["domain_research_basis"] = {
+            "research_id": basis["research_id"], "state": basis["state"],
+            "source_ids": [item["id"] for item in basis["sources"] if item.get("id")],
+        }
     # The segment is validated as a course first. The combined path is validated again before applying.
     if goal["constraints"].get("assessment_profile") or goal["constraints"].get("required_criteria"):
         raise ToolError("E_CONFLICT", "正式考核路径请使用现有课程版本升级入口")
@@ -199,6 +206,16 @@ def prepare(store, sid, active, spec, *, reason, historical=False):
     sources = path_versions(store, sid) if historical else [active]
     candidates = [band["code"] for band in spec["bands"]] if historical else kept
     inherited, review = reusable_checkpoints(store, sid, spec, sources, candidates, historical=historical)
+    method = course_evidence(store, sid, {**active, "spec": spec})
+    for band in spec["bands"]:
+        code = band["code"]
+        if item := inherited.get(code):
+            required = {node: method[node] for node in band["nodes"] if node in method}
+            if required and (not all(state["execution_passed"] for state in required.values())
+                             or item.get("method_evidence") != {node: receipt(state) for node, state in required.items()}):
+                review[code] = {"code": code, "checkpoint_id": item["eval_id"], "attempt_ids": [],
+                                "reason": "旧阶段检查采用不同的学习方法或证据，需要复核"}
+                inherited.pop(code)
     closed = Coach(store)._closed_bands(sid, active)
     manual = reusable_manual_passes(store, sid, spec, sources, candidates, review)
     new_closed = set(inherited) | set(manual) | (closed & set(kept))
@@ -214,7 +231,9 @@ def prepare(store, sid, active, spec, *, reason, historical=False):
                  unbudgeted_checkpoints=spec["launch"]["unbudgeted_checkpoints"])
     compile_path(store, sid, spec, {"preview": True}, starters=[], base_version=active["version"], expected_goal=goal)
     return {"session_id": sid, "path_id": active["id"], "version": active["version"], "waterline": waterline(store, sid),
-            "goal": goal, "spec": spec, "diff": paths, "historical": historical}
+            "goal": goal, "spec": spec, "diff": paths, "historical": historical,
+            "skip_method_inheritance": [code for code, detail in review.items()
+                                        if detail["reason"] == "旧阶段检查采用不同的学习方法或证据，需要复核"]}
 
 
 def restore_candidate(store, sid, active, version):
@@ -226,6 +245,8 @@ def restore_candidate(store, sid, active, version):
     require_current_plan(store, sid, spec)
     if not spec.get("launch"):
         raise ToolError("E_CONFLICT", "历史路径需要先升级格式")
+    if active["spec"]["launch"].get("method_execution"):
+        spec["launch"]["method_execution"] = True
     overrides, _ = store.lesson_snapshot(sid, row["id"])
     spec["lessons"] = {**spec.get("lessons", {}), **overrides}
     return prepare(store, sid, active, spec, reason=f"restore-v{version}", historical=True)
@@ -240,6 +261,7 @@ def apply(store, draft):
     old = {node["code"]: node for node in active["spec"]["nodes"]}
     pending = {node["code"] for node in draft["spec"]["nodes"] if old.get(node["code"]) == node}
     historical = draft.get("historical", False)
-    inherit = [band["code"] for band in draft["spec"]["bands"]] if historical else draft["diff"]["kept"]
+    candidates = [band["code"] for band in draft["spec"]["bands"]] if historical else draft["diff"]["kept"]
+    inherit = [code for code in candidates if code not in draft.get("skip_method_inheritance", [])]
     return compile_path(store, sid, draft["spec"], {}, starters=[], base_version=draft["version"],
                         expected_goal=draft["goal"], keep_pending=pending, inherit_bands=inherit, historical=historical)
