@@ -44,7 +44,7 @@ def reusable_checkpoints(store, sid, target, sources, codes, *, historical):
         latest = max(matches, key=lambda check: rows[check.get("inherited_from", check["eval_id"])])
         original = latest.get("inherited_from", latest["eval_id"])
         evidence = [ident for attempts in latest.get("practice_evidence", {}).values() for ident in attempts]
-        invalid = historical and (not evidence or any(
+        invalid = historical and (not (evidence or latest.get("method_evidence")) or any(
             current_attempts.get(ident) != "ok" or newest_downgrade.get(ident, 0) > rows[original] for ident in evidence))
         if latest["status"] != "pass" or invalid:
             review[code] = {"code": code, "checkpoint_id": original,

@@ -25,6 +25,12 @@ ROUTES = {
     "model/status": ({}, []),
     "domain/strategy": (SID, list(SID)),
     "domain/profile": ({**SID, "assist": {"type": "boolean"}}, list(SID)),
+    "domain/confirm": ({**SID, "node_code": ID, "level": {"enum": list(domain.LEVELS)},
+                       "subjects": {"type": "array", "maxItems": 6, "items": ID}, "baseline_evidence": TEXT,
+                       "preferred_method": {"enum": list(domain.METHODS)},
+                       "source_ids": {"type": "array", "maxItems": 8, "items": ID}},
+                       ["session_id", "subjects", "level"]),
+    "domain/review": ({**SID, "node_code": ID}, ["session_id", "node_code"]),
     "domain/execution": ({**SID, "node_code": ID}, ["session_id", "node_code"]),
     "domain/step": ({**SID, "node_code": ID, "path_id": ID, "revision_id": {"type": "string", "maxLength": 128},
                      "step": ID, "evidence": {"type": "object", "maxProperties": 10}},
@@ -37,7 +43,8 @@ ROUTES = {
                                                                                "items": {"type": "integer"}}},
                     }, "additionalProperties": False}},
                    ["session_id", "case", "answer"]),
-    "domain/method": ({**SID, "node_code": ID, "method": {"enum": list(domain.METHODS)}},
+    "domain/method": ({**SID, "node_code": ID, "method": {"enum": list(domain.METHODS)},
+                       "case_id": {"enum": ["alternating", "passing_scores"]}},
                       ["session_id", "node_code", "method"]),
     "domain/research": ({**SID, "topic": {"type": "string", "minLength": 2, "maxLength": 120, "pattern": r"\S"},
                          "depth": {"enum": list(research.DEPTH)}}, ["session_id", "topic", "depth"]),
@@ -59,7 +66,7 @@ ROUTES = {
     "memory/save": ({"front": TEXT, "back": TEXT}, ["front", "back"]),
     "memory/list": ({}, []),
 }
-MODEL = {"domain/profile", "knowledge/interpret", "domain/research", "knowledge/answer", "learning/next_exercise", "learning/checkpoint", "plans/replan"}
+MODEL = {"domain/review", "domain/profile", "knowledge/interpret", "domain/research", "knowledge/answer", "learning/next_exercise", "learning/checkpoint", "plans/replan"}
 READ_ONLY = {"domain/execution", "domain/strategy", "plans/history", "memory/list", "learning/sources", "knowledge/intent", "model/status"}
 
 
@@ -103,6 +110,15 @@ def execute_local(store, route, args):
     sid = args.get("session_id")
     if route == "knowledge/intent":
         return {"mode": infer_intent(args["question"])}
+    if route == "domain/confirm":
+        need_session(store, sid)
+        goal = store.goal_get(sid)
+        if not goal:
+            raise ToolError("E_CONFLICT", "请先确认学习目标")
+        if args.get("node_code"):
+            active, ability, goal = _method_target(store, sid, args["node_code"])
+            return domain.save_profile(store, sid, goal, args, active, ability)
+        return domain.save_profile(store, sid, goal, args, store.path_active(sid))
     if route in ("domain/execution", "domain/step"):
         active, ability, goal = _method_target(store, sid, args["node_code"])
         if route == "domain/execution":
@@ -129,14 +145,15 @@ def execute_local(store, route, args):
         if not active:
             raise ToolError("E_NOTFOUND", "尚未发布教学路径")
         goal = store.goal_get(sid)
-        goal_profile = domain.profile(goal)
+        goal_profile = domain.confirmed_profile(store, sid, goal)
         return {"profile": goal_profile, "nodes": domain.strategies(store, sid, goal, active["spec"]["nodes"]),
                 "methods": {key: method[0] for key, method in domain.METHODS.items()
                             if key != "training" or "running" in goal_profile["domains"]},
-                "research": domain.latest_research(store, sid, active["id"])}
+                "research": domain.latest_research(store, sid, active["id"]),
+                "source_basis": domain.research_basis(store, sid, active["id"], goal)}
     if route == "domain/method":
         active, ability, goal = _method_target(store, sid, args["node_code"])
-        return domain.change_method(store, sid, ability, args["method"], goal, active["id"])
+        return domain.change_method(store, sid, ability, args["method"], goal, active["id"], args.get("case_id"))
     if route == "model/status":
         count, tokens, cost = store.main.execute(
             "SELECT COALESCE(SUM(requests),0),COALESCE(SUM(CASE WHEN input_tokens IS NOT NULL "
@@ -198,6 +215,28 @@ def prepare_model(app, route, args):
     sid = args["session_id"]
     if route in ("domain/profile", "domain/research"):
         return _prepare_domain(app, route, args)
+    if route == "domain/review":
+        with app.store() as store:
+            path, ability, goal = _method_target(store, sid, args["node_code"])
+            state, submissions = method_execution.review_context(store, sid, path, ability, goal)
+        fields = [item["id"] for item in state["steps"] if not item.get("case")]
+        context = {"node": ability["name"], "scope": ability.get("desc"), "method": state["method"],
+                   "steps_to_review": fields, "submissions": submissions}
+        if app.provider is not None and app.provider.name == "deepseek":
+            schema = prompts.method_review_choices(fields, submissions)
+            result, usage = app._model("method_review", prompts.METHOD_REVIEW_CHOICES, context, schema, 1200)
+            verdict = {"feedback": result["feedback"], "checks": [
+                {"step": step, "passed": result[f"review_{step}"] != "none",
+                 "excerpt": str(submissions[step].get(result[f"review_{step}"], ""))[:200]}
+                for step in fields]}
+        else:
+            verdict, usage = app._model("method_review", prompts.METHOD_REVIEW, context, prompts.METHOD_REVIEW_SCHEMA, 1500)
+
+        def finished_review(store):
+            current, target, current_goal = _method_target(store, sid, args["node_code"])
+            return {**method_execution.record_review(store, sid, current, target, current_goal, state, submissions, verdict),
+                    "usage": usage}
+        return finished_review
     with app.store() as store:
         active = replanning.active_plan(store, sid)
         since = replanning.waterline(store, sid)
@@ -231,7 +270,7 @@ def prepare_model(app, route, args):
                        "lesson": overrides.get(node["code"], active["spec"].get("lessons", {}).get(node["code"], {})),
                        "recent_prompts": prior, "assessment_purpose": purpose,
                        "node_strategy": domain.strategies(store, sid, store.goal_get(sid), [node])[node["code"]],
-                       "research": domain.research_excerpts(store, sid, active["id"])}
+                       "research": domain.node_research(store, sid, active["id"], store.goal_get(sid), node)}
         else:
             gate = band_gate(store, {"session_id": sid})
             check = gate.get("checkpoint") or {}
@@ -239,7 +278,12 @@ def prepare_model(app, route, args):
                 raise ToolError("E_CONFLICT", "请先完成当前阶段练习")
             if next(band for band in active["spec"]["bands"] if band["code"] == args["band_code"])["gate"].get("numeric_rules"):
                 raise ToolError("E_CONFLICT", "量化考核继续使用 MCP 提交原始量测")
-            context = {"criteria": [{"id": row["id"], "criterion": row.get("criterion")}
+            basis = method_execution.course_evidence(store, sid, active,
+                                                     next(item["nodes"] for item in active["spec"]["bands"]
+                                                          if item["code"] == args["band_code"]))
+            context = {"method_requirements": {code: {"method": item["method"], "status": item["status"]}
+                                                for code, item in basis.items()},
+                       "criteria": [{"id": row["id"], "criterion": row.get("criterion")}
                                     for row in check["criteria"]], "submission": args["submission"]}
 
     alignment = None
@@ -286,7 +330,7 @@ def _prepare_domain(app, route, args):
             raise ToolError("E_CONFLICT", "请先确认学习目标")
         active = store.path_active(sid)
         path_id = active["id"] if active else None
-        profile = domain.profile(goal)
+        profile = domain.confirmed_profile(store, sid, goal)
     if route == "domain/profile":
         with app.store() as store:
             saved = domain.latest_research(store, sid, path_id)

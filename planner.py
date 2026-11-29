@@ -53,6 +53,10 @@ def build_plan(sid, goal, draft, research, scanned_paths=None):
                    "teaching_mode": draft.get("teaching_mode", "guided"), "time_plan": time_plan,
                    "required_criteria": required, **guidelines},
     }
+    if draft.get("domain_research_basis"):
+        spec["launch"]["domain_research_basis"] = draft["domain_research_basis"]
+    if draft.get("method_execution") and not profile:
+        spec["launch"]["method_execution"] = True
     if refs:
         spec["launch"]["assessment_profile"] = profile
         spec["launch"]["assessment_sources"] = refs

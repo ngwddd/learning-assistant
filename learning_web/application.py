@@ -8,7 +8,7 @@ from time import monotonic
 from domain_constants import TASK_KINDS
 from errors import ToolError
 from learning_policy import has_observation
-from learning_core.domain import profile, research_excerpts, strategy
+from learning_core.domain import confirmed_profile, research_basis, research_excerpts, strategy
 from learning_core.goals import confirm_goal, open_goal
 from learning_core.plans import get_learning_state, preview_plan, publish_plan
 from learning_core.practice import check_task_session, record_feedback, start_day, submit_attempt
@@ -34,6 +34,7 @@ _ID = {"type": "string", "minLength": 1, "maxLength": 128}
 _EXTRAS = {
     "plans/generate": ({"session_id": _ID, "materials": {"type": "array", "maxItems": 5,
                        "items": {"type": "string", "maxLength": 3000}},
+                       "method_execution": {"type": "boolean"},
                        "subjects": {"type": "array", "maxItems": 6,
                                     "items": {"type": "string", "minLength": 1, "maxLength": 80}}}, ["session_id"]),
     "plans/publish": ({"draft_id": _ID}, ["draft_id"]),
@@ -178,13 +179,16 @@ class Application:
             active = store.path_active(sid)
             base_version = active["version"] if active else 0
             sources = research_excerpts(store, sid, active["id"] if active else None, goal)
+            basis = research_basis(store, sid, active["id"] if active else None, goal)
+            domain_profile = confirmed_profile(store, sid, goal)
         context = {key: goal[key] for key in ("terminal", "hours_week", "deadline")}
         context.update(raw_goal=session["raw_goal"][:4000], materials=args.get("materials", []),
                        constraints={key: goal["constraints"][key] for key in
                                     ("baseline", "daily_minutes", "required_mastery", "required_criteria")
                                     if key in goal["constraints"]})
-        context["domain_strategy"] = profile(goal)
+        context["domain_strategy"] = domain_profile
         context["research_sources"] = sources
+        context["research_basis"] = basis
         context["learner_confirmed_subjects"] = args.get("subjects", [])
         compact = self.provider is not None and self.provider.name == "deepseek"
         instructions, schema = ((prompts.COMPACT_PLAN, prompts.COMPACT_PLAN_SCHEMA) if compact
@@ -209,6 +213,11 @@ class Application:
                 raise ToolError("E_CONFLICT", "目标有变化，请重新生成草案")
             try:
                 _check(plan, _schema(*_TRANSPORT_SCHEMAS["plan_launch"]))
+                if args.get("method_execution"):
+                    plan["method_execution"] = True
+                if basis.get("research_id"):
+                    plan["domain_research_basis"] = {"research_id": basis["research_id"], "state": basis["state"],
+                                                     "source_ids": [item["id"] for item in basis["sources"] if item.get("id")]}
                 preview = preview_plan(store, plan)
             except (ValueError, SchemaError):
                 raise ToolError("E_MODEL_OUTPUT", "模型草案未通过课程结构校验") from None

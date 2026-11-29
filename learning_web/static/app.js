@@ -187,6 +187,10 @@ async function prepareCourse(sid, job, storage) {
   };
   actions(result, button("生成学习路径", async () => {
     await confirm();
+    if (job.subjects?.length || job.confirmedLevel) {
+      await api("domain/confirm", {session_id: sid, subjects: job.subjects || [], level: job.confirmedLevel || "unknown",
+        ...(baseline.value.trim() ? {baseline_evidence: baseline.value.trim()} : {})});
+    }
     job.started = true;
     sessionStorage.setItem(storage, JSON.stringify(job));
     await draftCourse(sid, {job, storage});
@@ -198,6 +202,7 @@ async function prepareCourse(sid, job, storage) {
     if (suggested.baseline_suggestion || suggested.subjects.length) actions(summary, button("采用此建议", () => {
       if (suggested.baseline_suggestion) baseline.value = suggested.baseline_suggestion;
       job.subjects = suggested.subjects.map(item => item.slice(0, 80).trim()).filter(Boolean).slice(0, 6);
+      job.confirmedLevel = suggested.level;
       sessionStorage.setItem(storage, JSON.stringify(job));
     }));
   }));
@@ -217,7 +222,7 @@ async function draftCourse(sid, workflow = null) {
   const {job, storage} = workflow || {};
   const materials = job ? job.materials : $("#materials").value.trim();
   const id = job ? job.id + "-generate-" + job.revision : undefined;
-  const draft = await api("plans/generate", {session_id: sid, ...(materials ? {materials: [materials]} : {}),
+  const draft = await api("plans/generate", {session_id: sid, method_execution: true, ...(materials ? {materials: [materials]} : {}),
     ...(job?.subjects?.length ? {subjects: job.subjects} : {})}, undefined, id);
   show("课程预览");
   const list = node("ol", "", "path-bands");
@@ -509,6 +514,8 @@ function domainLab(kind, sid) {
 
 function methodSteps(values, sid) {
   const block = section("方法任务");
+  if (values.guidance) block.append(node("p", values.guidance.task), node("p",
+    "验收依据 · " + values.guidance.criterion, "line-note"));
   const list = node("ol");
   for (const item of values.steps) {
     const done = item.assurance === "recorded" ? " · 已记录" : item.assurance ? " · 已独立核对" : "";
@@ -516,7 +523,19 @@ function methodSteps(values, sid) {
   }
   block.append(list);
   const next = values.next_step;
-  if (!next) return block;
+  if (values.review?.feedback) block.append(node("p", values.review.feedback, "line-note"));
+  if (!next) {
+    if (values.status === "needs_review") {
+      actions(block, button("提交专业复核", async () => {
+        const verified = await api("domain/review", {session_id: sid, node_code: values.node_code});
+        if (verified.execution_passed) await openCourse(sid);
+        else block.replaceWith(methodSteps(verified, sid));
+      }, true));
+    } else if (values.execution_passed) {
+      block.append(node("p", values.verified ? "证据核对通过。" : "观察记录已完成。"));
+    }
+    return block;
+  }
   block.append(node("h4", next.label));
   let read;
   if (next.case === "alternating") {
@@ -545,6 +564,7 @@ function methodSteps(values, sid) {
     const updated = await api("domain/step", {session_id: sid, node_code: values.node_code,
       path_id: values.path_id, revision_id: values.revision_id, step: next.id, evidence: read()});
     if (updated.feedback) feedback.textContent = updated.feedback.detail;
+    else if (updated.required && updated.execution_passed) await openCourse(sid);
     else block.replaceWith(methodSteps(updated, sid));
   }));
   block.append(feedback);
@@ -580,6 +600,47 @@ function domainWorkbench(info, current, sid) {
     }));
     const path = node("div");
     block.append(path);
+    const caseId = strategy.method === "proof" ? "alternating" : strategy.method === "code" ? "passing_scores" : null;
+    if (caseId) actions(block, button("绑定匹配的独立案例", async () => {
+      await api("domain/method", {session_id: sid, node_code: current, method: strategy.method, case_id: caseId});
+      await openCourse(sid);
+    }));
+    const profile = node("details");
+    profile.append(node("summary", "节点领域与资料"));
+    const subjects = node("input");
+    subjects.value = strategy.subjects?.join("、") || "";
+    const heading = node("label", "节点子领域");
+    heading.append(subjects);
+    const levels = node("select");
+    for (const [key, name] of Object.entries({unknown:"待确认", beginner:"初学", intermediate:"进阶", expert:"熟练"})) {
+      const option = node("option", name);
+      option.value = key;
+      option.selected = strategy.level === key;
+      levels.append(option);
+    }
+    const labelLevel = node("label", "该节点已有基础");
+    labelLevel.append(levels);
+    profile.append(heading, labelLevel);
+    const sourceSet = node("fieldset");
+    sourceSet.append(node("legend", "关联资料"));
+    for (const source of info.source_basis?.sources || []) {
+      if (!source.id) continue;
+      const label = node("label", source.title + " · " + source.id);
+      const checkbox = node("input");
+      checkbox.type = "checkbox";
+      checkbox.value = source.id;
+      checkbox.checked = strategy.source_ids?.includes(source.id) || false;
+      label.prepend(checkbox);
+      sourceSet.append(label);
+    }
+    if (sourceSet.childElementCount > 1) profile.append(sourceSet);
+    actions(profile, button("保存节点档案", async () => {
+      await api("domain/confirm", {session_id: sid, node_code: current, level: levels.value,
+        subjects: subjects.value.split(/[、,]/).map(item => item.trim().slice(0,80)).filter(Boolean).slice(0,6),
+        source_ids: Array.from(sourceSet.querySelectorAll("input:checked"), item => item.value).slice(0,8)});
+      await openCourse(sid);
+    }));
+    block.append(profile);
   }
   if (info.profile.safety) block.append(node("p", info.profile.safety, "line-note"));
   if (["mathematics", "programming"].includes(info.profile.domain)) {
@@ -649,7 +710,7 @@ async function openCourse(sid) {
   for (const pending of data.pending_judgments || []) result.append(pendingBlock(pending, sid));
   const gaps = data.mastery_gaps || {};
   const needsMastery = Object.keys(gaps).length > 0;
-  if ((data.practice?.complete || data.stage === "G" || data.session?.stage === "G") && !needsMastery) {
+  if ((data.practice ? data.practice.complete : data.stage === "G" || data.session?.stage === "G") && !needsMastery) {
     actions(result, button("查看结课", async () => {
       await api("learning/week", {session_id: sid});
       await api("learning/gate", {session_id: sid});
@@ -663,9 +724,18 @@ async function openCourse(sid) {
     const today = await api("learning/day", {session_id: sid});
     for (const lesson of today.lessons) {
       const name = course.nodes.find(item => item.code === lesson.node_code)?.name;
-      result.append(lessonBlock({...lesson, name}, sid));
+      const original = lessonBlock({...lesson, name}, sid);
+      if (data.practice?.method_nodes?.[lesson.node_code]) {
+        const background = node("details");
+        background.append(node("summary", "查看原讲解"), original);
+        result.append(background);
+      } else {
+        result.append(original);
+      }
     }
-    for (const task of today.tasks) result.append(taskBlock(task, sid));
+    for (const task of today.tasks) {
+      if (!data.practice?.method_nodes?.[task.node_code]) result.append(taskBlock(task, sid));
+    }
     const mastery = data.practice?.mastery_practice || {};
     if (needsMastery) {
       const block = section("结课前专项复习");
@@ -681,12 +751,16 @@ async function openCourse(sid) {
     const reviewNode = data.practice?.review_nodes?.[0];
     const review = target ? target.kind === "review" : Boolean(reviewNode);
     const code = target?.node_code || reviewNode || data.practice?.ready_nodes?.[0];
-    if (!today.tasks.length && !today.lessons.length && code) {
+    if (!today.tasks.length && !today.lessons.length && code && !data.practice?.method_nodes?.[code]) {
       actions(result, button(review ? "生成复习题" : "生成下一道练习", async () => {
         await api("learning/next_exercise", {session_id: sid, node_code: code, review: Boolean(review)});
         await openCourse(sid);
       }, true));
     }
+  }
+  if (current && data.practice?.ready_nodes?.includes(current) && data.practice?.method_nodes?.[current]) {
+    const chain = await api("domain/execution", {session_id: sid, node_code: current});
+    result.append(methodSteps(chain, sid));
   }
   result.append(domainWorkbench(domain, current, sid));
   const storage = await workspaceKey("replan:" + sid);

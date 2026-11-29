@@ -132,7 +132,8 @@ def learning_state(st, session, *, summary_only=False, review_details=False):
     coach = Coach(st)
     status = path_upgrade_status(active, st.checkpoint_results(sid, active["id"]))
     evaluated = list(coach._guided_assessments(sid, launch)) if launch else None
-    passed = sorted(coach.practice_evidence(sid, launch, evaluated=evaluated)) if launch else coach.passed_nodes(sid)
+    passed = (sorted(coach.method_aware_passes(sid, active, coach.practice_evidence(sid, launch, evaluated=evaluated)))
+              if launch else coach.passed_nodes(sid))
     mastery = coach.mastery(sid, spec, evaluated=evaluated)
     practice = coach.practice_scope(sid, spec, passed=passed, mastery=mastery)
     stale_assessment = assessment_needs_recompile(goal, spec)
