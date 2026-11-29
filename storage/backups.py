@@ -190,11 +190,15 @@ def _check_main_references(conn):
 
 
 def _check_event_references(conn):
-    paths = {}
+    paths, node_paths, historical_nodes = {}, {}, {}
     for path_id, sid, encoded in conn.execute("SELECT id, session_id, spec FROM path"):
         spec = _reference_object(encoded, "学习路径")
         paths[path_id] = (sid, {band["code"] for band in spec.get("bands", [])
                                 if isinstance(band, dict) and isinstance(band.get("code"), str)})
+        node_paths[path_id] = {node["code"]: [node["code"], node["name"], node.get("desc", ""),
+                                             sorted(node.get("requires", []))]
+                               for node in spec.get("nodes", []) if isinstance(node, dict) and "code" in node}
+        historical_nodes.setdefault(sid, []).append(node_paths[path_id])
     attempts = {attempt_id: (sid, task_id, node) for attempt_id, sid, task_id, node in conn.execute(
         "SELECT a.id, a.session_id, a.task_id, t.node_code FROM attempt a JOIN task t ON a.task_id=t.id"
     )}
@@ -205,13 +209,39 @@ def _check_event_references(conn):
     )}
     events = {eid: (sid, kind, _reference_object(body, kind)) for eid, sid, kind, body in conn.execute(
         "SELECT id, session_id, kind, body FROM eval WHERE kind IN "
-        "('checkpoint','checkpoint_review','judgment_revision','graduation','lesson','lesson_completed','term_review')"
+        "('checkpoint','checkpoint_review','judgment_revision','graduation','lesson','lesson_completed','term_review',"
+        "'node_method','method_step','domain_lab','domain_research','historical_recheck')"
     )}
     for sid, kind, body in events.values():
         if kind == "judgment_revision":
             owner = _require_owned(attempts, body.get("attempt_id"), sid, "改判历史的作答")
             if owner[1:] != (body.get("task_id"), body.get("node_code")):
                 raise ValueError("快照改判历史与作答的题目或能力点不一致")
+        elif kind in ("node_method", "method_step", "domain_research", "domain_lab", "historical_recheck"):
+            path_id = body.get("path_id")
+            if path_id is not None:
+                _require_owned(paths, path_id, sid, "领域事件的路径")
+            if kind == "domain_research" and path_id is None and not isinstance(body.get("goal"), str):
+                raise ValueError("发布前调研缺少目标引用")
+            if kind in ("method_step", "domain_lab", "historical_recheck") and path_id is None:
+                raise ValueError("领域记录缺少路径引用")
+            if kind in ("node_method", "method_step"):
+                code, identity = body.get("node_code"), body.get("identity")
+                choices = [node_paths[path_id]] if path_id is not None else historical_nodes.get(sid, [])
+                if not isinstance(code, str) or not any(identity == nodes.get(code) and code in nodes for nodes in choices):
+                    raise ValueError("快照领域方法缺少匹配的能力点")
+                revision = body.get("revision_id")
+                if kind == "method_step" and revision:
+                    _, event, method = _require_owned(events, revision, sid, "学习步骤的方法版本")
+                    if event != "node_method" or any(method.get(key) != body.get(key)
+                                                      for key in ("node_code", "identity", "method")):
+                        raise ValueError("学习步骤与方法版本不一致")
+            if kind == "historical_recheck":
+                _, source_kind, source = _require_owned(events, body.get("checkpoint_id"), sid, "历史复核的原检查")
+                if source_kind != "checkpoint" or source.get("band_code") != body.get("code"):
+                    raise ValueError("历史复核与原阶段检查不一致")
+                for attempt in body.get("attempt_ids", []):
+                    _require_owned(attempts, attempt, sid, "历史复核的作答")
         elif kind == "graduation":
             if body.get("basis") is not None:
                 _check_graduation_basis(body["basis"], sid, paths, attempts, events)
