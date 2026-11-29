@@ -47,7 +47,9 @@ class WebModel(FixtureModel):
             return Generation(value, "fixture", 100, 180)
         if on_request:
             on_request()
-        if task == "practice_alignment":
+        if task == "answer_review":
+            value = {"verdict": "ok", "reason": "逐项核对分类和分项计算过程"}
+        elif task == "practice_alignment":
             value = {"aligned": self.aligned, "reason": "以本节实际知识点核对题目"}
         elif task == "practice_question":
             self.exercise_no += 1
@@ -238,7 +240,13 @@ class Phase2Test(unittest.TestCase):
                 task = store.get_task(transfer)
                 self.assertEqual(task["practice_role"], "transfer")
                 self.assertIn("分项合计", task["problem_context"])
-            expect(call, "learning/submit", {**scope, "task_id": transfer, "answer": "15"})
+            shallow = expect(call, "learning/submit", {**scope, "task_id": transfer, "answer": "15"})
+            review = expect(call, "learning/evaluate", {**scope, "task_id": transfer, "attempt_id": shallow["attempt_id"]})
+            self.assertEqual(review["review_status"], "needs_evidence")
+            self.assertIn("n01", expect(call, "learning/state", scope)["mastery_gaps"])
+            expect(call, "learning/graduate", scope, 409)
+            expect(call, "learning/evaluate", {**scope, "task_id": transfer, "attempt_id": shallow["attempt_id"],
+                   "supporting_evidence": "先分类为家居支出7元、电费8元。分别核对两个票据后再合计为15元。"})
             self.assertEqual(expect(call, "learning/state", scope).get("mastery_gaps", {}), {})
             expect(call, "learning/week", scope)
             expect(call, "learning/gate", scope)

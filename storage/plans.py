@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from errors import ToolError
 from domain_graph import check_dependencies
-from storage.history import path_versions, reusable_checkpoints
+from storage.history import path_versions, reusable_checkpoints, reusable_manual_passes
 from storage.common import now, nid, _json, _load, transaction
 
 
@@ -156,15 +156,14 @@ class PlanRecords:
                 for source in sources:
                     self._carry_lesson_progress(sid, source, pid, spec, seen=seen)
                 if inherit_bands:
-                    manual = self.main.execute(
-                        "SELECT band_code,note,created_at FROM manual_pass WHERE session_id=? AND path_id=?",
-                        (sid, active["id"]))
-                    checked = self.checkpoint_results(sid, active["id"])
+                    evidence, review = reusable_checkpoints(self, sid, spec, sources, inherit_bands, historical=historical)
+                    manual = reusable_manual_passes(self, sid, spec, sources, inherit_bands, review)
                     self.main.executemany(
                         "INSERT INTO manual_pass (session_id,band_code,note,created_at,path_id) VALUES (?,?,?,?,?)",
-                        ((sid, code, note, stamp, pid) for code, note, stamp in manual
-                         if code in inherit_bands and checked.get(code, {}).get("status") != "needs_review"))
-                    evidence, _ = reusable_checkpoints(self, sid, spec, sources, inherit_bands, historical=historical)
+                        ((sid, code, item["note"], item["created_at"], pid) for code, item in manual.items()))
+                    if historical:
+                        for item in review.values():
+                            self._insert_eval(sid, "historical_recheck", {**item, "path_id": pid})
                     for item in evidence.values():
                         body = {key: value for key, value in item.items() if key not in ("eval_id", "recorded_at")}
                         body.update(path_id=pid, inherited_from=item.get("inherited_from") or item["eval_id"])

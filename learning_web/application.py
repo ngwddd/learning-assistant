@@ -7,6 +7,8 @@ from time import monotonic
 
 from domain_constants import TASK_KINDS
 from errors import ToolError
+from learning_policy import has_observation
+from learning_core.domain import profile, strategy
 from learning_core.goals import confirm_goal, open_goal
 from learning_core.plans import get_learning_state, preview_plan, publish_plan
 from learning_core.practice import check_task_session, record_feedback, start_day, submit_attempt
@@ -178,6 +180,7 @@ class Application:
                        constraints={key: goal["constraints"][key] for key in
                                     ("baseline", "daily_minutes", "required_mastery", "required_criteria")
                                     if key in goal["constraints"]})
+        context["domain_strategy"] = profile(goal)
         candidate, usage = self._model("course_plan", prompts.PLAN, context, prompts.PLAN_SCHEMA, 4500)
         plan = prompts.to_plan(sid, candidate, base_version)
         alignment = None
@@ -186,6 +189,10 @@ class Application:
             alignment = self.check_alignment(
                 {"node": initial["name"], "practice": initial["practice"], "lesson": initial["teaching"]},
                 candidate["first_exercises"])
+            initial_strategy = strategy(context["domain_strategy"], {**initial, "desc": initial["practice"]})
+            if initial_strategy["method"] in ("proof", "code", "training"):
+                for exercise in plan["first_exercises"]:
+                    exercise.pop("verification", None)
 
         def finalize(store):
             if store.goal_get(sid) != goal:
@@ -228,7 +235,10 @@ class Application:
                    "answer": answer[:8000], "supporting_evidence": [*evidence, extra] if extra else evidence}
         if task.get("practice_role") == "transfer":
             context["transfer_rubric"] = json.loads(task["problem_context"] or "{}")
+            context["answer_key"] = json.loads(task["verification"]) if task["verification"] else None
         result, usage = self._model("answer_review", prompts.EVALUATE, context, prompts.EVALUATION_SCHEMA, 900)
+        if task.get("practice_role") == "transfer" and result["verdict"] == "ok" and not any(has_observation(item) for item in (answer, *context["supporting_evidence"])):
+            result = {"verdict": "undecidable", "reason": "仅提供最终结果，无法核对迁移题要求的操作过程。请补交实际步骤。"}
 
         def finalize(store):
             _, current_revision, _ = _pending_answer(store, sid, tid, attempt_id)

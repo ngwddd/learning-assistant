@@ -168,7 +168,11 @@ class PracticeRecords:
             if task["state"] != "pending":
                 raise ToolError("E_CONFLICT", "这道题已经结算，请用新题复测或用 judge_answer 补充判定")
             rule = _load(task.get("verification"))
-            if rule:
+            # A behavioral transfer rubric needs the actual work even when a final key exists.
+            if task["practice_role"] == "transfer" and has_answer(answer):
+                result = "undecidable"
+                evidence = "pending-judge"
+            elif rule:
                 result, judge_reason = check_answer(rule, answer)
                 if result == "undecidable":
                     return {"attempt_id": None, "result": result, "assurance": "pending", "evidence": "missing",
@@ -282,8 +286,18 @@ class PracticeRecords:
             " FROM attempt a LEFT JOIN task t ON t.id = a.task_id"
             " WHERE a.session_id=? ORDER BY a.created_at, a.rowid", (sid,)
         )
-        return [{**dict(row), "task_assessment": _load(row["task_assessment"]),
-                 "task_problem_context": _load(row["task_problem_context"], {})} for row in rows]
+        attempts = [{**dict(row), "task_assessment": _load(row["task_assessment"]),
+                     "task_problem_context": _load(row["task_problem_context"], {})} for row in rows]
+        transfer = {item["id"]: item for item in attempts if item["task_practice_role"] == "transfer"}
+        if transfer:
+            for row in self.main.execute(
+                "SELECT body FROM eval WHERE session_id=? AND kind='judgment_revision'", (sid,)
+            ):
+                revision = _load(row[0], {})
+                item = transfer.get(revision.get("attempt_id"))
+                if item is not None and has_observation(revision.get("supporting_evidence")):
+                    item["transfer_support"] = True
+        return attempts
 
     def review_due(self, sid: str):
         return [dict(r) for r in self.main.execute(

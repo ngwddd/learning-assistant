@@ -1502,7 +1502,7 @@ class LearningMVPTest(unittest.TestCase):
             self.cli = Client(self.root)
             info = self.cli.rpc("initialize", {"protocolVersion": version})["result"]
             self.assertEqual(info["protocolVersion"], version)
-            self.assertEqual(info["serverInfo"]["version"], "0.0.8-rc2")
+            self.assertEqual(info["serverInfo"]["version"], "0.0.9-alpha")
         for name, args in [("learning_state", {"session_id": self.sid}), ("day_start", {"minutes": 4})]:
             result = self.cli.rpc("tools/call", {"name": name, "arguments": args})["result"]
             self.assertEqual(result["structuredContent"], json.loads(result["content"][0]["text"]))
@@ -1569,8 +1569,20 @@ class LearningMVPTest(unittest.TestCase):
                                            "transfer_criterion": "从不同票价项目识别需计入总额的各笔开支",
                                            "verification": {"type": "numeric", "expected": answer}})
             outcome = self.cli.ok("finish", {"task_id": task["task_id"], "result": "ok", "answer": answer})
+            if role == "transfer":
+                self.assertEqual(outcome["mastery"]["status"], "delayed")
+                task = self.cli.ok("task_add", {**args, "node_code": "n01", "kind": "review",
+                                               "practice_role": "transfer", "problem_family": "合计",
+                                               "prompt": "列出团队出游中公交与接驳车的费用和合计。",
+                                               "transfer_context": "团队出游",
+                                               "transfer_criterion": "逐项记录公交与接驳开支并计算总额"})
+                self.cli.ok("finish", {"task_id": task["task_id"], "result": "ok",
+                                       "answer": "分项目列出公交8元、接驳10元，两笔独立记录，合计18元。"})
+                self.cli.ok("judge_answer", {**args, "task_id": task["task_id"], "verdict": "ok",
+                                                      "reason": "核对了公交和接驳两项开支以及计算过程。"})
+                outcome = {"mastery": self.cli.ok("learning_state", args)["mastery"]["n01"]}
             self.assertEqual(outcome["mastery"]["status"], status)
-        self.assertEqual(outcome["mastery"]["assurance"], ["deterministic"])
+        self.assertEqual(outcome["mastery"]["assurance"], ["deterministic", "model_review"])
 
     def test_verified_source_quote_is_tied_to_scanned_local_document(self):
         args = {"session_id": self.sid}

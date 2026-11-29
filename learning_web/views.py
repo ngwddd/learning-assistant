@@ -80,6 +80,9 @@ def _state(value):
 
 
 def public_result(route, value):
+    if route.startswith("domain/"):
+        # Domain responses are built from the method registry and the public research adapters.
+        return value
     if route.startswith(("knowledge/", "memory/", "model/")) or route in {
         "learning/next_exercise", "learning/hint", "learning/gate", "learning/sources",
         "learning/week", "learning/checkpoint", "learning/graduate", "plans/history",
@@ -149,6 +152,9 @@ def _phase2(route, value):
                         **_pick(diff, "before_remaining after_remaining")}
         for field in ("recovered_evidence", "recheck", "completed_kept", "unbudgeted_checkpoints"):
             info["diff"][field] = _strings(diff.get(field, []))
+        info["diff"]["recheck_details"] = [
+            {**_pick(row, "code checkpoint_id reason"), "attempt_ids": _strings(row.get("attempt_ids", []))}
+            for row in diff.get("recheck_details", [])]
         for field in ("kept_details", "removed_details"):
             info["diff"][field] = [_pick(row, "code name") for row in diff.get(field, [])]
     if value.get("band"):
