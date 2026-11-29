@@ -12,6 +12,7 @@ from storage.common import _json, _load
 from storage.history import path_versions, reusable_checkpoints, reusable_manual_passes
 from study_schedule import course_timing, planned_minutes
 from .domain import confirmed_profile, research_basis, strategies
+from .knowledge import reuse_candidates
 from .method_execution import course_evidence, receipt
 from .requirements import need_session, require_current_plan
 
@@ -35,9 +36,19 @@ def compare_history(store, sid, older, newer):
         if not row:
             raise ToolError("E_NOTFOUND", "课程版本不存在")
         spec = _load(row["spec"], {})
+        overrides, _ = store.lesson_snapshot(sid, row["id"])
+        methods = {}
+        for event in store.main.execute(
+                "SELECT body FROM eval WHERE session_id=? AND kind='node_method' "
+                "AND json_extract(body,'$.path_id')=? ORDER BY rowid", (sid, row["id"])):
+            method = _load(event[0], {})
+            methods[method["node_code"]] = {"name": method["method"], "case": method.get("case_id")}
         return {"path_id": row["id"], "version": version, "state": row["status"],
                 "nodes": [{**{key: node[key] for key in ("code", "name", "desc", "band", "requires") if key in node},
-                           "lesson_digest": sha256(_json(spec.get("lessons", {}).get(node["code"])).encode()).hexdigest()}
+                           "method_override": methods.get(node["code"]),
+                           "lesson_override": node["code"] in overrides,
+                           "lesson_digest": sha256(_json(overrides.get(
+                               node["code"], spec.get("lessons", {}).get(node["code"]))).encode()).hexdigest()}
                           for node in spec["nodes"]],
                 "checks": {code: {"recorded_status": value.get("original_status", value["status"]),
                                   "current_status": value["status"]}
@@ -111,7 +122,9 @@ def model_context(store, sid, active, anchor, chosen, instruction):
             "nodes": nodes, "omitted_node_count": max(0, len(preferred) - len(nodes)), "recent_gaps": weak,
             "remaining_minutes": _estimate_remaining(spec["bands"], closed), "remaining_checkpoint_minutes": check_minutes,
             "sources": research[:5], "domain_research": research_basis(store, sid, active["id"], goal),
-            "teaching_mode": spec["launch"].get("teaching_mode", "guided")}
+            "teaching_mode": spec["launch"].get("teaching_mode", "guided"),
+            "prior_ability_candidates": reuse_candidates(
+                store, sid, goal["terminal"], (instruction, *(node["name"] for node in spec["nodes"] if node["band"] in chosen)))}
 
 
 def active_plan(store, sid):

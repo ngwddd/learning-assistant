@@ -7,6 +7,7 @@ import sqlite3
 import uuid
 from contextlib import closing
 from tempfile import TemporaryDirectory
+from storage.common import content_digest
 from storage.schema import MAIN_DDL, TPL_DDL, WEB_MIGRATION, migrate_main, migrate_tpl
 from pathlib import Path
 import learning_clock
@@ -126,6 +127,7 @@ def _check_database(conn, required, reference=None):
     if "path" in required:
         _check_main_references(conn)
         _check_phase4_references(conn)
+        _check_knowledge_references(conn)
     queries = ("SELECT spec FROM path", "SELECT constraints FROM goal") if "path" in required else (
         "SELECT body FROM template",)
     for query in queries:
@@ -135,6 +137,35 @@ def _check_database(conn, required, reference=None):
                     raise ValueError()
             except (ValueError, TypeError, RecursionError) as exc:
                 raise ValueError("快照路径、目标或模板含不可读数据") from exc
+
+
+def _check_knowledge_references(conn):
+    for memory_id, basis, metadata, parent in conn.execute(
+            "SELECT memory_id,memory_basis,generation,parent_id FROM knowledge_note "
+            "WHERE memory_basis IS NOT NULL OR generation IS NOT NULL"):
+        if basis is not None:
+            snapshot = _reference_object(basis, "知识记忆版本")
+            digest = snapshot.pop("source_digest", None)
+            revision = snapshot.get("revision")
+            record = conn.execute(
+                "SELECT c.front,c.back,c.kind,c.tag,i.source FROM memory_content c "
+                "JOIN memory_item i ON i.id=c.item_id WHERE c.item_id=? AND c.revision=?",
+                (memory_id, revision if type(revision) is int else None)).fetchone()
+            if (not record or digest != content_digest(snapshot) or
+                    snapshot != dict(zip(("front", "back", "kind", "tag", "source"),
+                                         (*record[:4], _reference_object(record[4], "记忆来源"))),
+                                     memory_id=memory_id, revision=revision)):
+                raise ValueError("快照中的知识解释引用了不一致的记忆内容版本")
+        if metadata is not None:
+            provenance = _reference_object(metadata, "知识生成记录")
+            run_id = provenance.get("run_id")
+            run = conn.execute("SELECT provider,model,prompt_version FROM web_model_run WHERE id=? "
+                               "AND task='knowledge_answer' AND status='ok'",
+                               (run_id if isinstance(run_id, str) else None,)).fetchone()
+            original = conn.execute("SELECT question,answer FROM knowledge_note WHERE id=?", (parent,)).fetchone()
+            if (not run or tuple(run) != tuple(provenance.get(key) for key in ("provider", "model", "prompt_version"))
+                    or provenance.get("parent_digest") != (content_digest(list(original)) if original else None)):
+                raise ValueError("快照中的知识生成记录或父条目版本不一致")
 
 
 def _check_phase4_references(conn):

@@ -1,6 +1,5 @@
 """Recall evidence and scheduling for versioned knowledge items."""
 
-from collections import deque
 from datetime import datetime, timedelta, timezone
 import json
 from random import SystemRandom
@@ -227,6 +226,8 @@ def due(db, current, *, include_disposition=False):
     pending = pending_recall(db)
     dispositions = set() if include_disposition else memory_dispositions(db, current)
     schedules = {(r["item_id"], r["revision"], r["direction"]): r for r in db.execute("SELECT * FROM memory_schedule")}
+    started = {(r[0], r[1], r[2]) for r in db.execute(
+        "SELECT item_id,revision,direction FROM recall_event WHERE status='open' AND mode='long'")}
     sql = ("SELECT i.id,i.batch,i.title,i.revision,i.snooze_until,c.kind FROM memory_item i "
            "JOIN memory_content c ON c.item_id=i.id AND c.revision=i.revision "
            "WHERE i.state='active' AND (i.hold_until IS NULL OR i.hold_until>?) "
@@ -237,7 +238,8 @@ def due(db, current, *, include_disposition=False):
             timing = schedules.get(key)
             if key not in pending and f"memory:{row['id']}:{direction}" not in dispositions and (not timing or timing["due_at"] <= time):
                 result.append({"id": row["id"], "direction": direction, "batch": row["batch"],
-                               "title": row["title"], "due_at": timing["due_at"] if timing else time, "new": timing is None})
+                               "title": row["title"], "due_at": timing["due_at"] if timing else time,
+                               "new": timing is None and key not in started})
     return sorted(result, key=lambda row: row["due_at"])
 
 
@@ -331,6 +333,30 @@ def review(db, ident, verdict, reference="self_review"):
     return _finish(db, event, verdict, event["answer"], reference if verdict != "inconclusive" else "recorded")
 
 
+def record_contact(db, ident, revision):
+    db.execute(
+        "INSERT INTO memory_contact VALUES (?,?,?) ON CONFLICT(item_id,revision) "
+        "DO UPDATE SET exposed_at=MAX(memory_contact.exposed_at,excluded.exposed_at)", (ident, revision, stamp(now())))
+
+
+def _latest_contact(db, item, event, submitted):
+    candidates = [(item["id"], item["revision"])]
+    for row in db.execute(
+            "WITH RECURSIVE merged(id) AS (SELECT id FROM memory_item WHERE merged_into=? UNION "
+            "SELECT i.id FROM memory_item i JOIN merged m ON i.merged_into=m.id) "
+            "SELECT c.* FROM merged m JOIN memory_item i ON i.id=m.id JOIN memory_content c "
+            "ON c.item_id=i.id AND c.revision=i.revision", (item["id"],)):
+        if row["kind"] == item["kind"] and all(matches(row[key], item[key], item["kind"]) for key in ("front", "back")):
+            candidates.append((row["item_id"], row["revision"]))
+    contacts = []
+    for ident, revision in candidates:
+        contacts.extend(row[0] for row in db.execute(
+            "SELECT MAX(exposed_at) FROM recall_event WHERE item_id=? AND revision=? AND id<>? AND exposed_at<=? "
+            "UNION ALL SELECT exposed_at FROM memory_contact WHERE item_id=? AND revision=? AND exposed_at<=?",
+            (ident, revision, event["id"], submitted, ident, revision, submitted)) if row[0])
+    return max(contacts, default=None)
+
+
 def _finish(db, event, verdict, answer, assurance, reveal=None):
     current = now()
     submitted = parse_time(event["submitted_at"]) if event["submitted_at"] else current
@@ -341,8 +367,7 @@ def _finish(db, event, verdict, answer, assurance, reveal=None):
     evaluated = stamp(current) if verdict != "pending" else None
     if not event["submitted_at"]:
         # Prompt views, quick practice and either direction can re-expose this material.
-        contact = db.execute("SELECT MAX(exposed_at) FROM recall_event WHERE item_id=? AND revision=? AND id<>? "
-                             "AND exposed_at<=?", (item["id"], item["revision"], event["id"], stamp(submitted))).fetchone()[0]
+        contact = _latest_contact(db, item, event, stamp(submitted)) if event["mode"] == "long" else None
         # An exposure during an already open attempt invalidates its elapsed gap.
         start_at = parse_time(event["started_at"])
         gap = max(0, (start_at - parse_time(contact)).total_seconds()) if contact else None
@@ -357,6 +382,13 @@ def _finish(db, event, verdict, answer, assurance, reveal=None):
     result = {"verdict": verdict, "assurance": assurance}
     if reveal is not None:
         result["answer"] = reveal
+    if verdict == "miss" and any(item["source"].get(key) for key in ("knowledge_id", "session_id")):
+        recent = db.execute("SELECT verdict FROM recall_event WHERE item_id=? AND revision=? AND direction=? "
+                            "AND verdict IN ('correct','miss') ORDER BY rowid DESC LIMIT 2",
+                            (item["id"], item["revision"], direction)).fetchall()
+        if [row[0] for row in recent] == ["miss", "miss"]:
+            result["supplemental_learning"] = {key: item["source"][key] for key in ("knowledge_id", "session_id", "node_code")
+                                               if item["source"].get(key)}
     if event["mode"] != "long" or verdict in ("pending", "skipped") or item["state"] not in ("active", "paused"):
         return result
     if last and last["last_event"] != event["id"] and last["due_at"] > stamp(parse_time(event["started_at"])):
@@ -379,46 +411,46 @@ def statistics(db, batch):
     ancestors = ("WITH RECURSIVE selected(id) AS (SELECT id FROM memory_item WHERE batch=? UNION "
                  "SELECT i.id FROM memory_item i JOIN selected s ON i.merged_into=s.id) ") if batch else ""
     filters = " WHERE item_id IN (SELECT id FROM selected)" if batch else ""
-    records = db.execute(ancestors + "SELECT id,item_id,revision,direction,mode,verdict,assistance,elapsed_s,"
-                         "assurance,started_at,submitted_at,evaluated_at,scheduled_at,retention_s,exposed_at FROM recall_event"
-                         + filters + " ORDER BY rowid", (batch,) if batch else ())
-    cards = [card for card in items(db, batch) if card["state"] != "archived"]
-    active = {card["id"]: card["revision"] for card in cards}
-    history = deque(maxlen=300)
-    pending, covered, first, independent = [], set(), set(), set()
+    params = (batch,) if batch else ()
+    records = db.execute(ancestors + "SELECT item_id,revision,direction,mode,verdict,elapsed_s IS NOT NULL,"
+                         "assurance,scheduled_at,retention_s FROM recall_event" + filters + " ORDER BY rowid", params)
+    active = dict(db.execute("SELECT id,revision FROM memory_item WHERE state<>'archived'"
+                             + (" AND batch=?" if batch else ""), params).fetchall())
+    recent = ("SELECT id,item_id,revision,direction,mode,verdict,assistance,elapsed_s,assurance,started_at,submitted_at,"
+              "evaluated_at,scheduled_at,retention_s,exposed_at FROM recall_event" + filters)
+    history = [{**dict(row), "reviewable": row["verdict"] == "pending" and active.get(row["item_id"]) == row["revision"]}
+               for row in db.execute(ancestors + recent + " ORDER BY rowid DESC LIMIT 300", params)]
+    pending = [{**dict(row), "reviewable": True} for row in db.execute(
+        ancestors + recent + (" AND " if filters else " WHERE ") + "verdict='pending' ORDER BY rowid", params)
+        if active.get(row["item_id"]) == row["revision"]]
+    covered, first, independent = set(), set(), set()
     historical_count = legacy_count = 0
     rates = {key: {"correct": 0, "measured": 0} for key in ("immediate", "first_recall", "24h", "7d", "30d", "90d")}
     def measure(key, verdict):
         rates[key]["measured"] += 1
         rates[key]["correct"] += verdict == "correct"
 
-    for row in records:
-        item, verdict, duration = row["item_id"], row["verdict"], row["retention_s"]
-        current = active.get(item) == row["revision"]
-        reviewable = current and verdict == "pending"
-        event = {**dict(row), "reviewable": reviewable}
-        history.append(event)
-        if reviewable:
-            pending.append(event)
-        if not current:
+    records.row_factory = None
+    for item, revision, direction, mode, verdict, has_elapsed, assurance, scheduled, duration in records:
+        if active.get(item) != revision:
             historical_count += 1
             continue
         if verdict not in (None, "skipped", "superseded"):
             covered.add(item)
-        if row["elapsed_s"] is not None and duration is None:
+        if has_elapsed and duration is None:
             legacy_count += 1
-        if verdict not in ("correct", "miss") or row["assurance"] in ("self_review", "recorded"):
+        if verdict not in ("correct", "miss") or assurance in ("self_review", "recorded"):
             continue
         independent.add(item)
-        if row["mode"] != "long":
+        if mode != "long":
             measure("immediate", verdict)
-            trial = (item, row["direction"])
+            trial = (item, direction)
             if trial not in first:
                 first.add(trial)
                 measure("first_recall", verdict)
-        elif duration is not None and row["scheduled_at"] and duration >= 86400:
+        elif duration is not None and scheduled and duration >= 86400:
             bucket = "24h" if duration < 604800 else "7d" if duration < 2592000 else "30d" if duration < 7776000 else "90d"
             measure(bucket, verdict)
-    return {"total": len(cards), "covered": len(covered), "uncovered": len(cards) - len(covered),
+    return {"total": len(active), "covered": len(covered), "uncovered": len(active) - len(covered),
             **rates, "independent_coverage": len(independent), "merged_historical_events": historical_count,
-            "legacy_timed_records": legacy_count, "predicted": None, "events": list(history), "pending_reviews": pending}
+            "legacy_timed_records": legacy_count, "predicted": None, "events": history[::-1], "pending_reviews": pending}

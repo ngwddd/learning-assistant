@@ -1,6 +1,7 @@
 """Shared timestamps and serialization for SQLite records."""
 
 from contextlib import contextmanager
+from hashlib import sha256
 import json
 import uuid
 import learning_clock
@@ -14,6 +15,10 @@ def nid(prefix: str) -> str:
 
 def _json(value) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True)
+
+def content_digest(value):
+    return sha256(_json(value).encode()).hexdigest()
+
 
 def _load(value, default=None):
     if not value:

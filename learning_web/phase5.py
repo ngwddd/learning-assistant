@@ -6,7 +6,8 @@ ID = {"type": "string", "minLength": 1, "maxLength": 128}
 FLAG = {"type": "boolean"}
 LIMIT = {"type": "integer", "minimum": 1, "maximum": 50}
 ROUTES = {
-    "network/list": ({"parent_id": ID, "before_id": ID, "include_archived": FLAG, "limit": LIMIT}, []),
+    "network/list": ({"parent_id": ID, "before_id": ID, "include_archived": FLAG, "limit": LIMIT,
+                      "query": {"type": "string", "maxLength": 200}}, []),
     "network/detail": ({"id": ID}, ["id"]),
     "network/archive": ({"id": ID, "archive": FLAG}, ["id", "archive"]),
     "network/course": ({"id": ID, "session_id": ID, "goal": {"type": "string", "maxLength": 3000, "pattern": r"\S"}}, ["id"]),

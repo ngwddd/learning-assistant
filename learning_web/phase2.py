@@ -6,7 +6,7 @@ from time import time
 from coach import Coach
 from errors import ToolError
 from learning_policy import verified_attempt
-from learning_core import domain, domain_checks, knowledge, method_execution, replanning
+from learning_core import domain, domain_checks, knowledge, method_execution, replanning, retention
 from learning_core.assessment import band_gate, graduation, record_checkpoint
 from learning_core.practice import add_task, check_task_session, next_hint, require_current_task_plan, week_report
 from learning_core.requirements import need_session
@@ -49,7 +49,8 @@ ROUTES = {
                       ["session_id", "node_code", "method"]),
     "domain/research": ({**SID, "topic": {"type": "string", "minLength": 2, "maxLength": 120, "pattern": r"\S"},
                          "depth": {"enum": list(research.DEPTH)}}, ["session_id", "topic", "depth"]),
-    "knowledge/answer": ({"question": TEXT, "parent": TEXT, "parent_id": ID, "memory_id": ID}, ["question"]),
+    "knowledge/answer": ({"question": TEXT, "parent": TEXT, "parent_id": ID, "memory_id": ID,
+                          "relation": {"enum": list(knowledge.RELATIONS)}}, ["question"]),
     "learning/next_exercise": ({**SID, "node_code": ID, "review": {"type": "boolean"}}, ["session_id", "node_code"]),
     "learning/hint": (TASK, list(TASK)),
     "learning/checkpoint": ({**SID, "band_code": ID, "submission": TEXT}, ["session_id", "band_code", "submission"]),
@@ -230,19 +231,35 @@ def prepare_model(app, route, args):
 
     if route == "knowledge/answer":
         parent_id, memory_id = args.get("parent_id"), args.get("memory_id")
+        relation = args.get("relation")
+        if relation and not (parent_id or memory_id):
+            raise ToolError("E_SCHEMA", "请先选择关联的知识或记忆")
+        relation = relation or ("followup" if parent_id else "explanation" if memory_id else None)
         context = {"question": args["question"]}
+        parent_digest = None
+        if relation:
+            context["relation"] = relation
         if args.get("parent"):
             context["parent"] = args["parent"]
         with app.store() as store:
             if parent_id:
                 parent = knowledge.get(store.main, parent_id)
                 context["parent"] = {"question": parent["question"], "previous_model_answer": parent["answer"][:1800]}
-            if memory_id and not store.main.execute("SELECT 1 FROM memory_item WHERE id=?", (memory_id,)).fetchone():
-                raise ToolError("E_NOTFOUND", "该记忆项不存在")
+                parent_digest = knowledge.content_digest([parent["question"], parent["answer"]])
+            basis = knowledge.memory_basis(store.main, memory_id) if memory_id else None
+            if basis:
+                context["memory"] = {**basis, "source_status": "learner_reference"}
         answer, usage = app._model("knowledge_answer", prompts.KNOWLEDGE, context, prompts.KNOWLEDGE_SCHEMA, 1200)
 
         def save(store):
-            ident = knowledge.record(store.main, args["question"], answer["answer"], parent_id=parent_id, memory_id=memory_id)
+            if basis:
+                # Viewing an answer and requesting an explanation both expose its content.
+                retention.record_contact(store.main, basis["memory_id"], basis["revision"])
+            ident = knowledge.record(store.main, args["question"], answer["answer"], parent_id=parent_id,
+                                     basis=basis, relation=relation,
+                                     generation={"run_id": usage["run_id"], "provider": app.provider.name,
+                                                 "model": app.provider.model, "prompt_version": prompts.VERSION,
+                                                 "parent_digest": parent_digest})
             return {**answer, "knowledge_id": ident, "source_status": "unverified", "usage": usage}
         return save
     sid = args["session_id"]

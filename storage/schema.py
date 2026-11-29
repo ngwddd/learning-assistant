@@ -166,6 +166,10 @@ WEB_DDL = """
 CREATE TABLE IF NOT EXISTS knowledge_note (
  id TEXT PRIMARY KEY, parent_id TEXT REFERENCES knowledge_note(id), memory_id TEXT REFERENCES memory_item(id),
  question TEXT NOT NULL, answer TEXT NOT NULL, created_at TEXT NOT NULL, archived INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS memory_contact (
+ item_id TEXT NOT NULL, revision INTEGER NOT NULL, exposed_at TEXT NOT NULL,
+ PRIMARY KEY (item_id,revision),
+ FOREIGN KEY (item_id,revision) REFERENCES memory_content(item_id,revision));
 CREATE INDEX IF NOT EXISTS idx_knowledge_parent ON knowledge_note(parent_id);
 CREATE TABLE IF NOT EXISTS knowledge_course (
  note_id TEXT NOT NULL REFERENCES knowledge_note(id), session_id TEXT NOT NULL REFERENCES session(id),
@@ -262,6 +266,14 @@ def migrate_main(conn):
     _migrate_manual_passes(conn)
     conn.executescript(WEB_DDL + PHASE4_DDL)
     with conn:
+        note_columns = {row[1] for row in conn.execute("PRAGMA table_info(knowledge_note)")}
+        for column in ("memory_basis", "generation", "relation"):
+            if column not in note_columns:
+                conn.execute(f"ALTER TABLE knowledge_note ADD COLUMN {column} TEXT")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_memory_merge ON memory_item(merged_into)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_recall_open_long ON recall_event(item_id,revision,direction) "
+                     "WHERE status='open' AND mode='long'")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_recall_budget ON recall_event(started_at) WHERE mode='long'")
         recall_columns = {row[1] for row in conn.execute("PRAGMA table_info(recall_event)")}
         for column in ("evaluated_at", "scheduled_at", "exposed_at", "retention_s", "introduced"):
             if column not in recall_columns:
