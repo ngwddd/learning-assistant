@@ -8,7 +8,7 @@ from time import monotonic
 from domain_constants import TASK_KINDS
 from errors import ToolError
 from learning_policy import has_observation
-from learning_core.knowledge import course_context
+from learning_core.knowledge import course_context, reuse_candidates
 from learning_core.domain import confirmed_profile, research_basis, research_excerpts, strategy
 from learning_core.goals import confirm_goal, open_goal
 from learning_core.plans import get_learning_state, preview_plan, publish_plan
@@ -206,6 +206,7 @@ class Application:
             domain_profile = confirmed_profile(store, sid, goal)
             context_basis = self._plan_basis(store, sid, goal)
             inquiry = course_context(store.main, sid)
+            candidates = reuse_candidates(store, sid, goal["terminal"], (session["raw_goal"],))
         context = {key: goal[key] for key in ("terminal", "hours_week", "deadline")}
         context.update(raw_goal=session["raw_goal"][:4000], materials=args.get("materials", []),
                        constraints={key: goal["constraints"][key] for key in
@@ -216,6 +217,8 @@ class Application:
         context["research_basis"] = basis
         if inquiry:
             context["related_inquiries"] = inquiry
+        if candidates:
+            context["prior_ability_candidates"] = candidates
         context["learner_confirmed_subjects"] = args.get("subjects", [])
         compact = self.provider is not None and self.provider.name == "deepseek"
         instructions, schema = ((prompts.COMPACT_PLAN, prompts.COMPACT_PLAN_SCHEMA) if compact
@@ -258,7 +261,7 @@ class Application:
             outline = [{"name": band["name"], "skills": [node["name"] for node in band["skills"]]}
                        for band in plan["bands"]]
             return {"draft_id": draft_id, "preview": preview, "outline": outline, "usage": usage,
-                    "alignment_usage": alignment}
+                    "alignment_usage": alignment, "prior_ability_candidates": candidates}
 
         return finalize
 

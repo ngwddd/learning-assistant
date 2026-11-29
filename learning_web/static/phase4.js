@@ -114,6 +114,7 @@ async function memoryResults(batch) {
   show("回忆结果");
   result.append(node("p", "已覆盖 " + data.covered + " / " + data.total + " 项，未覆盖 " + data.uncovered + " 项。"));
   result.append(node("p", "独立测过 " + data.independent_coverage + " / " + data.total + " 项。"));
+  result.append(node("p", "保持率基于本工作区已记录的知识接触。", "line-note"));
   for (const [key, label] of [["immediate", "即时独立回忆"], ["first_recall", "首次独立回忆"],
     ["24h", "24 小时至 7 天"], ["7d", "7 至 30 天"], ["30d", "30 至 90 天"], ["90d", "90 天以上"]]) {
     const item = data[key];
@@ -171,6 +172,9 @@ async function recallCard(queue, mode, batch, startCount = queue.length) {
     feedback.textContent = explanation[data.verdict] + (data.answer ? " · 参考答案 " + data.answer : "");
     toolbar.replaceChildren();
     actions(toolbar, button("继续", next, true), button("结束本轮", () => memoryResults(batch)));
+    const source = data.supplemental_learning;
+    if (source?.knowledge_id) actions(toolbar, button("复看原知识", () => knowledgeDetail(source.knowledge_id)));
+    if (source?.session_id) actions(toolbar, button("回原课补练", () => openCourse(source.session_id)));
   }
   const toolbar = node("div");
   result.append(toolbar);
@@ -304,7 +308,8 @@ async function todayDesk() {
   show("今日学习");
   const controls = section(data.date);
   const minutes = input("今日时间预算（分钟）", controls, field => {field.type = "number"; field.value = String(data.minutes);});
-  const cards = input("新记忆项上限", controls, field => {field.type = "number"; field.value = String(data.new_cards);});
+  const cards = input("今日推荐的新回忆方向上限", controls, field => {field.type = "number"; field.value = String(data.new_cards);});
+  controls.append(node("p", "今日已开始 " + data.new_memory_introduced + " 项新回忆，待复核计入首次开始当天。", "line-note"));
   actions(controls, button("保存预算", async () => {
     await api("agenda/preferences", {minutes: Number(minutes.value), new_cards: Number(cards.value)});
     await todayDesk();

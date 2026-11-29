@@ -59,7 +59,7 @@ def main():
                     assert added == ({"web_receipt", "web_draft", "web_model_run", "web_memory", "memory_item", "memory_content", "recall_event",
                                       "memory_schedule", "practice_plan", "practice_cycle", "practice_slot",
                                       "practice_observation", "practice_cycle_change", "study_agenda", "study_preferences",
-                                      "knowledge_note", "knowledge_course"} if scope == "main" else set())
+                                      "knowledge_note", "knowledge_course", "memory_contact"} if scope == "main" else set())
                     assert all(not rows for rows in table_rows(after, added).values())
             assert store.judgment_history(completed)[0]["attempt_id"] == attempt_id
             assert store.graduation_history(completed)[0]["basis"]["checkpoints"]["B1"] == checkpoint_id

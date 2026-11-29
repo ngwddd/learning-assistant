@@ -117,7 +117,10 @@ def public_result(route, value):
         return {**_pick(value, "draft_id"), "usage": _usage(value.get("usage", {})),
                 "preview": {**_pick(value["preview"], "ok preview bands current_version"),
                             "warnings": _strings(value["preview"].get("warnings", []))},
-                 "outline": [{"name": row["name"], "skills": _strings(row["skills"])} for row in value["outline"]],
+                "prior_ability_candidates": [_pick(row, "course_id path_version node_code ability source_status "
+                                                  "matched_terms professional_evidence assessment_required")
+                                             for row in value.get("prior_ability_candidates", [])],
+                "outline": [{"name": row["name"], "skills": _strings(row["skills"])} for row in value["outline"]],
                 **({"alignment_usage": _usage(value["alignment_usage"])} if value.get("alignment_usage") else {})}
     if route == "goals/confirm":
         return {**_pick(value, "ok stage"), "goal": _pick(value["goal"], "session_id terminal hours_week stage")}

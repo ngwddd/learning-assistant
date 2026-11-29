@@ -93,8 +93,9 @@ def today(store, offset):
         "AND p.status='finished' AND (p.mode='long' AND p.verdict NOT IN ('skipped','superseded') "
         "OR p.mode<>'long' AND p.verdict='correct' AND p.assurance IN ('exact','model_review')) "
         "AND p.rowid<e.rowid))),0) AS introduced "
-        "FROM recall_event e WHERE e.mode='long' AND e.status='finished' AND e.verdict NOT IN ('skipped','superseded') AND e.submitted_at>=?",
-        (retention.stamp(begin),)).fetchone()
+        "FROM recall_event e WHERE e.mode='long' AND (e.status='open' OR e.verdict NOT IN ('skipped','superseded')) "
+        "AND e.started_at>=? AND e.started_at<=?",
+        (retention.stamp(begin), retention.stamp(until_today))).fetchone()
     practice_minutes = db.execute(
         "SELECT COALESCE(SUM(json_extract(body,'$.actual_minutes')),0) FROM practice_observation WHERE occurred_at>=?",
         (retention.stamp(begin),)).fetchone()[0]
@@ -121,6 +122,7 @@ def today(store, offset):
     return {"date": local.date().isoformat(), "timezone_offset": offset, "scheduled": selected,
             "remaining": remaining, "deferred": deferred, "minutes": prefs["minutes"], "new_cards": prefs["new_cards"],
             "pending_memory_reviews": len(retention.pending_recall(db)),
+            "new_memory_introduced": usage["introduced"], "new_memory_budget_scope": "recommendation",
             "spent_minutes": spent, "estimated_recall_minutes": (recorded_recall[1] or 0) * memory_minutes,
             "measured_recall_seconds": recorded_recall[0], "load_minutes": sum(item["minutes"] for item in ready),
             "memory_due_within_7_days": len(retention.due(db, current + timedelta(days=7)))}

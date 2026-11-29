@@ -134,8 +134,9 @@ function drawInquiry(question, response, knowledgeId, followups = []) {
   const label = node("label", "追问");
   label.append(follow);
   branch.append(label);
+  const relation = selection("关联类型", branch, Object.entries(relationLabels));
   actions(branch, ...followups.map(item => button(item, () => answer(item, {parent_id: knowledgeId}))),
-    button("沿此分支追问", () => answer(follow.value.trim(), {parent_id: knowledgeId})));
+    button("沿此分支追问", () => answer(follow.value.trim(), {parent_id: knowledgeId, relation: relation.value})));
   result.append(branch);
   actions(result, button("保存为记忆卡", async () => {
     const saved = await api("memory/import", {title: question.slice(0, 80),
@@ -240,6 +241,13 @@ async function draftCourse(sid, workflow = null) {
   const list = node("ol", "", "path-bands");
   for (const band of draft.outline) list.append(node("li", band.name + " · " + band.skills.join("、")));
   result.append(list);
+  if (draft.prior_ability_candidates?.length) {
+    const prior = section("可用于诊断的既有能力");
+    for (const item of draft.prior_ability_candidates) {
+      actions(prior, button(item.ability + " · 查看原课程", () => openCourse(item.course_id)));
+    }
+    result.append(prior);
+  }
   actions(result, button("开始学习", async () => {
     await api("plans/publish", {draft_id: draft.draft_id}, undefined, job ? job.id + "-publish-" + job.revision : undefined);
     if (storage) sessionStorage.removeItem(storage);
