@@ -12,7 +12,7 @@ from storage.common import _json, _load
 from storage.history import path_versions, reusable_checkpoints, reusable_manual_passes
 from study_schedule import course_timing, planned_minutes
 from .domain import confirmed_profile, research_basis, strategies
-from .knowledge import reuse_candidates
+from .knowledge import pinned_materials, planning_inputs, preferences, reuse_candidates
 from .method_execution import course_evidence, receipt
 from .requirements import need_session, require_current_plan
 
@@ -43,7 +43,11 @@ def compare_history(store, sid, older, newer):
                 "AND json_extract(body,'$.path_id')=? ORDER BY rowid", (sid, row["id"])):
             method = _load(event[0], {})
             methods[method["node_code"]] = {"name": method["method"], "case": method.get("case_id")}
+        planning = planning_inputs(store.main, sid, row["id"])
+        materials = planning.get("materials", [])
+        preference = planning.get("preferences")
         return {"path_id": row["id"], "version": version, "state": row["status"],
+                "materials": materials, "preferences": preference,
                 "nodes": [{**{key: node[key] for key in ("code", "name", "desc", "band", "requires") if key in node},
                            "method_override": methods.get(node["code"]),
                            "lesson_override": node["code"] in overrides,
@@ -123,6 +127,8 @@ def model_context(store, sid, active, anchor, chosen, instruction):
             "remaining_minutes": _estimate_remaining(spec["bands"], closed), "remaining_checkpoint_minutes": check_minutes,
             "sources": research[:5], "domain_research": research_basis(store, sid, active["id"], goal),
             "teaching_mode": spec["launch"].get("teaching_mode", "guided"),
+            "workspace_materials": pinned_materials(store.main, sid, active["id"]),
+            "learning_preferences": preferences(store.main),
             "prior_ability_candidates": reuse_candidates(
                 store, sid, goal["terminal"], (instruction, *(node["name"] for node in spec["nodes"] if node["band"] in chosen)))}
 
@@ -294,7 +300,8 @@ def restore_candidate(store, sid, active, version):
         spec["launch"]["method_execution"] = True
     overrides, _ = store.lesson_snapshot(sid, row["id"])
     spec["lessons"] = {**spec.get("lessons", {}), **overrides}
-    return prepare(store, sid, active, spec, reason=f"restore-v{version}", historical=True)
+    return {**prepare(store, sid, active, spec, reason=f"restore-v{version}", historical=True),
+            "restored_from": row["id"]}
 
 
 def apply(store, draft):

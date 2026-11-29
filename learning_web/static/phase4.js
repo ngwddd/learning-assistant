@@ -132,14 +132,14 @@ async function memoryResults(batch) {
       review.append(node("p", detail.prompt), node("p", "已提交：" + detail.submitted),
         node("p", "参考：" + detail.reference));
     }), button("请模型复核", async () => {
-      await api("memory/model_review", {event_id: event.id});
-      await memoryResults(batch);
+      const outcome = await api("memory/model_review", {event_id: event.id});
+      await followReviewedRecall(outcome, batch);
     }), button("手动作答核对：正确", async () => {
       await api("memory/manual_review", {event_id: event.id, verdict: "correct"});
       await memoryResults(batch);
     }), button("手动作答核对：未通过", async () => {
-      await api("memory/manual_review", {event_id: event.id, verdict: "miss"});
-      await memoryResults(batch);
+      const outcome = await api("memory/manual_review", {event_id: event.id, verdict: "miss"});
+      await followReviewedRecall(outcome, batch);
     }), button("证据不足，安排补练", async () => {
       await api("memory/manual_review", {event_id: event.id, verdict: "inconclusive"});
       await memoryResults(batch);
@@ -147,6 +147,16 @@ async function memoryResults(batch) {
     result.append(review);
   }
   actions(result, button("返回记忆工作台", () => memoryDesk("", {}, batch)));
+}
+
+async function followReviewedRecall(outcome, batch) {
+  await memoryResults(batch);
+  const source = outcome.supplemental_learning;
+  if (!source) return;
+  const next = section("补充学习");
+  if (source.knowledge_id) actions(next, button("复看原知识", () => knowledgeDetail(source.knowledge_id)));
+  if (source.session_id) actions(next, button("回原课补练", () => openCourse(source.session_id)));
+  result.prepend(next);
 }
 
 async function recallCard(queue, mode, batch, startCount = queue.length) {

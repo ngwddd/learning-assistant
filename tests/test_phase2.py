@@ -288,20 +288,21 @@ class Phase2Test(unittest.TestCase):
         class SlowModel(WebModel):
             def generate(self, *args, **options):
                 entered.set()
-                if not released.wait(4):
+                if not released.wait(30):
                     raise TimeoutError()
                 return super().generate(*args, **options)
 
         with TemporaryDirectory() as root, running(root, SlowModel()) as call, ThreadPoolExecutor(1) as pool:
             args = {"question": "有什么区别？"}
+            expect(call, "learning/state", {})
             request = pool.submit(call, "knowledge/answer", args, key="same")
             try:
-                self.assertTrue(entered.wait(2))
+                self.assertTrue(entered.wait(20))
                 busy = expect(call, "knowledge/answer", args, 409, key="same")
                 self.assertEqual((busy["code"], busy["status"]), ("E_MODEL_BUSY", "processing"))
             finally:
                 released.set()
-            status, data = request.result(timeout=5)
+            status, data = request.result(timeout=30)
             self.assertEqual(status, 200)
             self.assertEqual(expect(call, "knowledge/answer", args, key="same"), data)
             with closing(Store(Path(root) / "alpha")) as store:

@@ -15,7 +15,7 @@ async function requestHash(value) {
 }
 
 const readOnlyRoutes = new Set(["learning/state", "memory/list", "plans/history", "learning/sources",
-  "knowledge/intent", "learning/review_tasks", "plans/compare", "network/list", "network/detail", "profile/abilities", "model/status", "domain/strategy", "domain/execution", "memory/items", "memory/stats", "memory/round", "practice/list", "agenda/today"]);
+  "knowledge/intent", "learning/review_tasks", "plans/compare", "network/list", "network/detail", "profile/abilities", "library/list", "library/detail", "profile/preferences", "learning/diagnostics", "model/status", "domain/strategy", "domain/execution", "memory/items", "memory/stats", "memory/round", "practice/list", "agenda/today"]);
 
 async function workspaceNamespace(token) {
   return "study-web:" + await requestHash(token);

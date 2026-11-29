@@ -51,7 +51,10 @@ ROUTES = {
                          "depth": {"enum": list(research.DEPTH)}}, ["session_id", "topic", "depth"]),
     "knowledge/answer": ({"question": TEXT, "parent": TEXT, "parent_id": ID, "memory_id": ID,
                           "relation": {"enum": list(knowledge.RELATIONS)}}, ["question"]),
-    "learning/next_exercise": ({**SID, "node_code": ID, "review": {"type": "boolean"}}, ["session_id", "node_code"]),
+    "learning/next_exercise": ({**SID, "node_code": ID, "review": {"type": "boolean"},
+                                "diagnostic": {"type": "object", "properties": {"course_id": ID, "node_code": ID},
+                                               "required": ["course_id", "node_code"], "additionalProperties": False}},
+                               ["session_id", "node_code"]),
     "learning/hint": (TASK, list(TASK)),
     "learning/checkpoint": ({**SID, "band_code": ID, "submission": TEXT}, ["session_id", "band_code", "submission"]),
     "learning/review_tasks": ({**SID, "node_code": ID}, ["session_id", "node_code"]),
@@ -212,7 +215,20 @@ def execute_local(store, route, args):
     if route in ("plans/apply_replan", "plans/cancel_replan"):
         ident = args["draft_id"]
         draft = _read_draft(store, ident)
+        if route == "plans/apply_replan" and draft.get("reuse_basis"):
+            basis = draft["reuse_basis"]
+            active = replanning.active_plan(store, draft["session_id"])
+            fresh = replanning.model_context(store, draft["session_id"], active, basis["anchor"], basis["chosen"], basis["instruction"])
+            if any(fresh[key] != basis[key] for key in ("learning_preferences", "prior_ability_candidates")):
+                raise ToolError("E_CONFLICT", "学习偏好或跨课程能力证据已更新，请重新生成草案")
         result = replanning.apply(store, draft) if route == "plans/apply_replan" else {"cancelled": True}
+        if route == "plans/apply_replan":
+            sid = draft["session_id"]
+            inputs = knowledge.planning_inputs(store.main, sid, draft.get("restored_from") or draft["path_id"])
+            if inputs or draft.get("reuse_basis"):
+                store._insert_eval(sid, "planning_materials", {
+                    "path_id": result["path_id"], "materials": inputs.get("materials", []),
+                    "preferences": draft.get("reuse_basis", {}).get("learning_preferences", inputs.get("preferences"))})
         store.main.execute("DELETE FROM web_draft WHERE id=?", (ident,))
         return result
     if route == "memory/list":
@@ -314,6 +330,7 @@ def prepare_model(app, route, args):
             return {**method_execution.record_review(store, sid, current, target, current_goal, state, submissions, verdict),
                     "usage": usage}
         return finished_review
+    diagnostic = None
     with app.store() as store:
         active = replanning.active_plan(store, sid)
         since = replanning.waterline(store, sid)
@@ -348,6 +365,10 @@ def prepare_model(app, route, args):
             prior = [row[0] for row in store.main.execute(
                 "SELECT prompt FROM task WHERE session_id=? AND node_code=? ORDER BY rowid DESC LIMIT 6", (sid, node["code"]))]
             overrides, _ = store.lesson_snapshot(sid, active["id"])
+            if args.get("diagnostic"):
+                if kind != "new":
+                    raise ToolError("E_SCHEMA", "跨课程诊断应作为当前节点的新练习")
+                diagnostic = _diagnostic_basis(store, sid, node, args["diagnostic"])
             context = {"node": node["name"], "practice": node["desc"],
                        "lesson": overrides.get(node["code"], active["spec"].get("lessons", {}).get(node["code"], {})),
                        "recent_prompts": prior, "assessment_purpose": purpose,
@@ -373,7 +394,11 @@ def prepare_model(app, route, args):
         answer, usage = app._model("replan_segment", prompts.REPLAN, context, prompts.REPLAN_SCHEMA, 4500)
         segment = prompts.replan_segment(answer, active["spec"]["launch"]["first_session_minutes"])
     elif route == "learning/next_exercise":
-        answer, usage = app._model("practice_question", prompts.TRANSFER if transfer else prompts.PRACTICE, context,
+        instructions = prompts.TRANSFER if transfer else prompts.PRACTICE
+        if diagnostic:
+            context["prior_ability_candidate"] = diagnostic
+            instructions += " 用不同情境诊断旧能力在当前节点的应用，要求独立作答。旧课程记录仅作为出题线索。"
+        answer, usage = app._model("practice_question", instructions, context,
                                    prompts.TRANSFER_SCHEMA if transfer else prompts.EXERCISE_SCHEMA, 1000)
         alignment = app.check_alignment(context, [answer])
     else:
@@ -385,7 +410,14 @@ def prepare_model(app, route, args):
             raise ToolError("E_CONFLICT", "其他设备已更新进度，请刷新后重试")
         if route == "plans/replan":
             combined = replanning.merge_replacement(store, sid, current, anchor, chosen, segment)
-            result = _draft(store, replanning.prepare(store, sid, current, combined, reason="replace", instruction=args["instruction"]))
+            basis = replanning.model_context(store, sid, current, anchor, chosen, args["instruction"])
+            tracked = ("learning_preferences", "prior_ability_candidates")
+            if any(context[key] != basis[key] for key in tracked):
+                raise ToolError("E_CONFLICT", "学习偏好或跨课程能力证据已更新，请重新生成草案")
+            result = _draft(store, {
+                **replanning.prepare(store, sid, current, combined, reason="replace", instruction=args["instruction"]),
+                "reuse_basis": {"anchor": anchor, "chosen": chosen, "instruction": args["instruction"],
+                                **{key: basis[key] for key in tracked}}})
         elif route == "learning/next_exercise":
             exercise = prompts.exercise_args(answer)
             if context["node_strategy"]["method"] in ("proof", "code", "training"):
@@ -396,12 +428,27 @@ def prepare_model(app, route, args):
                 exercise.pop("verification", None)
                 exercise.update(practice_role="transfer", transfer_context=answer["transfer_context"],
                                 transfer_criterion=answer["transfer_criterion"])
+            if diagnostic and diagnostic != _diagnostic_basis(store, sid, node, args["diagnostic"]):
+                raise ToolError("E_CONFLICT", "源课程的能力证据已更新")
             result = add_task(store, {"session_id": sid, "node_code": node["code"], "kind": kind, **exercise})
+            if diagnostic:
+                store.main.execute("INSERT INTO course_diagnostic VALUES (?,?,?,?,?)",
+                                   (result["task_id"], active["id"], diagnostic["source_path"],
+                                    diagnostic["node_code"], diagnostic["source_status"]))
         else:
             result = record_checkpoint(store, {**args, "results": answer["results"]}, assessment_origin="model_review")
         return {**result, "usage": usage, **({"alignment_usage": alignment} if alignment else {})}
 
     return finish
+
+
+def _diagnostic_basis(store, sid, node, requested):
+    goal = store.goal_get(sid)
+    candidates = knowledge.reuse_candidates(store, sid, goal["terminal"], (node["name"],))
+    for candidate in candidates:
+        if all(candidate[key] == requested[key] for key in ("course_id", "node_code")):
+            return candidate
+    raise ToolError("E_CONFLICT", "相关旧能力当前不可用，请刷新候选")
 
 
 def _prepare_domain(app, route, args):

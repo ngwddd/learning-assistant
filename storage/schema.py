@@ -175,6 +175,17 @@ CREATE TABLE IF NOT EXISTS knowledge_course (
  note_id TEXT NOT NULL REFERENCES knowledge_note(id), session_id TEXT NOT NULL REFERENCES session(id),
  PRIMARY KEY (note_id,session_id));
 CREATE INDEX IF NOT EXISTS idx_knowledge_course_session ON knowledge_course(session_id);
+CREATE TABLE IF NOT EXISTS learner_preference (
+ id INTEGER PRIMARY KEY CHECK(id=1), style TEXT NOT NULL, minutes INTEGER, updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS learner_material (
+ id TEXT PRIMARY KEY, title TEXT NOT NULL, revision INTEGER NOT NULL, archived INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS learner_material_content (
+ material_id TEXT NOT NULL REFERENCES learner_material(id), revision INTEGER NOT NULL, content TEXT NOT NULL,
+ digest TEXT NOT NULL, PRIMARY KEY(material_id, revision));
+CREATE TABLE IF NOT EXISTS course_diagnostic (
+ task_id TEXT PRIMARY KEY REFERENCES task(id), target_path TEXT NOT NULL REFERENCES path(id),
+ source_path TEXT NOT NULL REFERENCES path(id), source_node TEXT NOT NULL, source_assurance TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_note_memory ON knowledge_note(memory_id);
 CREATE TABLE IF NOT EXISTS web_receipt (
     id TEXT PRIMARY KEY, digest TEXT NOT NULL, response TEXT);
 CREATE TABLE IF NOT EXISTS web_draft (
@@ -266,6 +277,7 @@ def migrate_main(conn):
     _migrate_manual_passes(conn)
     conn.executescript(WEB_DDL + PHASE4_DDL)
     with conn:
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_item_knowledge ON memory_item(json_extract(source,'$.knowledge_id'))")
         note_columns = {row[1] for row in conn.execute("PRAGMA table_info(knowledge_note)")}
         for column in ("memory_basis", "generation", "relation"):
             if column not in note_columns:

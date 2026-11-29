@@ -21,7 +21,7 @@ async function knowledgeNetwork(parentId, beforeId, archived = false, query = ""
 }
 
 async function knowledgeDetail(id) {
-  const data = await api("network/detail", {id});
+  const data = await api("network/open", {id});
   const note = data.note;
   drawInquiry(note.question, note.answer, note.id);
   const links = section("知识关联");
@@ -48,6 +48,7 @@ async function knowledgeDetail(id) {
 async function abilityProfile(beforeId) {
   const data = await api("profile/abilities", beforeId ? {before_id: beforeId} : {});
   show("个人能力档案");
+  actions(result, button("设置学习偏好", learningPreferences));
   const labels = {unassessed: "未评估", initial: "初步证据", independent: "可独立作答",
     delayed: "延迟复测通过", transfer: "新情境迁移通过"};
   for (const course of data.courses) {
@@ -88,9 +89,82 @@ function versionComparison(data) {
     }
   }
   for (const item of [data.older, data.newer]) {
+    if (item.materials?.length) panel.append(node("p", "版本 " + item.version + " 的引用资料 · " +
+      item.materials.map(ref => ref.id + " v" + ref.revision).join("、"), "line-note"));
     const lines = Object.entries(item.checks).map(([band, check]) =>
       band + " " + check.recorded_status + (check.recorded_status !== check.current_status ? " → " + check.current_status : ""));
     if (lines.length) panel.append(node("p", "版本 " + item.version + " 的阶段证据 · " + lines.join("、")));
   }
   return panel;
+}
+
+
+$("#material-library").addEventListener("click", () => perform(() => materialLibrary(), $("#material-library")));
+
+async function materialLibrary(archived = false, beforeId) {
+  const data = await api("library/list", {include_archived: archived, ...(beforeId && {before_id: beforeId})});
+  show("学习资料库");
+  actions(result, button("新增资料", () => materialEditor()), button(archived ? "隐藏归档" : "含归档资料",
+    () => materialLibrary(!archived)));
+  for (const item of data.items) {
+    actions(result, button(item.title + " · v" + item.revision + (item.archived ? " · 已归档" : ""),
+      async () => materialEditor(await api("library/detail", {id: item.id}))));
+  }
+  if (data.next) actions(result, button("下一页", () => materialLibrary(archived, data.next)));
+}
+
+function materialEditor(item) {
+  show(item ? item.title : "新增资料");
+  if (item?.archived) {
+    result.append(node("p", item.content, "answer"));
+  } else {
+    const title = input("资料名称", result, field => {field.value = item?.title || ""; field.maxLength = 120;});
+    const content = input("资料正文", result, field => {field.value = item?.content || ""; field.maxLength = 3000;}, "textarea");
+    actions(result, button("保存资料", async () => {
+      await api("library/save", {title: title.value.trim(), content: content.value,
+        ...(item && {id: item.id, base_revision: item.revision})});
+      await materialLibrary();
+    }));
+  }
+  if (item) actions(result, button(item.archived ? "恢复资料" : "归档资料", async () => {
+    await api("library/archive", {id: item.id, archive: !item.archived});
+    await materialLibrary();
+  }));
+  actions(result, button("返回资料库", () => materialLibrary()));
+}
+
+async function learningPreferences() {
+  const current = await api("profile/preferences");
+  show("课程学习偏好");
+  const style = selection("学习方式", result, [["balanced", "均衡"], ["examples", "多举例"],
+    ["practice", "多实践"], ["theory", "多推导"]]);
+  style.value = current.style;
+  const minutes = input("单次学习分钟（可选）", result, field => {
+    field.type = "number"; field.min = "5"; field.max = "240"; field.value = current.minutes ?? "";
+  });
+  actions(result, button("保存偏好", async () => {
+    await api("profile/preference_save", {style: style.value, ...(minutes.value && {minutes: Number(minutes.value)})});
+    await abilityProfile();
+  }), button("返回能力档案", () => abilityProfile()));
+}
+
+async function diagnosticDesk(sid, code) {
+  const data = await api("learning/diagnostics", {session_id: sid, ...(code && {node_code: code})});
+  show("跨课程诊断");
+  for (const item of data.candidates) {
+    actions(result, button("用「" + item.ability + "」生成诊断题", async () => {
+      await api("learning/next_exercise", {session_id: sid, node_code: code,
+        diagnostic: {course_id: item.course_id, node_code: item.node_code}});
+      await openCourse(sid);
+    }));
+  }
+  if (!data.candidates.length) result.append(node("p", "当前没有可用于出题的相关旧能力。"));
+  for (const entry of data.diagnostics) {
+    const labels = {ok: "通过", fail: "未通过", partial: "部分通过", undecidable: "待判定"};
+    const state = labels[entry.result] || (entry.attempt_id ? "待判定" : "待作答");
+    const panel = section("课程 v" + entry.target_version + " · " + entry.node_code + " · " + state);
+    actions(panel, button("查看源课程 v" + entry.source_version, () => openCourse(entry.source_course)));
+    result.append(panel);
+  }
+  actions(result, button("返回课程", () => openCourse(sid)));
 }

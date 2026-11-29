@@ -86,7 +86,7 @@ def _state(value):
 
 
 def public_result(route, value):
-    if route == "plans/compare" or route.startswith(("network/", "profile/")):
+    if route in ("plans/compare", "learning/diagnostics") or route.startswith(("network/", "profile/", "library/")):
         return value
     if route == "learning/review_tasks":
         return {"tasks": [_pick(task, "id node_code prompt task_kind due_at") for task in value["tasks"]]}
@@ -117,8 +117,8 @@ def public_result(route, value):
         return {**_pick(value, "draft_id"), "usage": _usage(value.get("usage", {})),
                 "preview": {**_pick(value["preview"], "ok preview bands current_version"),
                             "warnings": _strings(value["preview"].get("warnings", []))},
-                "prior_ability_candidates": [_pick(row, "course_id path_version node_code ability source_status "
-                                                  "matched_terms professional_evidence assessment_required")
+                "prior_ability_candidates": [_pick(row, "course_id path_version source_path node_code ability source_status "
+                                                  "matched_terms professional_evidence assessment_required evidence_digest")
                                              for row in value.get("prior_ability_candidates", [])],
                 "outline": [{"name": row["name"], "skills": _strings(row["skills"])} for row in value["outline"]],
                 **({"alignment_usage": _usage(value["alignment_usage"])} if value.get("alignment_usage") else {})}
