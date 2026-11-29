@@ -163,6 +163,14 @@ def migrate_tpl(conn):
 
 
 WEB_DDL = """
+CREATE TABLE IF NOT EXISTS knowledge_note (
+ id TEXT PRIMARY KEY, parent_id TEXT REFERENCES knowledge_note(id), memory_id TEXT REFERENCES memory_item(id),
+ question TEXT NOT NULL, answer TEXT NOT NULL, created_at TEXT NOT NULL, archived INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS idx_knowledge_parent ON knowledge_note(parent_id);
+CREATE TABLE IF NOT EXISTS knowledge_course (
+ note_id TEXT NOT NULL REFERENCES knowledge_note(id), session_id TEXT NOT NULL REFERENCES session(id),
+ PRIMARY KEY (note_id,session_id));
+CREATE INDEX IF NOT EXISTS idx_knowledge_course_session ON knowledge_course(session_id);
 CREATE TABLE IF NOT EXISTS web_receipt (
     id TEXT PRIMARY KEY, digest TEXT NOT NULL, response TEXT);
 CREATE TABLE IF NOT EXISTS web_draft (
@@ -255,9 +263,9 @@ def migrate_main(conn):
     conn.executescript(WEB_DDL + PHASE4_DDL)
     with conn:
         recall_columns = {row[1] for row in conn.execute("PRAGMA table_info(recall_event)")}
-        for column in ("evaluated_at", "scheduled_at"):
+        for column in ("evaluated_at", "scheduled_at", "exposed_at", "retention_s", "introduced"):
             if column not in recall_columns:
-                conn.execute(f"ALTER TABLE recall_event ADD COLUMN {column} TEXT")
+                conn.execute(f"ALTER TABLE recall_event ADD COLUMN {column} " + ({"retention_s": "REAL", "introduced": "INTEGER"}.get(column, "TEXT")))
         if "evaluated_at" not in recall_columns:
             conn.execute("UPDATE recall_event SET evaluated_at=submitted_at WHERE assurance IN ('exact','recorded') "
                          "AND verdict NOT IN ('pending','superseded')")
@@ -267,6 +275,22 @@ def migrate_main(conn):
             conn.execute("UPDATE recall_event SET verdict='superseded' WHERE verdict='pending' AND NOT EXISTS "
                          "(SELECT 1 FROM memory_item i WHERE i.id=recall_event.item_id "
                          "AND i.revision=recall_event.revision AND i.state<>'archived')")
+        if "exposed_at" not in recall_columns:
+            conn.execute("UPDATE recall_event SET exposed_at=COALESCE(submitted_at,started_at)")
+            conn.execute("UPDATE recall_event AS e SET status='finished',verdict='superseded' WHERE e.status='open' "
+                         "AND EXISTS (SELECT 1 FROM recall_event p WHERE p.item_id=e.item_id AND p.revision=e.revision "
+                         "AND p.direction=e.direction AND p.verdict='pending')")
+            open_groups = conn.execute("SELECT item_id,revision,direction FROM recall_event WHERE status='open' "
+                                       "GROUP BY item_id,revision,direction HAVING COUNT(*)>1").fetchall()
+            for item, revision, direction in open_groups:
+                records = conn.execute("SELECT id,assistance,exposed_at FROM recall_event "
+                                       "WHERE item_id=? AND revision=? AND direction=? AND status='open' ORDER BY rowid",
+                                       (item, revision, direction)).fetchall()
+                strongest = max((row[1] for row in records), key=("none", "hint", "reveal").index)
+                conn.execute("UPDATE recall_event SET assistance=?,exposed_at=? WHERE id=?",
+                             (strongest, max(row[2] for row in records), records[0][0]))
+                conn.executemany("UPDATE recall_event SET status='finished',verdict='superseded' WHERE id=?",
+                                 [(row[0],) for row in records[1:]])
         conn.execute("INSERT OR IGNORE INTO memory_item (id,batch,title,revision,source,state,legacy_id) "
                      "SELECT 'legacy-'||id,'legacy','原记忆卡',1,'{\"origin\":\"legacy\"}','quick',id FROM web_memory WHERE trim(front)<>'' AND trim(back)<>''")
         conn.execute("INSERT OR IGNORE INTO memory_content SELECT i.id,1,c.front,c.back,'front_back','','' "

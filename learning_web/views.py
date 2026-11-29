@@ -77,7 +77,7 @@ def _state(value):
     if "pending_judgments" in value:
         result["pending_judgments"] = []
         for row in value["pending_judgments"]:
-            item = _pick(row, "task_id attempt_id answer review_status reason")
+            item = _pick(row, "task_id attempt_id node_code answer review_status reason")
             if item.get("attempt_id"):
                 item["next"] = {"path": "learning/evaluate", "arguments": {
                     "session_id": value["session_id"], "task_id": item["task_id"], "attempt_id": item["attempt_id"]}}
@@ -86,6 +86,10 @@ def _state(value):
 
 
 def public_result(route, value):
+    if route == "plans/compare" or route.startswith(("network/", "profile/")):
+        return value
+    if route == "learning/review_tasks":
+        return {"tasks": [_pick(task, "id node_code prompt task_kind due_at") for task in value["tasks"]]}
     if route.startswith(("practice/", "agenda/")) or (route.startswith("memory/") and route not in ("memory/save", "memory/list")):
         return value
     if route.startswith("domain/"):
@@ -138,12 +142,14 @@ def _usage(value):
 def _phase2(route, value):
     info = _pick(value, "ok stage path_id version status complete draft_id base_version expires cancelled "
                         "task_id hint text label exhausted level answer source_status revision_id assessment_origin mode "
-                        "requests metered_tokens estimated_cost_usd active past_deadline capacity call_limit token_limit")
+                        "requests metered_tokens estimated_cost_usd active past_deadline capacity call_limit token_limit knowledge_id")
     for key in ("usage", "alignment_usage"):
         if key in value:
             info[key] = _usage(value[key])
     if "versions" in value:
-        info["versions"] = [_pick(row, "path_id version status created_at") for row in value["versions"]]
+        info["versions"] = [{**_pick(row, "path_id version status created_at"),
+                             "change": _pick(row.get("change", {}), "from_path_id reason instruction")}
+                            for row in value["versions"]]
     if "followups" in value:
         info["followups"] = _strings(value["followups"])[:3]
     if "sources" in value:

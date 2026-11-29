@@ -141,6 +141,9 @@ def _check_phase4_references(conn):
     for table in ("memory_item", "practice_plan"):
         for (raw,) in conn.execute("SELECT source FROM " + table):
             link = _reference_object(raw, table)
+            if link.get("knowledge_id") and not conn.execute("SELECT 1 FROM knowledge_note WHERE id=?",
+                                                              (link["knowledge_id"],)).fetchone():
+                raise ValueError("快照中的知识来源不存在")
             if not link.get("session_id"):
                 continue
             path = conn.execute("SELECT spec FROM path WHERE id=? AND session_id=?",

@@ -8,6 +8,7 @@ from time import monotonic
 from domain_constants import TASK_KINDS
 from errors import ToolError
 from learning_policy import has_observation
+from learning_core.knowledge import course_context
 from learning_core.domain import confirmed_profile, research_basis, research_excerpts, strategy
 from learning_core.goals import confirm_goal, open_goal
 from learning_core.plans import get_learning_state, preview_plan, publish_plan
@@ -19,7 +20,7 @@ from storage.workspace_lock import workspace_lock
 from store import Store
 from tools_registry import specs
 from validate import SchemaError, validate
-from . import phase2, phase4, prompts, records
+from . import phase2, phase4, phase5, prompts, records
 from .views import public_result
 
 _TRANSPORT_SCHEMAS = {name: (properties, required) for name, _, _, properties, required in specs({"TASK_KINDS": TASK_KINDS})}
@@ -44,7 +45,8 @@ _EXTRAS = {
                            "supporting_evidence": {"type": "string", "pattern": r"\S", "maxLength": 4000}},
                           ["session_id", "task_id", "attempt_id"]),
 }
-_WRITE = (set(_SERVICES) | set(_EXTRAS) | set(phase2.ROUTES) | set(phase4.ROUTES)) - ({"learning/state"} | phase2.READ_ONLY | phase4.READ_ONLY)
+_WRITE = (set(_SERVICES) | set(_EXTRAS) | set(phase2.ROUTES) | set(phase4.ROUTES) | set(phase5.ROUTES)) - (
+    {"learning/state"} | phase2.READ_ONLY | phase4.READ_ONLY | phase5.READ_ONLY)
 _MODEL_ROUTES = {"plans/generate", "learning/evaluate"} | phase2.MODEL | phase4.MODEL
 
 
@@ -77,6 +79,8 @@ class Application:
         if route in _SERVICES:
             name, function = _SERVICES[route]
             schema = _schema(*_TRANSPORT_SCHEMAS[name])
+        elif route in phase5.ROUTES:
+            schema = _schema(*phase5.ROUTES[route])
         elif route in phase4.ROUTES:
             schema = _schema(*phase4.ROUTES[route])
         elif route in _EXTRAS or route in phase2.ROUTES:
@@ -123,6 +127,8 @@ class Application:
             return 200, result
 
     def _mutate(self, store, route, args):
+        if route in phase5.ROUTES:
+            return phase5.execute(store, route, args)
         if route in phase4.ROUTES:
             return phase4.execute(store, route, args)
         if route in phase2.ROUTES:
@@ -183,7 +189,8 @@ class Application:
         current = store.path_active(sid)
         return {"version": current["version"] if current else 0,
                 "profile": confirmed_profile(store, sid, goal).get("profile_id"),
-                "research": research_basis(store, sid, current["id"] if current else None, goal).get("research_id")}
+                "research": research_basis(store, sid, current["id"] if current else None, goal).get("research_id"),
+                "inquiries": [item["id"] for item in course_context(store.main, sid)]}
 
     def generate(self, args):
         sid = args["session_id"]
@@ -198,6 +205,7 @@ class Application:
             basis = research_basis(store, sid, active["id"] if active else None, goal)
             domain_profile = confirmed_profile(store, sid, goal)
             context_basis = self._plan_basis(store, sid, goal)
+            inquiry = course_context(store.main, sid)
         context = {key: goal[key] for key in ("terminal", "hours_week", "deadline")}
         context.update(raw_goal=session["raw_goal"][:4000], materials=args.get("materials", []),
                        constraints={key: goal["constraints"][key] for key in
@@ -206,6 +214,8 @@ class Application:
         context["domain_strategy"] = domain_profile
         context["research_sources"] = sources
         context["research_basis"] = basis
+        if inquiry:
+            context["related_inquiries"] = inquiry
         context["learner_confirmed_subjects"] = args.get("subjects", [])
         compact = self.provider is not None and self.provider.name == "deepseek"
         instructions, schema = ((prompts.COMPACT_PLAN, prompts.COMPACT_PLAN_SCHEMA) if compact

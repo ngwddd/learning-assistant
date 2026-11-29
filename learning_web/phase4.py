@@ -1,7 +1,7 @@
 """Web entry points for recall, practice plans and the daily study agenda."""
 
 from errors import ToolError
-from learning_core import agenda, cycles, domain, retention
+from learning_core import agenda, cycles, domain, knowledge, retention
 
 ID = {"type": "string", "minLength": 1, "maxLength": 128}
 TEXT = {"type": "string", "minLength": 1, "maxLength": 4000, "pattern": r"\S"}
@@ -18,7 +18,7 @@ TASKS = {"type": "array", "minItems": 1, "maxItems": 90, "items":
 ROUTES = {
     "memory/extract": ({"material": {"type": "string", "minLength": 1, "maxLength": 10000},
                         "count": {"type": "integer", "minimum": 1, "maximum": 50}}, ["material", "count"]),
-    "memory/import": ({**ANCHOR, "title": ID, "material_label": ID, "cards":
+    "memory/import": ({**ANCHOR, "knowledge_id": ID, "title": ID, "material_label": ID, "cards":
                        {"type": "array", "minItems": 1, "maxItems": 200, "items": CARD}}, ["title", "cards"]),
     "memory/items": ({"batch": ID}, []),
     "memory/change": ({"id": ID, "action": {"enum": ["edit", "pause", "resume", "archive", "promote", "merge", "defer"]},
@@ -55,7 +55,7 @@ ROUTES = {
                        "until": ID, "timezone_offset": OFFSET, "priority": {"type": "integer", "minimum": 0, "maximum": 9}},
                       ["task", "action"]),
 }
-READ_ONLY = {"memory/items", "memory/round", "memory/stats", "memory/review_details", "practice/list", "agenda/today"}
+READ_ONLY = {"memory/items", "memory/round", "memory/stats", "practice/list", "agenda/today"}
 MODEL = {"memory/extract", "memory/model_review", "practice/suggest"}
 
 
@@ -64,6 +64,9 @@ def execute(store, route, args):
     if route == "memory/import":
         source = retention.source(store, args.get("session_id"), args.get("node_code"))
         source.update(origin="material" if args.get("material_label") else "manual")
+        if args.get("knowledge_id"):
+            ref = knowledge.get(db, args["knowledge_id"])
+            source.update(knowledge_id=ref["id"], reference_status="unverified_model")
         if args.get("material_label"):
             source["label"] = args["material_label"]
         return {"batch": retention.import_cards(db, args["cards"], args["title"], source)}

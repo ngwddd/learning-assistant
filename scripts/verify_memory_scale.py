@@ -1,6 +1,8 @@
 """Measure local agenda and memory queries for 5,000 independently persisted cards."""
 
+from argparse import ArgumentParser
 from contextlib import closing
+from datetime import timedelta
 from pathlib import Path
 from statistics import median
 import sys
@@ -22,6 +24,11 @@ def benchmark(label, query, expected):
 
 
 def main():
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("--events", type=int, default=50000)
+    arguments = parser.parse_args()
+    if arguments.events < 0:
+        parser.error("--events must be non-negative")
     size = 5000
     with TemporaryDirectory(prefix="study-memory-scale-") as root, closing(Store(root)) as store, store.operation():
         db = store.main
@@ -30,6 +37,14 @@ def main():
                 {"front": f"Question {i}", "back": f"Answer {i}", "hint": "Check the clue"}
                 for i in range(size)], "Benchmark", {"origin": "synthetic"})
             db.execute("UPDATE memory_item SET state='active'")
+            ids = [row[0] for row in db.execute("SELECT id FROM memory_item ORDER BY rowid")]
+            timestamp = retention.stamp(retention.now() - timedelta(days=10))
+            events = ((f"synthetic-{index}", ids[index % size], timestamp, timestamp, timestamp, timestamp)
+                      for index in range(arguments.events))
+            db.executemany("INSERT INTO recall_event (id,item_id,started_at,submitted_at,evaluated_at,exposed_at,revision,"
+                           "direction,mode,timezone_offset,status,verdict,assurance) "
+                           "VALUES (?,?,?,?,?,?,1,'forward','quick',0,'finished','correct','exact')", events)
+        print(f"{size} cards; {arguments.events} historical synthetic recall events")
         benchmark("due queue", lambda: retention.due(db, retention.now()), lambda rows: len(rows) == size)
         benchmark("daily agenda", lambda: agenda.today(store, 480),
                   lambda data: len(data["scheduled"]) + len(data["remaining"]) == size)

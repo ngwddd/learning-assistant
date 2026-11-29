@@ -6,7 +6,7 @@ from time import time
 from coach import Coach
 from errors import ToolError
 from learning_policy import verified_attempt
-from learning_core import domain, domain_checks, method_execution, replanning
+from learning_core import domain, domain_checks, knowledge, method_execution, replanning
 from learning_core.assessment import band_gate, graduation, record_checkpoint
 from learning_core.practice import add_task, check_task_session, next_hint, require_current_task_plan, week_report
 from learning_core.requirements import need_session
@@ -49,15 +49,18 @@ ROUTES = {
                       ["session_id", "node_code", "method"]),
     "domain/research": ({**SID, "topic": {"type": "string", "minLength": 2, "maxLength": 120, "pattern": r"\S"},
                          "depth": {"enum": list(research.DEPTH)}}, ["session_id", "topic", "depth"]),
-    "knowledge/answer": ({"question": TEXT, "parent": TEXT}, ["question"]),
+    "knowledge/answer": ({"question": TEXT, "parent": TEXT, "parent_id": ID, "memory_id": ID}, ["question"]),
     "learning/next_exercise": ({**SID, "node_code": ID, "review": {"type": "boolean"}}, ["session_id", "node_code"]),
     "learning/hint": (TASK, list(TASK)),
     "learning/checkpoint": ({**SID, "band_code": ID, "submission": TEXT}, ["session_id", "band_code", "submission"]),
+    "learning/review_tasks": ({**SID, "node_code": ID}, ["session_id", "node_code"]),
     "learning/gate": (SID, list(SID)),
     "learning/week": (SID, list(SID)),
     "learning/graduate": ({**SID, "preview": {"type": "boolean"}}, list(SID)),
     "learning/sources": (SID, list(SID)),
     "plans/history": (SID, list(SID)),
+    "plans/compare": ({**SID, "older": {"type": "integer", "minimum": 1}, "newer": {"type": "integer", "minimum": 1}},
+                      ["session_id", "older", "newer"]),
     "plans/replan": ({**SID, "after_band": ID, "instruction": TEXT, "band_codes": {
         "type": "array", "items": ID, "minItems": 1, "maxItems": 24}},
         ["session_id", "after_band", "instruction"]),
@@ -68,7 +71,7 @@ ROUTES = {
     "memory/list": ({}, []),
 }
 MODEL = {"domain/review", "domain/lesson", "domain/profile", "knowledge/interpret", "domain/research", "knowledge/answer", "learning/next_exercise", "learning/checkpoint", "plans/replan"}
-READ_ONLY = {"domain/execution", "domain/strategy", "plans/history", "memory/list", "learning/sources", "knowledge/intent", "model/status"}
+READ_ONLY = {"plans/compare", "learning/review_tasks", "domain/execution", "domain/strategy", "plans/history", "memory/list", "learning/sources", "knowledge/intent", "model/status"}
 
 
 def _draft(store, result):
@@ -174,6 +177,21 @@ def execute_local(store, route, args):
         return graduation(store, args)
     if route == "plans/history":
         return {"versions": replanning.history(store, sid)}
+    if route == "plans/compare":
+        return replanning.compare_history(store, sid, args["older"], args["newer"])
+    if route == "learning/review_tasks":
+        active = replanning.active_plan(store, sid)
+        code = args["node_code"]
+        scope = Coach(store).practice_scope(sid, active["spec"])
+        if code not in scope["review_nodes"]:
+            raise ToolError("E_CONFLICT", "此复测未到期或已经暂停")
+        professional = scope["mastery_practice"].get(code, {}).get("professional_review_id")
+        tasks = store.main.execute("SELECT id,node_code,prompt,kind AS task_kind,due_at FROM task "
+                                   "WHERE session_id=? AND node_code=? AND kind='review' AND state='pending' "
+                                   "AND (? IS NULL OR json_extract(problem_context,'$.problem_family')=?) "
+                                   "ORDER BY rowid DESC LIMIT 1",
+                                   (sid, code, professional, f"professional_review:{professional}"))
+        return {"tasks": [dict(task) for task in tasks]}
     if route == "learning/sources":
         need_session(store, sid)
         items = store.research_list(sid)
@@ -211,8 +229,22 @@ def prepare_model(app, route, args):
         return lambda store: {**result, "usage": usage}
 
     if route == "knowledge/answer":
-        answer, usage = app._model("knowledge_answer", prompts.KNOWLEDGE, args, prompts.KNOWLEDGE_SCHEMA, 1200)
-        return lambda _store: {**answer, "source_status": "unverified", "usage": usage}
+        parent_id, memory_id = args.get("parent_id"), args.get("memory_id")
+        context = {"question": args["question"]}
+        if args.get("parent"):
+            context["parent"] = args["parent"]
+        with app.store() as store:
+            if parent_id:
+                parent = knowledge.get(store.main, parent_id)
+                context["parent"] = {"question": parent["question"], "previous_model_answer": parent["answer"][:1800]}
+            if memory_id and not store.main.execute("SELECT 1 FROM memory_item WHERE id=?", (memory_id,)).fetchone():
+                raise ToolError("E_NOTFOUND", "该记忆项不存在")
+        answer, usage = app._model("knowledge_answer", prompts.KNOWLEDGE, context, prompts.KNOWLEDGE_SCHEMA, 1200)
+
+        def save(store):
+            ident = knowledge.record(store.main, args["question"], answer["answer"], parent_id=parent_id, memory_id=memory_id)
+            return {**answer, "knowledge_id": ident, "source_status": "unverified", "usage": usage}
+        return save
     sid = args["session_id"]
     if route in ("domain/profile", "domain/research"):
         return _prepare_domain(app, route, args)
@@ -289,6 +321,8 @@ def prepare_model(app, route, args):
                 and row["task_problem_context"].get("problem_family") == "web_learning_objective"
                 for row in store.attempts(sid)))
             method_state = method_execution.course_evidence(store, sid, active, {node["code"]}).get(node["code"], {})
+            if kind == "review" and method_state.get("verified_at"):
+                professional_id = professional_id or method_state["review_id"]
             purpose = ("transfer_preparation" if transfer and not transfer_ready else target.get(
                 "purpose", "delayed" if kind == "review" and method_state.get("verified_at") else "normal"))
             transfer = transfer_ready
@@ -334,7 +368,7 @@ def prepare_model(app, route, args):
             raise ToolError("E_CONFLICT", "其他设备已更新进度，请刷新后重试")
         if route == "plans/replan":
             combined = replanning.merge_replacement(store, sid, current, anchor, chosen, segment)
-            result = _draft(store, replanning.prepare(store, sid, current, combined, reason="replace"))
+            result = _draft(store, replanning.prepare(store, sid, current, combined, reason="replace", instruction=args["instruction"]))
         elif route == "learning/next_exercise":
             exercise = prompts.exercise_args(answer)
             if context["node_strategy"]["method"] in ("proof", "code", "training"):

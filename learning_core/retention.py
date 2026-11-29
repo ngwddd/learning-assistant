@@ -1,5 +1,6 @@
 """Recall evidence and scheduling for versioned knowledge items."""
 
+from collections import deque
 from datetime import datetime, timedelta, timezone
 import json
 from random import SystemRandom
@@ -12,7 +13,7 @@ from .disposition import is_blocked
 
 INTERVAL_DAYS = (1, 3, 7, 14, 30, 60)
 ALGORITHM = "interval-v1"
-KINDS = {"front_back", "cloze", "bidirectional", "open"}
+KINDS = {"front_back", "cloze", "bidirectional", "open", "strict"}
 
 
 def now():
@@ -37,6 +38,12 @@ def parse_time(value):
 
 def _normalized(value):
     return " ".join(unicodedata.normalize("NFKC", value).casefold().split())
+
+
+def matches(given, expected, kind):
+    if kind == "strict":
+        return given.strip() == expected.strip()
+    return _normalized(given) == _normalized(expected)
 
 
 def source(store, session, node):
@@ -113,7 +120,8 @@ def change(db, ident, action, args):
     elif action == "merge":
         other = _read(db, args["other_id"])
         if (ident == other["id"] or "archived" in (state, other["state"]) or
-                any(_normalized(item[key]) != _normalized(other[key]) for key in ("front", "back", "kind"))):
+                item["kind"] != other["kind"] or any(
+                    not matches(item[key], other[key], item["kind"]) for key in ("front", "back"))):
             raise ToolError("E_CONFLICT", "可合并内容一致且未归档的记忆项")
         supersede(db, item)
         merge_schedule(db, item, other)
@@ -244,12 +252,14 @@ def start(db, ident, direction, mode, timezone_offset):
     if pending:
         return {"event_id": pending["id"], "status": "pending_review"}
     require_available(db, item, direction, current)
+    introduced = None
     if mode == "long":
         timing = schedule(db, item, direction)
         if (item["state"] != "active" or (item["hold_until"] and item["hold_until"] <= stamp(current))
                 or (item["snooze_until"] and item["snooze_until"] > stamp(current))
                 or (timing and timing["due_at"] > stamp(current))):
             raise ToolError("E_CONFLICT", "记忆项还未到期或已停止")
+        introduced = int(timing is None)
     previous = db.execute("SELECT id,assistance,mode FROM recall_event WHERE item_id=? AND revision=? AND direction=? "
                           "AND status='open' ORDER BY rowid LIMIT 1", slug).fetchone()
     if previous:
@@ -257,8 +267,9 @@ def start(db, ident, direction, mode, timezone_offset):
         mode = previous["mode"]
     else:
         event_id = uuid4().hex
-        db.execute("INSERT INTO recall_event (id,item_id,revision,direction,mode,started_at,timezone_offset) "
-                   "VALUES (?,?,?,?,?,?,?)", (event_id, *slug, mode, stamp(current), timezone_offset))
+        db.execute( "INSERT INTO recall_event (id,item_id,revision,direction,mode,started_at,timezone_offset,exposed_at,introduced) "
+                   "VALUES (?,?,?,?,?,?,?,?,?)", (event_id, *slug, mode, stamp(current), timezone_offset,
+                                                  stamp(current), introduced))
     return {"event_id": event_id, "prompt": item["front" if direction == "forward" else "back"],
             "mode": mode, "assistance": previous["assistance"] if previous else "none"}
 
@@ -284,8 +295,8 @@ def evidence(db, ident, action, args):
     if action in ("hint", "reveal"):
         if action == "hint" and not item["hint"]:
             return {"hint": None}
-        if event["assistance"] != "reveal":
-            db.execute("UPDATE recall_event SET assistance=? WHERE id=?", (action, ident))
+        db.execute("UPDATE recall_event SET assistance=?,exposed_at=? WHERE id=?",
+                   ("reveal" if event["assistance"] == "reveal" else action, stamp(now()), ident))
         return {"hint": item["hint"]} if action == "hint" else {"answer": correct}
     answer = args.get("answer", "").strip()
     if action == "skip" or not answer:
@@ -295,7 +306,7 @@ def evidence(db, ident, action, args):
     elif item["kind"] == "open":
         verdict = "pending"
     else:
-        verdict = "correct" if _normalized(answer) == _normalized(correct) else "miss"
+        verdict = "correct" if matches(answer, correct, item["kind"]) else "miss"
     return _finish(db, event, verdict, answer, "exact" if verdict in ("correct", "miss") else "recorded",
                    reveal=correct if verdict != "pending" else None)
 
@@ -306,6 +317,7 @@ def review_details(db, ident):
                        "WHERE e.id=? AND e.verdict='pending'", (ident,)).fetchone()
     if not event:
         raise ToolError("E_NOTFOUND", "没有待复核的回忆")
+    db.execute("UPDATE recall_event SET exposed_at=? WHERE id=?", (stamp(now()), ident))
     forward = event["direction"] == "forward"
     return {"prompt": event["front" if forward else "back"],
             "reference": event["back" if forward else "front"], "submitted": event["answer"]}
@@ -327,6 +339,15 @@ def _finish(db, event, verdict, answer, assurance, reveal=None):
     last = schedule(db, item, direction)
     correct = verdict == "correct" and assurance != "self_review"
     evaluated = stamp(current) if verdict != "pending" else None
+    if not event["submitted_at"]:
+        # Prompt views, quick practice and either direction can re-expose this material.
+        contact = db.execute("SELECT MAX(exposed_at) FROM recall_event WHERE item_id=? AND revision=? AND id<>? "
+                             "AND exposed_at<=?", (item["id"], item["revision"], event["id"], stamp(submitted))).fetchone()[0]
+        # An exposure during an already open attempt invalidates its elapsed gap.
+        start_at = parse_time(event["started_at"])
+        gap = max(0, (start_at - parse_time(contact)).total_seconds()) if contact else None
+        db.execute("UPDATE recall_event SET exposed_at=?,retention_s=? WHERE id=?",
+                   (stamp(submitted), gap if event["mode"] == "long" else None, event["id"]))
     db.execute("UPDATE recall_event SET status='finished', verdict=?, answer=?, assurance=?, submitted_at=?, evaluated_at=? "
                "WHERE id=?", (verdict, answer, assurance, stamp(submitted), evaluated, event["id"]))
     if verdict == "pending":
@@ -358,34 +379,46 @@ def statistics(db, batch):
     ancestors = ("WITH RECURSIVE selected(id) AS (SELECT id FROM memory_item WHERE batch=? UNION "
                  "SELECT i.id FROM memory_item i JOIN selected s ON i.merged_into=s.id) ") if batch else ""
     filters = " WHERE item_id IN (SELECT id FROM selected)" if batch else ""
-    events = [dict(row) for row in db.execute(ancestors + "SELECT id,item_id,revision,direction,mode,verdict,assistance,elapsed_s,"
-                                            "assurance,started_at,submitted_at,evaluated_at,scheduled_at FROM recall_event" + filters
-                                            + " ORDER BY rowid", (batch,) if batch else ())]
-    def rate(records):
-        measured = [record for record in records if record["verdict"] in ("correct", "miss")
-                    and record["assurance"] not in ("self_review", "recorded")]
-        return {"correct": sum(record["verdict"] == "correct" for record in measured), "measured": len(measured)}
-
+    records = db.execute(ancestors + "SELECT id,item_id,revision,direction,mode,verdict,assistance,elapsed_s,"
+                         "assurance,started_at,submitted_at,evaluated_at,scheduled_at,retention_s,exposed_at FROM recall_event"
+                         + filters + " ORDER BY rowid", (batch,) if batch else ())
     cards = [card for card in items(db, batch) if card["state"] != "archived"]
     active = {card["id"]: card["revision"] for card in cards}
-    present = [event for event in events if active.get(event["item_id"]) == event["revision"]]
-    covered = {event["item_id"] for event in present if event["verdict"] not in (None, "skipped", "superseded")}
-    timed = [event for event in present if event["elapsed_s"] is not None and event["scheduled_at"]]
-    first = {}
-    independent = set()
-    for event in present:
-        if event["verdict"] in ("correct", "miss") and event["assurance"] not in ("recorded", "self_review"):
-            independent.add(event["item_id"])
-            if event["mode"] != "long":
-                first.setdefault((event["item_id"], event["direction"]), event)
-    for event in events:
-        event["reviewable"] = active.get(event["item_id"]) == event["revision"] and event["verdict"] == "pending"
+    history = deque(maxlen=300)
+    pending, covered, first, independent = [], set(), set(), set()
+    historical_count = legacy_count = 0
+    rates = {key: {"correct": 0, "measured": 0} for key in ("immediate", "first_recall", "24h", "7d", "30d", "90d")}
+    def measure(key, verdict):
+        rates[key]["measured"] += 1
+        rates[key]["correct"] += verdict == "correct"
+
+    for row in records:
+        item, verdict, duration = row["item_id"], row["verdict"], row["retention_s"]
+        current = active.get(item) == row["revision"]
+        reviewable = current and verdict == "pending"
+        event = {**dict(row), "reviewable": reviewable}
+        history.append(event)
+        if reviewable:
+            pending.append(event)
+        if not current:
+            historical_count += 1
+            continue
+        if verdict not in (None, "skipped", "superseded"):
+            covered.add(item)
+        if row["elapsed_s"] is not None and duration is None:
+            legacy_count += 1
+        if verdict not in ("correct", "miss") or row["assurance"] in ("self_review", "recorded"):
+            continue
+        independent.add(item)
+        if row["mode"] != "long":
+            measure("immediate", verdict)
+            trial = (item, row["direction"])
+            if trial not in first:
+                first.add(trial)
+                measure("first_recall", verdict)
+        elif duration is not None and row["scheduled_at"] and duration >= 86400:
+            bucket = "24h" if duration < 604800 else "7d" if duration < 2592000 else "30d" if duration < 7776000 else "90d"
+            measure(bucket, verdict)
     return {"total": len(cards), "covered": len(covered), "uncovered": len(cards) - len(covered),
-            "immediate": rate([event for event in present if event["mode"] != "long"]),
-            "first_recall": rate(first.values()), "independent_coverage": len(independent),
-            "legacy_timed_records": sum(event["elapsed_s"] is not None and not event["scheduled_at"] for event in present),
-            "24h": rate([event for event in timed if 86400 <= event["elapsed_s"] < 604800]),
-            "7d": rate([event for event in timed if 604800 <= event["elapsed_s"] < 2592000]),
-            "30d": rate([event for event in timed if 2592000 <= event["elapsed_s"] < 7776000]),
-            "90d": rate([event for event in timed if event["elapsed_s"] >= 7776000]),
-            "predicted": None, "events": events[-300:], "pending_reviews": [event for event in events if event["reviewable"]]}
+            **rates, "independent_coverage": len(independent), "merged_historical_events": historical_count,
+            "legacy_timed_records": legacy_count, "predicted": None, "events": list(history), "pending_reviews": pending}
