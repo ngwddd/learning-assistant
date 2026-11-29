@@ -72,6 +72,10 @@ def profile(goal):
                       if "running" in matches else ""}
 
 
+def _confirmed_domains(subjects):
+    return [domain for domain, regex in DOMAIN_PATTERNS.items() if any(re.search(regex, name, re.I) for name in subjects)]
+
+
 def strategy(goal_profile, node, override=None):
     text = (node["name"] + " " + node.get("desc", "")).casefold()
     inferred = next((item for item, pattern in NODE_PATTERNS.items() if re.search(pattern, text)), None)
@@ -100,6 +104,9 @@ def strategies(store, sid, goal, nodes):
         profile_entry = _profile_entry(store, sid, goal["terminal"], node)
         node_profile = {**goal_profile}
         if profile_entry:
+            if node_domains := _confirmed_domains(profile_entry.get("subjects", [])):
+                node_profile.update(domain=node_domains[0], domains=node_domains,
+                                    default_method=DEFAULTS[node_domains[0]][goal_profile["goal_type"]])
             node_profile.update(level=profile_entry["level"],
                                 support="independent" if profile_entry["level"] in ("intermediate", "expert") else "guided")
         elif node_domains := [kind for kind, regex in DOMAIN_PATTERNS.items()
@@ -119,7 +126,7 @@ def _identity(node):
 
 
 def change_method(store, sid, node, method, goal, path_id=None, case_id=None):
-    if method not in METHODS or (method == "training" and "running" not in profile(goal)["domains"]):
+    if method not in METHODS or (method == "training" and "running" not in confirmed_profile(store, sid, goal)["domains"]):
         raise ToolError("E_SCHEMA", "此学习方法不适用于当前领域")
     allowed_case = {"proof": "alternating", "code": "passing_scores"}.get(method)
     if case_id and case_id != allowed_case:
@@ -177,16 +184,21 @@ def confirmed_profile(store, sid, goal):
     if not entry:
         return rules
     level = entry["level"]
-    return {**rules, "subjects": entry["subjects"], "level": level, "profile_id": entry["profile_id"],
+    recognized = _confirmed_domains(entry["subjects"])
+    extra = ({"domain": recognized[0], "domains": recognized, "safety": rules["safety"] or (
+        "训练观察使用实际记录，不能根据答题结果改变身体负荷。" if "running" in recognized else "")}
+        if recognized else {})
+    method = DEFAULTS[recognized[0]][rules["goal_type"]] if recognized else rules["default_method"]
+    return {**rules, **extra, "subjects": entry["subjects"], "level": level, "profile_id": entry["profile_id"],
             "confidence": "user_confirmed", "support": "independent" if level in ("intermediate", "expert") else "guided",
-            "default_method": entry.get("preferred_method") or rules["default_method"],
+            "default_method": entry.get("preferred_method") or method,
             "baseline_evidence": entry.get("baseline_evidence", "")}
 
 
 def save_profile(store, sid, goal, args, path=None, node=None):
     current = confirmed_profile(store, sid, goal)
     method = args.get("preferred_method")
-    if method == "training" and "running" not in current["domains"]:
+    if method == "training" and "running" not in {*current["domains"], *_confirmed_domains(args["subjects"])}:
         raise ToolError("E_SCHEMA", "训练观察仅适用于含跑步的课程")
     sources = research_basis(store, sid, path["id"] if path else None, goal)
     selected = args.get("source_ids", [])
@@ -224,6 +236,7 @@ def research_basis(store, sid, path_id, goal=None):
 def node_research(store, sid, path_id, goal, node):
     current = research_basis(store, sid, path_id, goal)
     entry = _profile_entry(store, sid, goal["terminal"], node)
-    if entry and entry.get("source_ids") and entry["research_id"] == current.get("research_id"):
-        current["selected_for_node"] = entry["source_ids"]
+    if entry and entry.get("source_ids"):
+        available = {item["id"] for item in current.get("sources", []) if item.get("id")}
+        current["selected_for_node"] = [ident for ident in entry["source_ids"] if ident in available]
     return current

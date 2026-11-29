@@ -1,10 +1,12 @@
 """Ordered method tasks with scoped evidence and independent checks for supported cases."""
 
+from datetime import timedelta
 import re
 
 from errors import ToolError
 from learning_policy import has_observation
 from storage.common import _load
+import learning_clock
 from . import domain, domain_checks
 
 # field names are also the submission contract used by the workbench.
@@ -39,10 +41,10 @@ COMMON = (
 
 def _records(store, sid, node_code):
     for row in store.main.execute(
-        "SELECT id,kind,body FROM eval WHERE session_id=? AND kind IN ('node_method','method_step','method_review') "
+        "SELECT id,kind,body,created_at FROM eval WHERE session_id=? AND kind IN ('node_method','method_step','method_review') "
         "AND json_extract(body,'$.node_code')=? ORDER BY rowid", (sid, node_code)
     ):
-        yield row["id"], row["kind"], _load(row["body"], {})
+        yield row["id"], row["kind"], {**_load(row["body"], {}), "recorded_at": row["created_at"]}
 
 
 def execution(store, sid, path, node, goal):
@@ -84,12 +86,13 @@ def execution(store, sid, path, node, goal):
         required = method in SPECIALIZED
     required = (required and path["spec"].get("launch", {}).get("method_execution") is True
                 and not path["spec"]["launch"].get("assessment_profile"))
-    verified = complete and (any(item["assurance"] == "structured_proof_steps" for item in steps)
-                             or bool(latest and latest["status"] == "pass"))
+    verified = complete and bool(latest and latest["status"] == "pass") and all(
+        completed[step["id"]]["assurance"] in ("structured_proof_steps", "reference_outputs")
+        for step in steps if step.get("case"))
     status = ("needs_revision" if latest and latest["status"] == "revise" else
               "evidence_passed" if verified else
               "recorded" if complete and method == "training" else
-              "needs_review" if complete and required else "recorded" if complete else "in_progress")
+              "needs_review" if complete else "in_progress")
     next_step = (next((item for item in steps if item["id"] == latest["revise_step"]), None)
                  if status == "needs_revision" else next((item for item in steps if not item["assurance"]), None))
     return {"path_id": path["id"], "node_code": node["code"], "method": method, "revision_id": revision,
@@ -98,7 +101,8 @@ def execution(store, sid, path, node, goal):
             "guidance": {"task": domain.METHODS[method][1], "evidence": domain.METHODS[method][2],
                          "criterion": domain.METHODS[method][3]},
             "review": {key: latest[key] for key in ("status", "feedback", "revise_step")} if latest else None,
-            "review_id": latest["id"] if latest else None, "execution_passed": verified or (complete and method == "training")}
+            "review_id": latest["id"] if latest else None, "verified_at": latest["recorded_at"] if verified else None,
+            "execution_passed": verified or (complete and method == "training")}
 
 
 def course_evidence(store, sid, path, nodes=None):
@@ -151,6 +155,10 @@ def record_review(store, sid, path, node, goal, basis, submissions, verdict):
                        "identity": domain._identity(node), "method": state["method"], "revision_id": state["revision_id"],
                        "steps": state["references"], "revise_step": first if review_status == "revise" else "",
                        "status": review_status, "feedback": feedback, "checks": verdict["checks"]})
+    if review_status == "pass" and state["required"]:
+        due = (learning_clock.current() + timedelta(days=1)).isoformat(timespec="seconds")
+        store.main.execute("INSERT OR IGNORE INTO review (session_id,node_code,due_at) VALUES (?,?,?)",
+                           (sid, node["code"], due))
     return execution(store, sid, path, node, goal)
 
 

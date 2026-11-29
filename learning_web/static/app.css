@@ -70,3 +70,6 @@ dialog input { margin: .5rem 0 .8rem; }
 .result fieldset { margin: .75rem 0; border: 1px solid var(--line); border-radius: .3rem; }
 .result fieldset label { display: flex; gap: .5rem; align-items: center; margin: .2rem 0; }
 .result fieldset input { width: auto; }
+
+.study-links { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .7rem; }
+.result input[type=checkbox] { width: auto; margin-inline-start: .5rem; }

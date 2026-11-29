@@ -19,7 +19,7 @@ from storage.workspace_lock import workspace_lock
 from store import Store
 from tools_registry import specs
 from validate import SchemaError, validate
-from . import phase2, prompts, records
+from . import phase2, phase4, prompts, records
 from .views import public_result
 
 _TRANSPORT_SCHEMAS = {name: (properties, required) for name, _, _, properties, required in specs({"TASK_KINDS": TASK_KINDS})}
@@ -44,8 +44,8 @@ _EXTRAS = {
                            "supporting_evidence": {"type": "string", "pattern": r"\S", "maxLength": 4000}},
                           ["session_id", "task_id", "attempt_id"]),
 }
-_WRITE = (set(_SERVICES) | set(_EXTRAS) | set(phase2.ROUTES)) - ({"learning/state"} | phase2.READ_ONLY)
-_MODEL_ROUTES = {"plans/generate", "learning/evaluate"} | phase2.MODEL
+_WRITE = (set(_SERVICES) | set(_EXTRAS) | set(phase2.ROUTES) | set(phase4.ROUTES)) - ({"learning/state"} | phase2.READ_ONLY | phase4.READ_ONLY)
+_MODEL_ROUTES = {"plans/generate", "learning/evaluate"} | phase2.MODEL | phase4.MODEL
 
 
 def _schema(properties, required):
@@ -77,6 +77,8 @@ class Application:
         if route in _SERVICES:
             name, function = _SERVICES[route]
             schema = _schema(*_TRANSPORT_SCHEMAS[name])
+        elif route in phase4.ROUTES:
+            schema = _schema(*phase4.ROUTES[route])
         elif route in _EXTRAS or route in phase2.ROUTES:
             schema = _schema(*(_EXTRAS[route] if route in _EXTRAS else phase2.ROUTES[route]))
         else:
@@ -95,7 +97,9 @@ class Application:
                     cached = self._cached(store, route, key, digest)
                     if cached is not None:
                         return cached
-                if route in phase2.MODEL:
+                if route in phase4.MODEL:
+                    finalize = phase4.prepare_model(self, route, args)
+                elif route in phase2.MODEL:
                     finalize = phase2.prepare_model(self, route, args)
                 else:
                     finalize = self.generate(args) if route == "plans/generate" else self.evaluate(args)
@@ -119,6 +123,8 @@ class Application:
             return 200, result
 
     def _mutate(self, store, route, args):
+        if route in phase4.ROUTES:
+            return phase4.execute(store, route, args)
         if route in phase2.ROUTES:
             value = phase2.execute_local(store, route, args)
             if route == "model/status":
@@ -130,6 +136,9 @@ class Application:
                 raise ToolError("E_CONFLICT", "请通过调节草案确认入口应用")
             if store.goal_get(plan["session_id"]) != bound_goal:
                 raise ToolError("E_CONFLICT", "目标有变化，请重新生成草案")
+            basis = plan.pop("_context_basis", None)
+            if basis is not None and self._plan_basis(store, plan["session_id"], bound_goal) != basis:
+                raise ToolError("E_CONFLICT", "领域档案、调研或路径已更新，请重新生成草案")
             return publish_plan(store, plan)
         if route == "learning/submit":
             check_task_session(store, args["task_id"], args["session_id"])
@@ -169,6 +178,13 @@ class Application:
                                      result, usage["cost_usd_estimate"])
         return result.value, usage
 
+    @staticmethod
+    def _plan_basis(store, sid, goal):
+        current = store.path_active(sid)
+        return {"version": current["version"] if current else 0,
+                "profile": confirmed_profile(store, sid, goal).get("profile_id"),
+                "research": research_basis(store, sid, current["id"] if current else None, goal).get("research_id")}
+
     def generate(self, args):
         sid = args["session_id"]
         with self.store() as store:
@@ -181,6 +197,7 @@ class Application:
             sources = research_excerpts(store, sid, active["id"] if active else None, goal)
             basis = research_basis(store, sid, active["id"] if active else None, goal)
             domain_profile = confirmed_profile(store, sid, goal)
+            context_basis = self._plan_basis(store, sid, goal)
         context = {key: goal[key] for key in ("terminal", "hours_week", "deadline")}
         context.update(raw_goal=session["raw_goal"][:4000], materials=args.get("materials", []),
                        constraints={key: goal["constraints"][key] for key in
@@ -211,6 +228,8 @@ class Application:
         def finalize(store):
             if store.goal_get(sid) != goal:
                 raise ToolError("E_CONFLICT", "目标有变化，请重新生成草案")
+            if self._plan_basis(store, sid, goal) != context_basis:
+                raise ToolError("E_CONFLICT", "领域档案、调研或路径已更新，请重新生成草案")
             try:
                 _check(plan, _schema(*_TRANSPORT_SCHEMAS["plan_launch"]))
                 if args.get("method_execution"):
@@ -225,7 +244,7 @@ class Application:
                 if error.code in ("E_SCHEMA", "E_EDGE", "E_CYCLE"):
                     raise ToolError("E_MODEL_OUTPUT", "模型草案未通过课程业务校验") from None
                 raise
-            draft_id = records.save_draft(store.main, plan, goal)
+            draft_id = records.save_draft(store.main, {**plan, "_context_basis": context_basis}, goal)
             outline = [{"name": band["name"], "skills": [node["name"] for node in band["skills"]]}
                        for band in plan["bands"]]
             return {"draft_id": draft_id, "preview": preview, "outline": outline, "usage": usage,

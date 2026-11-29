@@ -56,7 +56,9 @@ def main():
                         "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
                     assert table_rows(before, tables) == table_rows(after, tables)
                     added = set(store.table_names(scope)) - set(tables)
-                    assert added == ({"web_receipt", "web_draft", "web_model_run", "web_memory"} if scope == "main" else set())
+                    assert added == ({"web_receipt", "web_draft", "web_model_run", "web_memory", "memory_item", "memory_content", "recall_event",
+                                      "memory_schedule", "practice_plan", "practice_cycle", "practice_slot",
+                                      "practice_observation", "study_agenda", "study_preferences"} if scope == "main" else set())
                     assert all(not rows for rows in table_rows(after, added).values())
             assert store.judgment_history(completed)[0]["attempt_id"] == attempt_id
             assert store.graduation_history(completed)[0]["basis"]["checkpoints"]["B1"] == checkpoint_id

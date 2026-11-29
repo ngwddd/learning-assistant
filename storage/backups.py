@@ -125,6 +125,7 @@ def _check_database(conn, required, reference=None):
             raise ValueError("快照数据关系不兼容：" + name)
     if "path" in required:
         _check_main_references(conn)
+        _check_phase4_references(conn)
     queries = ("SELECT spec FROM path", "SELECT constraints FROM goal") if "path" in required else (
         "SELECT body FROM template",)
     for query in queries:
@@ -134,6 +135,27 @@ def _check_database(conn, required, reference=None):
                     raise ValueError()
             except (ValueError, TypeError, RecursionError) as exc:
                 raise ValueError("快照路径、目标或模板含不可读数据") from exc
+
+
+def _check_phase4_references(conn):
+    for table in ("memory_item", "practice_plan"):
+        for (raw,) in conn.execute("SELECT source FROM " + table):
+            link = _reference_object(raw, table)
+            if not link.get("session_id"):
+                continue
+            path = conn.execute("SELECT spec FROM path WHERE id=? AND session_id=?",
+                                (link.get("path_id"), link["session_id"])).fetchone()
+            if not path or link.get("node_code") not in {
+                    node["code"] for node in _reference_object(path[0], "路径").get("nodes", [])}:
+                raise ValueError("快照中的记忆或实践来源无法对应原能力点")
+    checks = (
+        "SELECT 1 FROM memory_item i LEFT JOIN memory_content c ON i.id=c.item_id AND i.revision=c.revision WHERE c.item_id IS NULL",
+        "SELECT 1 FROM memory_item i LEFT JOIN memory_item m ON i.merged_into=m.id WHERE i.merged_into IS NOT NULL AND m.id IS NULL",
+        "SELECT 1 FROM memory_schedule s JOIN recall_event e ON s.last_event=e.id "
+        "WHERE s.item_id<>e.item_id OR s.revision<>e.revision OR s.direction<>e.direction OR e.status<>'finished'",
+    )
+    if any(conn.execute(query).fetchone() for query in checks):
+        raise ValueError("快照含不一致的记忆版本或调度证据")
 
 
 def _repair_legacy_maps(conn):

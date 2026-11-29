@@ -5,6 +5,7 @@ import json
 import sqlite3
 
 from storage.common import transaction
+from storage.phase4_schema import DDL as PHASE4_DDL
 
 WEB_MIGRATION = "web_ledger_merged"
 
@@ -251,7 +252,12 @@ def migrate_main(conn):
         conn.execute("ALTER TABLE research ADD COLUMN dig_id TEXT")
     conn.commit()
     _migrate_manual_passes(conn)
-    conn.executescript(WEB_DDL)
+    conn.executescript(WEB_DDL + PHASE4_DDL)
+    with conn:
+        conn.execute("INSERT OR IGNORE INTO memory_item (id,batch,title,revision,source,state,legacy_id) "
+                     "SELECT 'legacy-'||id,'legacy','原记忆卡',1,'{\"origin\":\"legacy\"}','quick',id FROM web_memory WHERE trim(front)<>'' AND trim(back)<>''")
+        conn.execute("INSERT OR IGNORE INTO memory_content SELECT i.id,1,c.front,c.back,'front_back','','' "
+                     "FROM web_memory c JOIN memory_item i ON i.legacy_id=c.id")
 
 
 def migrate_web_ledger(conn, legacy_file):

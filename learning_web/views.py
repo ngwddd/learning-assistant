@@ -52,6 +52,10 @@ def _state(value):
         result["path"] = _path(value["path"]) if value["path"] else None
     if value.get("graduation_validity"):
         result["graduation_validity"] = _pick(value["graduation_validity"], "status")
+    if value.get("mastery"):
+        result["professional_retests"] = {code: _pick(item["professional_evidence"], "type verified_at retest_at")
+                                           for code, item in value["mastery"].items()
+                                           if item.get("professional_evidence")}
     if value.get("mastery_gaps"):
         result["mastery_gaps"] = {code: _pick(item, "current required") for code, item in value["mastery_gaps"].items()}
     if value.get("practice"):
@@ -82,6 +86,8 @@ def _state(value):
 
 
 def public_result(route, value):
+    if route.startswith(("practice/", "agenda/")) or (route.startswith("memory/") and route not in ("memory/save", "memory/list")):
+        return value
     if route.startswith("domain/"):
         # Domain responses are built from the method registry and the public research adapters.
         return value

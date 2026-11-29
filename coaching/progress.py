@@ -192,6 +192,8 @@ class LearningProgress:
                     if len(pending) < 10:
                         pending.append(attempt["task_id"])
 
+        active = self.st.path_active(sid)
+        professional = course_evidence(self.st, sid, active) if active and active["spec"] == spec else {}
         result = {}
         for node in spec["nodes"]:
             code = node["code"]
@@ -220,7 +222,17 @@ class LearningProgress:
                 status = "initial"
             delay = (datetime.fromisoformat(attempts[0]["created_at"]) + timedelta(hours=24)
                      if attempts else None)
+            evidence = professional.get(code, {})
+            verified_at = evidence.get("verified_at")
+            if verified_at:
+                baseline = datetime.fromisoformat(verified_at) + timedelta(days=1)
+                delay = min(baseline, delay) if delay else baseline
+                if status == "unassessed":
+                    status, outcome = "initial", "professional_pass"
             result[code] = {"status": status, "assessment_outcome": outcome,
+                            "professional_evidence": ({"type": "professional_review", "review_id": evidence["review_id"],
+                                                       "verified_at": verified_at, "retest_at": baseline.isoformat(timespec="seconds")}
+                                                      if verified_at else None),
                             "delay_due_at": delay.isoformat(timespec="seconds") if delay else None, "independent_tasks": len(attempts), "question_reviews": disputed.get(code, []),
                             "assurance": sorted({assurance(attempt["evidence"]) for attempt in attempts})}
         return result
