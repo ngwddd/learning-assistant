@@ -24,6 +24,8 @@ def stamp(value):
 
 def parse_time(value):
     try:
+        if isinstance(value, str) and value.endswith('Z'):
+            value = value[:-1] + '+00:00'
         parsed = datetime.fromisoformat(value)
         if parsed.tzinfo is None:
             raise ValueError
