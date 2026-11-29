@@ -139,6 +139,13 @@ class Phase5Test(TestCase):
             [evidence] = expect(call, "learning/diagnostics", scope)["diagnostics"]
             self.assertEqual((evidence["task_id"], evidence["attempt_id"], evidence["result"]), (task, logged["attempt_id"], "ok"))
             self.assertEqual((evidence["source_course"], evidence["source_node"]), (old["session_id"], "n01"))
+            self.assertEqual(len(evidence["source_digest"]), 64)
+            with closing(Store(Path(root) / "alpha")) as store, store.operation():
+                store.judge_answer(task, "fail", "人工对照诊断题判据后确认未通过", human=True)
+            [regraded] = expect(call, "learning/diagnostics", scope)["diagnostics"]
+            self.assertEqual(regraded["result"], "fail")
+            self.assertEqual([revision["current"]["assurance"] for revision in regraded["revisions"]],
+                             ["model_review", "human_review"])
             with closing(Store(Path(root) / "alpha")) as store, store.operation():
                 path = store.path_active(sid)
                 context = model_context(store, sid, path, "B2", ["B3"], "用 Python 记录两笔支出")
@@ -230,6 +237,10 @@ class Phase5Test(TestCase):
             update = {"id": item, "base_revision": 1, "title": "账单", "content": "更新示例"}
             expect(call, "library/save", update)
             expect(call, "library/save", update, expected=409)
+            history = expect(call, "library/versions", {"id": item})["versions"]
+            self.assertEqual([(row["revision"], row["title"]) for row in history], [(2, "账单"), (1, "本地账单样例")])
+            earlier = expect(call, "library/open", {"id": item, "revision": 1})
+            self.assertEqual(earlier["content"], "初始示例")
             expect(call, "plans/publish", {"draft_id": stale}, expected=409)
             fresh = expect(call, "plans/generate", request)["draft_id"]
             context = model.contexts["course_plan"]
@@ -243,3 +254,45 @@ class Phase5Test(TestCase):
             with closing(Store(Path(root) / "alpha")) as store, store.operation():
                 store.restore(store.snapshot()["snapshot"])
             self.assertEqual(expect(call, "library/detail", {"id": item})["revision"], 2)
+
+    def test_contact_tracks_only_the_relevant_source_revision(self):
+        start = datetime(2026, 2, 1, 9, tzinfo=timezone.utc)
+        with TemporaryDirectory() as root, patch("learning_clock.current", return_value=start) as clock, running(root, WebModel()) as call:
+            note = expect(call, "knowledge/answer", {"question": "复习知识来源"})["knowledge_id"]
+            scope, _ = create(call)
+            original = expect(call, "library/save", {"title": "固定来源", "content": "示例版本一"})
+            expect(call, "library/save", {"id": original["id"], "base_revision": 1, "title": "新版", "content": "示例版本二"})
+
+            def card(source):
+                batch = expect(call, "memory/import", {"title": "知识", "cards": [{"front": "三加五", "back": "8"}],
+                                                        **source})["batch"]
+                return expect(call, "memory/items", {"batch": batch})["items"][0]["id"]
+
+            same = card({"knowledge_id": note})
+            different = card({"knowledge_id": note})
+            material = card({"material_id": original["id"], "material_revision": 1})
+            lesson = card({**scope, "node_code": "n01"})
+            for ident, back in ((same, "8"), (different, "9")):
+                expect(call, "memory/change", {"id": ident, "action": "edit", "front": "三加五", "back": back})
+            for ident in (same, different, material, lesson):
+                expect(call, "memory/change", {"id": ident, "action": "promote"})
+
+            def recall(ident, answer):
+                event = expect(call, "memory/start", {"id": ident, "direction": "forward", "mode": "long"})["event_id"]
+                expect(call, "memory/recall", {"event_id": event, "action": "submit", "answer": answer})
+                return event
+
+            for ident, answer in ((same, "8"), (different, "9"), (material, "8"), (lesson, "8")):
+                recall(ident, answer)
+            clock.return_value += timedelta(days=31)
+            expect(call, "network/open", {"id": note})
+            expect(call, "library/open", {"id": original["id"], "revision": 1})
+            expect(call, "learning/lesson", {**scope, "node_code": "n01", "completed": True})
+            clock.return_value += timedelta(hours=2)
+            expect(call, "library/open", {"id": original["id"], "revision": 2})
+            events = [recall(ident, answer) for ident, answer in ((same, "8"), (different, "9"), (material, "8"), (lesson, "8"))]
+            checks = {event["id"]: (event["retention_s"], event["contact_source"]) for event in expect(call, "memory/stats", {})["events"]}
+            self.assertEqual([checks[event] for event in events],
+                             [(7200, "knowledge"), (31 * 86400 + 7200, "recall"), (7200, "material"), (7200, "lesson")])
+            with closing(Store(Path(root) / "alpha")) as store, store.operation():
+                store.restore(store.snapshot()["snapshot"])

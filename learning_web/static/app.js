@@ -190,18 +190,24 @@ async function prepareCourse(sid, job, storage) {
   label.append(baseline);
   const summary = node("p", "建议调研 R" + data.profile.research_depth, "line-note");
   result.append(node("p", job.goal), label, summary);
-  const library = await api("library/list");
-  const choices = [];
-  if (library.items.length) {
-    const saved = section("引用学习资料（最多三份）");
-    for (const item of library.items) {
-      const box = input(item.title + " · v" + item.revision, saved, field => {
-        field.type = "checkbox"; field.checked = (job.materialIds || []).includes(item.id);
+  const saved = section("引用学习资料（最多三份）");
+  const picked = new Set(job.materialIds || []);
+  async function showMaterialOptions(beforeId) {
+    const page = await api("library/list", beforeId ? {before_id: beforeId} : {});
+    if (!page.items.length) return;
+    more.replaceChildren();
+    for (const item of page.items) {
+      const box = input(item.title + " · v" + item.revision, options, field => {
+        field.type = "checkbox"; field.checked = picked.has(item.id);
       });
-      choices.push([item.id, box]);
+      box.addEventListener("change", () => box.checked ? picked.add(item.id) : picked.delete(item.id));
     }
-    result.append(saved);
+    if (page.next) actions(more, button("加载更多资料", () => showMaterialOptions(page.next)));
+    if (!saved.isConnected) result.append(saved);
   }
+  const options = node("div"), more = node("div");
+  saved.append(options, more);
+  await showMaterialOptions();
   const confirm = async () => {
     const value = baseline.value.trim();
     if (value !== (job.baseline || "")) {
@@ -211,9 +217,8 @@ async function prepareCourse(sid, job, storage) {
     }
   };
   actions(result, button("生成学习路径", async () => {
-    const picked = choices.filter(([, box]) => box.checked).map(([id]) => id);
-    if (picked.length > 3) throw new Error("请选择最多三份资料");
-    job.materialIds = picked;
+    if (picked.size > 3) throw new Error("请选择最多三份资料");
+    job.materialIds = [...picked];
     await confirm();
     if (job.subjects?.length || job.confirmedLevel) {
       await api("domain/confirm", {session_id: sid, subjects: job.subjects || [], level: job.confirmedLevel || "unknown",

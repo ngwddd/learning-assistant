@@ -19,6 +19,11 @@ def main():
         ("八张卡片", ["demo_cards.py"]),
     ]
     failures = []
+    protocol = subprocess.run([sys.executable, "-X", "utf8", "scripts/verify_phase6_protocol.py"],
+                              cwd=ROOT, encoding="utf-8", capture_output=True, check=False)
+    print("通过 阶段六合成复测协议" if protocol.returncode == 0 else "失败 阶段六合成复测协议", flush=True)
+    if protocol.returncode:
+        print(protocol.stderr, file=sys.stderr)
     with TemporaryDirectory(prefix="study-mvp-verify-") as root:
         checks.append(("SQL 示例", ["run_goal.py", "--root", root, "--out", str(Path(root) / "sql.md")]))
         for name, args in checks:
@@ -30,7 +35,7 @@ def main():
                 print(result.stdout)
                 print(result.stderr, file=sys.stderr)
     print("%d/%d 个验收套件通过" % (len(checks) - len(failures), len(checks)))
-    return bool(failures)
+    return bool(failures or protocol.returncode)
 
 
 if __name__ == "__main__":

@@ -3,6 +3,7 @@
 from argparse import ArgumentParser
 from contextlib import closing
 from datetime import timedelta
+from math import ceil
 from pathlib import Path
 from statistics import median
 import sys
@@ -14,19 +15,25 @@ from learning_core import agenda, retention
 from store import Store
 
 
-def benchmark(label, query, expected):
+def benchmark(label, query, expected, repetitions):
     samples = []
-    for _ in range(8):
+    for _ in range(repetitions):
         start = perf_counter()
         assert expected(query())
         samples.append((perf_counter() - start) * 1000)
-    print(f"{label}: median {median(samples):.1f} ms; max {max(samples):.1f} ms")
+    samples.sort()
+    p95 = samples[ceil(0.95 * repetitions) - 1]
+    p99 = samples[ceil(0.99 * repetitions) - 1]
+    print(f"{label}: n={repetitions}, P50 {median(samples):.1f} ms, P95 {p95:.1f} ms, P99 {p99:.1f} ms")
 
 
 def main():
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("--events", type=int, default=50000)
+    parser.add_argument("--repetitions", type=int, default=20)
     arguments = parser.parse_args()
+    if arguments.repetitions < 1:
+        parser.error("--repetitions must be positive")
     if arguments.events < 0:
         parser.error("--events must be non-negative")
     size = 5000
@@ -45,10 +52,10 @@ def main():
                            "direction,mode,timezone_offset,status,verdict,assurance) "
                            "VALUES (?,?,?,?,?,?,1,'forward','quick',0,'finished','correct','exact')", events)
         print(f"{size} cards; {arguments.events} historical synthetic recall events")
-        benchmark("due queue", lambda: retention.due(db, retention.now()), lambda rows: len(rows) == size)
+        benchmark("due queue", lambda: retention.due(db, retention.now()), lambda rows: len(rows) == size, arguments.repetitions)
         benchmark("daily agenda", lambda: agenda.today(store, 480),
-                  lambda data: len(data["scheduled"]) + len(data["remaining"]) == size)
-        benchmark("recall statistics", lambda: retention.statistics(db, batch), lambda data: data["total"] == size)
+                  lambda data: len(data["scheduled"]) + len(data["remaining"]) == size, arguments.repetitions)
+        benchmark("recall statistics", lambda: retention.statistics(db, batch), lambda data: data["total"] == size, arguments.repetitions)
 
 
 if __name__ == "__main__":

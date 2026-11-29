@@ -333,10 +333,23 @@ def review(db, ident, verdict, reference="self_review"):
     return _finish(db, event, verdict, event["answer"], reference if verdict != "inconclusive" else "recorded")
 
 
-def record_contact(db, ident, revision):
+def record_contact(db, ident, revision, channel):
     db.execute(
-        "INSERT INTO memory_contact VALUES (?,?,?) ON CONFLICT(item_id,revision) "
-        "DO UPDATE SET exposed_at=MAX(memory_contact.exposed_at,excluded.exposed_at)", (ident, revision, stamp(now())))
+        "INSERT INTO memory_contact (item_id,revision,exposed_at,channel) VALUES (?,?,?,?) "
+        "ON CONFLICT(item_id,revision) DO UPDATE SET exposed_at=excluded.exposed_at,channel=excluded.channel "
+        "WHERE excluded.exposed_at>=memory_contact.exposed_at", (ident, revision, stamp(now()), channel))
+
+
+def record_source_contact(db, channel, **source):
+    clauses = " AND ".join(f"json_extract(i.source,'$.{key}')=?" for key in source)
+    rows = db.execute("SELECT i.id,i.revision,o.front,o.back,o.kind,c.front,c.back,c.kind FROM memory_item i "
+                      "JOIN memory_content o ON o.item_id=i.id AND o.revision=1 "
+                      "JOIN memory_content c ON c.item_id=i.id AND c.revision=i.revision "
+                      "WHERE " + clauses, tuple(source.values())).fetchall()
+    for ident, revision, old_front, old_back, old_kind, front, back, kind in rows:
+        record_contact(db, ident, 1, channel)
+        if (revision != 1 and kind == old_kind and matches(front, old_front, kind) and matches(back, old_back, kind)):
+            record_contact(db, ident, revision, channel)
 
 
 def _latest_contact(db, item, event, submitted):
@@ -350,9 +363,9 @@ def _latest_contact(db, item, event, submitted):
             candidates.append((row["item_id"], row["revision"]))
     contacts = []
     for ident, revision in candidates:
-        contacts.extend(row[0] for row in db.execute(
-            "SELECT MAX(exposed_at) FROM recall_event WHERE item_id=? AND revision=? AND id<>? AND exposed_at<=? "
-            "UNION ALL SELECT exposed_at FROM memory_contact WHERE item_id=? AND revision=? AND exposed_at<=?",
+        contacts.extend(tuple(row) for row in db.execute(
+            "SELECT MAX(exposed_at),'recall' FROM recall_event WHERE item_id=? AND revision=? AND id<>? AND exposed_at<=? "
+            "UNION ALL SELECT exposed_at,COALESCE(channel,'legacy') FROM memory_contact WHERE item_id=? AND revision=? AND exposed_at<=?",
             (ident, revision, event["id"], submitted, ident, revision, submitted)) if row[0])
     return max(contacts, default=None)
 
@@ -370,9 +383,9 @@ def _finish(db, event, verdict, answer, assurance, reveal=None):
         contact = _latest_contact(db, item, event, stamp(submitted)) if event["mode"] == "long" else None
         # An exposure during an already open attempt invalidates its elapsed gap.
         start_at = parse_time(event["started_at"])
-        gap = max(0, (start_at - parse_time(contact)).total_seconds()) if contact else None
-        db.execute("UPDATE recall_event SET exposed_at=?,retention_s=? WHERE id=?",
-                   (stamp(submitted), gap if event["mode"] == "long" else None, event["id"]))
+        gap = max(0, (start_at - parse_time(contact[0])).total_seconds()) if contact else None
+        db.execute("UPDATE recall_event SET exposed_at=?,retention_s=?,contact_source=? WHERE id=?",
+                   (stamp(submitted), gap, contact[1] if contact else None, event["id"]))
     db.execute("UPDATE recall_event SET status='finished', verdict=?, answer=?, assurance=?, submitted_at=?, evaluated_at=? "
                "WHERE id=?", (verdict, answer, assurance, stamp(submitted), evaluated, event["id"]))
     if verdict == "pending":
@@ -417,7 +430,7 @@ def statistics(db, batch):
     active = dict(db.execute("SELECT id,revision FROM memory_item WHERE state<>'archived'"
                              + (" AND batch=?" if batch else ""), params).fetchall())
     recent = ("SELECT id,item_id,revision,direction,mode,verdict,assistance,elapsed_s,assurance,started_at,submitted_at,"
-              "evaluated_at,scheduled_at,retention_s,exposed_at FROM recall_event" + filters)
+              "evaluated_at,scheduled_at,retention_s,exposed_at,contact_source FROM recall_event" + filters)
     history = [{**dict(row), "reviewable": row["verdict"] == "pending" and active.get(row["item_id"]) == row["revision"]}
                for row in db.execute(ancestors + recent + " ORDER BY rowid DESC LIMIT 300", params)]
     pending = [{**dict(row), "reviewable": True} for row in db.execute(

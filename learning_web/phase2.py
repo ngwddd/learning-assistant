@@ -270,7 +270,7 @@ def prepare_model(app, route, args):
         def save(store):
             if basis:
                 # Viewing an answer and requesting an explanation both expose its content.
-                retention.record_contact(store.main, basis["memory_id"], basis["revision"])
+                retention.record_contact(store.main, basis["memory_id"], basis["revision"], "knowledge")
             ident = knowledge.record(store.main, args["question"], answer["answer"], parent_id=parent_id,
                                      basis=basis, relation=relation,
                                      generation={"run_id": usage["run_id"], "provider": app.provider.name,
@@ -432,9 +432,10 @@ def prepare_model(app, route, args):
                 raise ToolError("E_CONFLICT", "源课程的能力证据已更新")
             result = add_task(store, {"session_id": sid, "node_code": node["code"], "kind": kind, **exercise})
             if diagnostic:
-                store.main.execute("INSERT INTO course_diagnostic VALUES (?,?,?,?,?)",
-                                   (result["task_id"], active["id"], diagnostic["source_path"],
-                                    diagnostic["node_code"], diagnostic["source_status"]))
+                store.main.execute("INSERT INTO course_diagnostic "
+                                   "(task_id,target_path,source_path,source_node,source_assurance,source_digest) "
+                                   "VALUES (?,?,?,?,?,?)", (result["task_id"], active["id"], diagnostic["source_path"],
+                                    diagnostic["node_code"], diagnostic["source_status"], diagnostic["evidence_digest"]))
         else:
             result = record_checkpoint(store, {**args, "results": answer["results"]}, assessment_origin="model_review")
         return {**result, "usage": usage, **({"alignment_usage": alignment} if alignment else {})}

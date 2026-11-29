@@ -75,6 +75,8 @@ async function memoryDesk(seed = "", anchor = {}, batch) {
     entry.append(node("summary", card.front + (card.tag ? " · " + card.tag : "")));
     if (card.source.session_id) actions(entry, button("返回来源学习节点", () => openCourse(card.source.session_id)));
     if (card.source.knowledge_id) actions(entry, button("查看原始知识", () => knowledgeDetail(card.source.knowledge_id)));
+    if (card.source.material_id) actions(entry, button("查看原始资料", async () => materialEditor(
+      await api("library/open", {id: card.source.material_id, revision: card.source.material_revision}))));
     actions(entry, button("深化理解", () => answer("请用一个新例子解释：" + card.front, {memory_id: card.id})));
     const cardAction = (action, label, data = {}) => button(label, async () => {
       await api("memory/change", {id: card.id, action, ...data});

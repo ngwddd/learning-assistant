@@ -3,6 +3,7 @@
 from errors import ToolError
 from lessons import lesson_inventory, lesson_view
 from term_reviews import confirm_term_reviews
+from .retention import record_source_contact
 from .requirements import need, need_session, require_current_plan
 
 
@@ -27,6 +28,7 @@ def get_lesson(st, args):
         actual = args.get("elapsed_s", 0)
         response.update(st.lesson_complete(sid, path["id"], code, actual or lesson["minutes"] * 60,
                                            not bool(actual)))
+        record_source_contact(st.main, "lesson", path_id=path["id"], node_code=code)
         response["completed"] = True
     if args.get("review_terms"):
         response.update(confirm_term_reviews(st, path, code, args["review_terms"]))

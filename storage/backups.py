@@ -196,6 +196,10 @@ def _check_phase4_references(conn):
             if link.get("knowledge_id") and not conn.execute("SELECT 1 FROM knowledge_note WHERE id=?",
                                                               (link["knowledge_id"],)).fetchone():
                 raise ValueError("快照中的知识来源不存在")
+            if link.get("material_id") and not conn.execute(
+                    "SELECT 1 FROM learner_material_content WHERE material_id=? AND revision=? AND digest=?",
+                    (link["material_id"], link.get("material_revision"), link.get("material_digest"))).fetchone():
+                raise ValueError("快照中的记忆资料版本不存在")
             if not link.get("session_id"):
                 continue
             path = conn.execute("SELECT spec FROM path WHERE id=? AND session_id=?",

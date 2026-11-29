@@ -1,0 +1,14 @@
+[
+  {"id": "t24-start", "window": "24h", "minutes": 1440, "outcome": "correct", "exposure": "none_reported", "assisted": false, "independent_review": true, "expected": "correct"},
+  {"id": "t24-end", "window": "24h", "minutes": 1800, "outcome": "incorrect", "exposure": "none_reported", "assisted": false, "independent_review": true, "expected": "incorrect"},
+  {"id": "t24-early", "window": "24h", "minutes": 1439, "outcome": "correct", "exposure": "none_reported", "assisted": false, "independent_review": true, "expected": "out_of_window"},
+  {"id": "t24-late", "window": "24h", "minutes": 1801, "outcome": "correct", "exposure": "none_reported", "assisted": false, "independent_review": true, "expected": "out_of_window"},
+  {"id": "t24-contact", "window": "24h", "minutes": 1500, "outcome": "correct", "exposure": "additional", "assisted": false, "independent_review": true, "expected": "additional_contact"},
+  {"id": "t24-unknown", "window": "24h", "minutes": 1500, "outcome": "incorrect", "exposure": "unknown", "assisted": false, "independent_review": true, "expected": "unknown_contact"},
+  {"id": "t24-assisted", "window": "24h", "minutes": 1500, "outcome": "correct", "exposure": "none_reported", "assisted": true, "independent_review": true, "expected": "assisted"},
+  {"id": "t24-missing", "window": "24h", "minutes": null, "outcome": "missing", "exposure": "unknown", "assisted": false, "independent_review": false, "expected": "missing"},
+  {"id": "t7-start", "window": "7d", "minutes": 10080, "outcome": "partial", "exposure": "none_reported", "assisted": false, "independent_review": true, "expected": "partial"},
+  {"id": "t7-end", "window": "7d", "minutes": 11520, "outcome": "insufficient", "exposure": "none_reported", "assisted": false, "independent_review": true, "expected": "insufficient"},
+  {"id": "t7-late", "window": "7d", "minutes": 11521, "outcome": "correct", "exposure": "none_reported", "assisted": false, "independent_review": true, "expected": "out_of_window"},
+  {"id": "t7-model-only", "window": "7d", "minutes": 10100, "outcome": "correct", "exposure": "none_reported", "assisted": false, "independent_review": false, "expected": "unreviewed"}
+]

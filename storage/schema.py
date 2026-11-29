@@ -278,6 +278,14 @@ def migrate_main(conn):
     conn.executescript(WEB_DDL + PHASE4_DDL)
     with conn:
         conn.execute("CREATE INDEX IF NOT EXISTS idx_item_knowledge ON memory_item(json_extract(source,'$.knowledge_id'))")
+        for table, column in (("memory_contact", "channel"), ("learner_material_content", "title"),
+                              ("course_diagnostic", "source_digest")):
+            if column not in {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_memory_lesson ON memory_item("
+                     "json_extract(source,'$.path_id'),json_extract(source,'$.node_code'))")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_memory_material ON memory_item("
+                     "json_extract(source,'$.material_id'),json_extract(source,'$.material_revision'))")
         note_columns = {row[1] for row in conn.execute("PRAGMA table_info(knowledge_note)")}
         for column in ("memory_basis", "generation", "relation"):
             if column not in note_columns:
@@ -287,7 +295,7 @@ def migrate_main(conn):
                      "WHERE status='open' AND mode='long'")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_recall_budget ON recall_event(started_at) WHERE mode='long'")
         recall_columns = {row[1] for row in conn.execute("PRAGMA table_info(recall_event)")}
-        for column in ("evaluated_at", "scheduled_at", "exposed_at", "retention_s", "introduced"):
+        for column in ("evaluated_at", "scheduled_at", "exposed_at", "retention_s", "introduced", "contact_source"):
             if column not in recall_columns:
                 conn.execute(f"ALTER TABLE recall_event ADD COLUMN {column} " + ({"retention_s": "REAL", "introduced": "INTEGER"}.get(column, "TEXT")))
         if "evaluated_at" not in recall_columns:
