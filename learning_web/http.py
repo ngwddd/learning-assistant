@@ -9,6 +9,7 @@ import json
 import os
 import ssl
 from pathlib import Path
+from time import monotonic
 
 from errors import ToolError
 from validate import SchemaError
@@ -101,20 +102,45 @@ def make_server(address, root, credentials, *, provider=None, origins=(), call_l
             allowed = self._origin_allowed(self.headers.get("Origin"))
             self._response(204 if allowed else 403)
 
+        def _reject_post(self, status, code):
+            # Windows can reset a closing connection if sent request bytes remain unread.
+            # Ignore only a bounded body and never decode it or run unauthorized operations.
+            try:
+                size = int(self.headers.get("Content-Length", 0))
+            except ValueError:
+                size = 0
+            if 0 < size <= _MAX_BODY and not self.headers.get("Transfer-Encoding"):
+                deadline = monotonic() + 0.25
+                try:
+                    while size > 0:
+                        remaining = deadline - monotonic()
+                        if remaining <= 0:
+                            break
+                        self.request.settimeout(remaining)
+                        chunk = self.rfile.read1(size)
+                        if not chunk:
+                            break
+                        size -= len(chunk)
+                except OSError:
+                    pass
+                finally:
+                    self.request.settimeout(15)
+            return self._response(status, {"code": code})
+
         def do_POST(self):
             origin = self.headers.get("Origin")
             if origin and not self._origin_allowed(origin):
-                return self._response(403, {"code": "E_ORIGIN"})
+                return self._reject_post(403, "E_ORIGIN")
             supplied = self.headers.get("Authorization", "").removeprefix("Bearer ")
             if supplied == self.headers.get("Authorization", "") or not supplied.isascii():
-                return self._response(401, {"code": "E_AUTH"})
+                return self._reject_post(401, "E_AUTH")
             app = next((app for token, app in applications if compare_digest(supplied, token)), None)
             if app is None:
-                return self._response(401, {"code": "E_AUTH"})
+                return self._reject_post(401, "E_AUTH")
             if not self.path.startswith("/v1/"):
-                return self._response(404, {"code": "E_NOTFOUND"})
+                return self._reject_post(404, "E_NOTFOUND")
             if self.headers.get_content_type() != "application/json":
-                return self._response(415, {"code": "E_SCHEMA"})
+                return self._reject_post(415, "E_SCHEMA")
             try:
                 size = int(self.headers.get("Content-Length", 0))
                 if not 1 <= size <= _MAX_BODY or self.headers.get("Transfer-Encoding"):
