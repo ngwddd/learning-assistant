@@ -1,7 +1,7 @@
 """Web entry points for recall, practice plans and the daily study agenda."""
 
 from errors import ToolError
-from learning_core import agenda, cycles, retention
+from learning_core import agenda, cycles, domain, retention
 
 ID = {"type": "string", "minLength": 1, "maxLength": 128}
 TEXT = {"type": "string", "minLength": 1, "maxLength": 4000, "pattern": r"\S"}
@@ -23,13 +23,13 @@ ROUTES = {
     "memory/items": ({"batch": ID}, []),
     "memory/change": ({"id": ID, "action": {"enum": ["edit", "pause", "resume", "archive", "promote", "merge", "defer"]},
                        **CARD_FIELDS, "until": ID, "other_id": ID}, ["id", "action"]),
-    "memory/round": ({"batch": ID, "mode": {"enum": ["quick", "missed", "test", "long"]}}, ["mode"]),
+    "memory/round": ({"batch": ID, "mode": {"enum": ["quick", "missed", "reinforce", "test", "long"]}}, ["mode"]),
     "memory/start": ({"id": ID, "direction": {"enum": ["forward", "reverse"]},
-                      "mode": {"enum": ["quick", "missed", "test", "long"]}, "timezone_offset": OFFSET},
+                      "mode": {"enum": ["quick", "missed", "reinforce", "test", "long"]}, "timezone_offset": OFFSET},
                      ["id", "direction", "mode"]),
     "memory/recall": ({"event_id": ID, "action": {"enum": ["hint", "reveal", "submit", "skip"]},
                        "answer": {"type": "string", "maxLength": 4000}}, ["event_id", "action"]),
-    "memory/manual_review": ({"event_id": ID, "verdict": {"enum": ["correct", "miss"]}}, ["event_id", "verdict"]),
+    "memory/manual_review": ({"event_id": ID, "verdict": {"enum": ["correct", "miss", "inconclusive"]}}, ["event_id", "verdict"]),
     "memory/model_review": ({"event_id": ID}, ["event_id"]),
     "memory/stats": ({"batch": ID}, []),
     "memory/review_details": ({"event_id": ID}, ["event_id"]),
@@ -102,7 +102,7 @@ def execute(store, route, args):
     if route == "practice/adjust":
         return cycles.adjust(db, args)
     if route == "agenda/today":
-        return agenda.today(db, args.get("timezone_offset", 0))
+        return agenda.today(store, args.get("timezone_offset", 0))
     if route == "agenda/preferences":
         return agenda.update(db, args)
     return agenda.change(db, args)
@@ -110,10 +110,7 @@ def execute(store, route, args):
 
 def prepare_model(app, route, args):
     if route == "practice/suggest":
-        physical = any(cue in args["domain"].casefold() for cue in ("跑", "运动", "体能", "running", "fitness"))
-        # Physical suggestions are limited to observation prompts. There is no model-
-        # generated duration, intensity or training prescription.
-        if physical:
+        if domain.practice_observation_only(args["domain"], args["goal"]):
             draft = ["记录已完成活动与当天条件", "观察恢复并记录主观感受",
                      "复盘日志，标记不确定因素与需要进一步评估的情况"]
             return lambda store: {"tasks": draft[:args["count"]], "origin": "observation_template"}
@@ -123,6 +120,9 @@ def prepare_model(app, route, args):
                 cycle = cycles._row(store.main, "practice_cycle", args["cycle_id"])
                 plan = cycles.inspect(store.main, cycle["plan_id"])["plans"][0]
                 previous = next(item for item in plan["cycles"] if item["id"] == cycle["id"])
+                if domain.practice_observation_only(plan["domain"], previous["goal"]):
+                    draft = ["记录实际活动和恢复情况", "比较记录并复盘影响因素"]
+                    return lambda store: {"tasks": draft[:args["count"]], "origin": "observation_template"}
                 context.update(previous_feedback=previous["feedback"],
                                observations=[item["observation"] for item in previous["tasks"] if item["observation"]][-12:])
         schema = {"type": "object", "properties": {"tasks": {"type": "array", "items": {"type": "string"}}},
@@ -148,7 +148,7 @@ def prepare_model(app, route, args):
         if not event:
             raise ToolError("E_CONFLICT", "该回忆不在待复核状态")
         item = retention._read(store.main, event["item_id"])
-        if item["revision"] != event["revision"]:
+        if item["revision"] != event["revision"] or item["state"] == "archived":
             raise ToolError("E_CONFLICT", "记忆项已更新")
         context = {"question": item["front"], "reference": item["back"], "answer": event["answer"]}
     schema = {"type": "object", "properties": {"verdict": {"enum": ["correct", "miss", "pending"]},

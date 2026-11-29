@@ -5,6 +5,7 @@ from uuid import uuid4
 
 from errors import ToolError
 from .retention import now, parse_time, source, stamp
+from .disposition import is_blocked
 
 
 def _row(db, table, ident):
@@ -15,10 +16,14 @@ def _row(db, table, ident):
 
 
 def _slots(db, cycle, planned):
+    ids = []
     for task in planned:
+        ident = uuid4().hex
+        ids.append(ident)
         date = parse_time(task["due_at"])
         db.execute("INSERT INTO practice_slot VALUES (?,?,?,?,?,?,'planned')",
-                   (uuid4().hex, cycle, task["title"], stamp(date), task["minutes"], task["recovery"]))
+                   (ident, cycle, task["title"], stamp(date), task["minutes"], task["recovery"]))
+    return ids
 
 
 def _new_cycle(db, plan, ordinal, args):
@@ -59,6 +64,9 @@ def inspect(db, plan_id=None):
             "SELECT * FROM practice_cycle WHERE plan_id=? ORDER BY ordinal", (plan["id"],))]
         for cycle in plan["cycles"]:
             cycle["tasks"] = []
+            cycle["changes"] = [{**dict(row), "replaced": json.loads(row["replaced"]), "added": json.loads(row["added"])}
+                                for row in db.execute("SELECT * FROM practice_cycle_change WHERE cycle_id=? ORDER BY rowid",
+                                                      (cycle["id"],))]
             for row in db.execute("SELECT s.*,o.body AS observed FROM practice_slot s LEFT JOIN practice_observation o "
                                   "ON o.slot_id=s.id WHERE s.cycle_id=? ORDER BY s.due_at,s.rowid", (cycle["id"],)):
                 task = dict(row)
@@ -82,6 +90,8 @@ def record(db, args):
     plan = _row(db, "practice_plan", cycle["plan_id"])
     if (slot["state"] != "planned" or cycle["state"] != "active" or plan["state"] != "active"):
         raise ToolError("E_CONFLICT", "任务尚未确认，或已经处理")
+    if args["outcome"] == "completed" and is_blocked(db, f"practice:{slot['id']}", stamp(now())):
+        raise ToolError("E_CONFLICT", "这项实践已暂停或延后")
     occurred = parse_time(args["occurred_at"]) if "occurred_at" in args else now()
     if occurred > now():
         raise ToolError("E_SCHEMA", "实际观察日期不能在未来")
@@ -130,8 +140,10 @@ def adjust(db, args):
         db.execute("UPDATE practice_slot SET state='superseded' WHERE id=?", (ident,))
     # Existing completed observations remain attached to their original task IDs.
     db.execute("UPDATE practice_cycle SET goal=? WHERE id=?", (args["goal"], cycle["id"]))
-    _slots(db, cycle["id"], args["tasks"])
-    return {"cycle_id": cycle["id"], "replaced": selected}
+    added = _slots(db, cycle["id"], args["tasks"])
+    db.execute("INSERT INTO practice_cycle_change VALUES (?,?,?,?,?,?,?)",
+               (uuid4().hex, cycle["id"], stamp(now()), cycle["goal"], args["goal"], json.dumps(selected), json.dumps(added)))
+    return {"cycle_id": cycle["id"], "replaced": selected, "added": added}
 
 
 def due(db, time_limit):

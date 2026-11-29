@@ -283,10 +283,11 @@ def prepare_model(app, route, args):
             if target and not target["available"]:
                 raise ToolError("E_CONFLICT", "专项复测尚未到期")
             transfer = target.get("practice_role") == "transfer"
-            transfer_ready = transfer and any(
+            professional_id = target.get("professional_review_id")
+            transfer_ready = transfer and (bool(professional_id) or any(
                 row["node_code"] == node["code"] and row["result"] == "ok" and not row["hint_level"] and verified_attempt(row)
                 and row["task_problem_context"].get("problem_family") == "web_learning_objective"
-                for row in store.attempts(sid))
+                for row in store.attempts(sid)))
             method_state = method_execution.course_evidence(store, sid, active, {node["code"]}).get(node["code"], {})
             purpose = ("transfer_preparation" if transfer and not transfer_ready else target.get(
                 "purpose", "delayed" if kind == "review" and method_state.get("verified_at") else "normal"))
@@ -338,7 +339,8 @@ def prepare_model(app, route, args):
             exercise = prompts.exercise_args(answer)
             if context["node_strategy"]["method"] in ("proof", "code", "training"):
                 exercise.pop("verification", None)
-            exercise.update(problem_family="web_learning_objective", transfer_context=answer["prompt"])
+            family = ("professional_review:" + professional_id) if professional_id else "web_learning_objective"
+            exercise.update(problem_family=family, transfer_context=answer["prompt"])
             if transfer:
                 exercise.pop("verification", None)
                 exercise.update(practice_role="transfer", transfer_context=answer["transfer_context"],

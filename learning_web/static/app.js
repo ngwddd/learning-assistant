@@ -688,7 +688,7 @@ function researchForm(profile, saved, sid, before = async () => {}) {
   return research;
 }
 
-async function openCourse(sid) {
+async function openCourse(sid, focusReview) {
   state.session = sid;
   if (state.sessionKey) sessionStorage.setItem(state.sessionKey, sid);
   const data = await api("learning/state", {session_id: sid});
@@ -702,6 +702,20 @@ async function openCourse(sid) {
     return;
   }
   const course = data.path.spec;
+  if (focusReview && data.practice?.review_nodes?.includes(focusReview)) {
+    const deck = await api("learning/day", {session_id: sid});
+    const task = deck.tasks.find(row => row.node_code === focusReview && row.task_kind === "review");
+    if (task) {
+      result.append(taskBlock(task, sid));
+      actions(result, button("查看完整课程", () => openCourse(sid)));
+      return;
+    }
+    actions(result, button("生成此节点的复测", async () => {
+      await api("learning/next_exercise", {session_id: sid, node_code: focusReview, review: true});
+      await openCourse(sid, focusReview);
+    }, true), button("查看完整课程", () => openCourse(sid)));
+    return;
+  }
   const domain = await api("domain/strategy", {session_id: sid});
   const current = course.bands.find(band => band.code === data.practice?.band_code)?.nodes
     .find(code => data.practice?.ready_nodes?.includes(code)) ||

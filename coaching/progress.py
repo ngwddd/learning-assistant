@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import json
 
 import learning_clock
+from learning_core.disposition import is_blocked
 from learning_core.method_execution import course_evidence, receipt
 from assessment_policy import assessment_needs_recompile, plan_goal_changed
 from plan_upgrade import path_upgrade_status
@@ -113,8 +114,18 @@ class LearningProgress:
                 ready.append(code)
         review = [row["node_code"] for row in self.st.review_due(sid)
                   if row["node_code"] in nodes and row["node_code"] in completed | set(ready)]
+        mastery = self.mastery(sid, spec) if mastery is None else mastery
+        professional = self.professional_retests(sid, spec, mastery)
         mastery_practice = self.mastery_practice(sid, spec, mastery) if band is None else {}
-        review = list(dict.fromkeys([*(code for code, item in mastery_practice.items() if item["available"]), *review]))
+        for code, task in professional.items():
+            if code in completed | set(ready):
+                mastery_practice[code] = {**mastery_practice.get(code, {}), **task}
+                if not task["available"] and code in review:
+                    review.remove(code)
+        ready_to_review = [code for code, item in mastery_practice.items() if item["available"]]
+        current_time = learning_clock.current().astimezone(timezone.utc).isoformat(timespec="seconds")
+        review = [code for code in dict.fromkeys([*ready_to_review, *review])
+                  if not is_blocked(self.st.main, f"course:{sid}:{code}", current_time)]
         return {"band_code": band["code"] if band else None, "ready_nodes": ready, "locked_nodes": locked,
                 "review_nodes": review, "checkpoint_ready": bool(band) and current <= completed and not missing_recheck,
                 "complete": band is None, "remedial_nodes": remedial,
@@ -171,10 +182,13 @@ class LearningProgress:
         launch = spec.get("launch")
         if not launch:
             return {}
-        observed, assessed, identities, disputed = {}, set(), {}, {}
+        observed, assessed, identities, disputed, profession_attempts = {}, set(), {}, {}, {}
         for attempt, grade in (self._guided_assessments(sid, launch) if evaluated is None else evaluated):
             node = attempt["node_code"]
             assessed.add(node)
+            family = attempt["task_problem_context"].get("problem_family") or ""
+            if family.startswith("professional_review:"):
+                profession_attempts.setdefault((node, family), []).append((attempt, grade))
             if grade != "ok":
                 observed.pop(node, None)
                 identities.pop(node, None)
@@ -224,17 +238,54 @@ class LearningProgress:
                      if attempts else None)
             evidence = professional.get(code, {})
             verified_at = evidence.get("verified_at")
+            professional_state = None
             if verified_at:
                 baseline = datetime.fromisoformat(verified_at) + timedelta(days=1)
                 delay = min(baseline, delay) if delay else baseline
-                if status == "unassessed":
+                family = "professional_review:" + evidence["review_id"]
+                repeated, transferred = None, None
+                for record, grade in profession_attempts.get((code, family), []):
+                    when = datetime.fromisoformat(record["created_at"])
+                    if (when < baseline or record["hint_level"] or grade != "ok" or not has_observation(record.get("answer"))
+                            or record.get("evidence") not in ("judged", "human_review", "coach_judged")):
+                        continue
+                    context = record["task_problem_context"]
+                    if record["task_practice_role"] != "transfer":
+                        repeated = record
+                    elif (repeated and has_observation(context.get("transfer_criterion"))
+                          and changed_context(context, [repeated["task_problem_context"]])):
+                        transferred = record
+                if transferred:
+                    status, outcome = "transfer", "passed"
+                elif repeated and status != "transfer":
+                    status, outcome = "delayed", "passed"
+                elif status == "unassessed":
                     status, outcome = "initial", "professional_pass"
+                professional_state = {"type": "professional_review", "review_id": evidence["review_id"],
+                                      "verified_at": verified_at, "retest_at": baseline.isoformat(timespec="seconds"),
+                                      "retest_attempt_id": (repeated or {}).get("id"),
+                                      "transfer_attempt_id": (transferred or {}).get("id")}
             result[code] = {"status": status, "assessment_outcome": outcome,
-                            "professional_evidence": ({"type": "professional_review", "review_id": evidence["review_id"],
-                                                       "verified_at": verified_at, "retest_at": baseline.isoformat(timespec="seconds")}
-                                                      if verified_at else None),
+                            "professional_evidence": professional_state,
                             "delay_due_at": delay.isoformat(timespec="seconds") if delay else None, "independent_tasks": len(attempts), "question_reviews": disputed.get(code, []),
                             "assurance": sorted({assurance(attempt["evidence"]) for attempt in attempts})}
+        return result
+
+    def professional_retests(self, sid, spec, mastery=None):
+        mastery = self.mastery(sid, spec) if mastery is None else mastery
+        current = learning_clock.current()
+        result = {}
+        for code, item in mastery.items():
+            evidence = item["professional_evidence"]
+            if not evidence or evidence["transfer_attempt_id"]:
+                continue
+            transfer = bool(evidence["retest_attempt_id"])
+            due = current if transfer else datetime.fromisoformat(evidence["retest_at"])
+            result[code] = {"available": due <= current, "available_at": due.isoformat(timespec="seconds"),
+                            "current": item["status"], "required": "transfer" if transfer else "delayed",
+                            "practice_role": "transfer" if transfer else "practice",
+                            "purpose": "transfer" if transfer else "delayed",
+                            "professional_review_id": evidence["review_id"]}
         return result
 
     def mastery_practice(self, sid, spec, mastery=None):

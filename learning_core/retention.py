@@ -8,6 +8,7 @@ from uuid import uuid4
 
 from errors import ToolError
 import learning_clock
+from .disposition import is_blocked
 
 INTERVAL_DAYS = (1, 3, 7, 14, 30, 60)
 ALGORITHM = "interval-v1"
@@ -84,6 +85,7 @@ def change(db, ident, action, args):
             raise ToolError("E_CONFLICT", "已归档的记忆项不可编辑")
         revision = item["revision"] + 1
         _revision(db, ident, revision, args)
+        supersede(db, item)
         db.execute("UPDATE memory_item SET revision=? WHERE id=?", (revision, ident))
     elif action in ("pause", "resume", "archive", "promote"):
         transitions = {"pause": {"active": "paused"}, "resume": {"paused": "active"},
@@ -97,6 +99,8 @@ def change(db, ident, action, args):
             raise ToolError("E_SCHEMA", "保持期限应晚于现在")
         db.execute("UPDATE memory_item SET state=?, hold_until=COALESCE(?,hold_until) WHERE id=?",
                    (target, stamp(until) if until else None, ident))
+        if action == "archive":
+            supersede(db, item)
         if action == "promote":
             for direction in directions(item):
                 last = db.execute("SELECT id,submitted_at,verdict,assurance FROM recall_event WHERE item_id=? AND revision=? "
@@ -111,7 +115,9 @@ def change(db, ident, action, args):
         if (ident == other["id"] or "archived" in (state, other["state"]) or
                 any(_normalized(item[key]) != _normalized(other[key]) for key in ("front", "back", "kind"))):
             raise ToolError("E_CONFLICT", "可合并内容一致且未归档的记忆项")
-        db.execute("UPDATE memory_item SET state='archived', merged_into=? WHERE id=?", (ident, other["id"]))
+        supersede(db, item)
+        merge_schedule(db, item, other)
+        db.execute("UPDATE memory_item SET state='archived', merged_into=? WHERE id=?", (other["id"], ident))
     elif action == "defer":
         if state != "active":
             raise ToolError("E_CONFLICT", "请先启动长期保持")
@@ -120,6 +126,27 @@ def change(db, ident, action, args):
             raise ToolError("E_SCHEMA", "延后时间应晚于现在")
         db.execute("UPDATE memory_item SET snooze_until=? WHERE id=?", (stamp(due), ident))
     return summary(db, _read(db, ident))
+
+
+def supersede(db, item):
+    db.execute("UPDATE recall_event SET verdict='superseded',status='finished' WHERE item_id=? AND revision=? "
+               "AND (verdict='pending' OR status='open')", (item["id"], item["revision"]))
+
+
+def merge_schedule(db, duplicate, target):
+    """Keep event provenance and carry the earlier due date to the surviving card."""
+    if duplicate["state"] in ("active", "paused") and target["state"] == "quick":
+        db.execute("UPDATE memory_item SET state=?,hold_until=?,snooze_until=? WHERE id=?",
+                   (duplicate["state"], duplicate["hold_until"], duplicate["snooze_until"], target["id"]))
+    for direction in directions(target):
+        prior = schedule(db, duplicate, direction)
+        existing = schedule(db, target, direction)
+        if not prior or (existing and existing["due_at"] <= prior["due_at"]):
+            continue
+        db.execute("INSERT OR REPLACE INTO memory_schedule VALUES (?,?,?,?,?,?,?,?)",
+                   (target["id"], target["revision"], direction, prior["due_at"],
+                    min(prior["level"], existing["level"] if existing else prior["level"]),
+                    prior["last_at"], prior["last_event"], ALGORITHM))
 
 
 def schedule(db, item, direction):
@@ -133,7 +160,7 @@ def directions(item):
 
 def summary(db, item):
     result = {key: item[key] for key in ("id", "batch", "title", "revision", "front", "kind", "tag",
-                                          "source", "state", "hold_until", "merged_into")}
+                                          "source", "state", "hold_until", "snooze_until", "merged_into")}
     result["directions"] = [{"name": name, "due_at": (schedule(db, item, name) or {"due_at": None})["due_at"]}
                             for name in directions(item)]
     return result
@@ -148,15 +175,24 @@ def round_items(db, batch, mode):
     if mode == "long":
         return [item for item in due(db, now()) if not batch or item["batch"] == batch]
     candidates = []
+    current = now()
+    pending = pending_recall(db)
+    dispositions = memory_dispositions(db, current)
+    outcomes = {(row["item_id"], row["revision"], row["direction"]): row["verdict"] for row in db.execute(
+        "SELECT item_id,revision,direction,verdict FROM recall_event WHERE status='finished' "
+        "AND verdict NOT IN ('skipped','superseded') ORDER BY rowid")}
     for item in items(db, batch):
         if item["state"] not in ("quick", "active"):
             continue
         for direction in item["directions"]:
             name = direction["name"]
-            last = db.execute("SELECT verdict FROM recall_event WHERE item_id=? AND revision=? AND direction=? "
-                              "AND mode!='long' AND status='finished' ORDER BY rowid DESC LIMIT 1",
-                              (item["id"], item["revision"], name)).fetchone()
-            if mode == "missed" and (not last or last[0] != "miss"):
+            key = (item["id"], item["revision"], name)
+            if key in pending or f"memory:{item['id']}:{name}" in dispositions or (item["snooze_until"] or "") > stamp(current):
+                continue
+            last = outcomes.get(key)
+            if mode == "missed" and last != "miss":
+                continue
+            if mode == "reinforce" and last not in ("miss", "assisted", "inconclusive"):
                 continue
             candidates.append({"id": item["id"], "direction": name, "tag": item["tag"]})
     if mode == "test":
@@ -166,19 +202,34 @@ def round_items(db, batch, mode):
     return candidates
 
 
-def due(db, current):
+def pending_recall(db):
+    return {(row[0], row[1], row[2]) for row in db.execute(
+        "SELECT item_id,revision,direction FROM recall_event WHERE verdict='pending'")}
+
+
+def memory_dispositions(db, current):
+    return {row[0] for row in db.execute(
+        "SELECT id FROM study_agenda WHERE id LIKE 'memory:%' AND disposition IN ('skip','defer','pause') "
+        "AND (until IS NULL OR until>?)", (stamp(current),))}
+
+
+def due(db, current, *, include_disposition=False):
     time = stamp(current)
     result = []
+    pending = pending_recall(db)
+    dispositions = set() if include_disposition else memory_dispositions(db, current)
+    schedules = {(r["item_id"], r["revision"], r["direction"]): r for r in db.execute("SELECT * FROM memory_schedule")}
     sql = ("SELECT i.id,i.batch,i.title,i.revision,i.snooze_until,c.kind FROM memory_item i "
            "JOIN memory_content c ON c.item_id=i.id AND c.revision=i.revision "
            "WHERE i.state='active' AND (i.hold_until IS NULL OR i.hold_until>?) "
            "AND (i.snooze_until IS NULL OR i.snooze_until<=?)")
     for row in db.execute(sql, (time, time)):
         for direction in directions(row):
-            timing = schedule(db, row, direction)
-            if not timing or timing["due_at"] <= time:
+            key = (row["id"], row["revision"], direction)
+            timing = schedules.get(key)
+            if key not in pending and f"memory:{row['id']}:{direction}" not in dispositions and (not timing or timing["due_at"] <= time):
                 result.append({"id": row["id"], "direction": direction, "batch": row["batch"],
-                               "title": row["title"], "due_at": timing["due_at"] if timing else time})
+                               "title": row["title"], "due_at": timing["due_at"] if timing else time, "new": timing is None})
     return sorted(result, key=lambda row: row["due_at"])
 
 
@@ -188,22 +239,34 @@ def start(db, ident, direction, mode, timezone_offset):
         raise ToolError("E_CONFLICT", "当前记忆项不可回忆")
     current = now()
     slug = (ident, item["revision"], direction)
+    pending = db.execute("SELECT id FROM recall_event WHERE item_id=? AND revision=? AND direction=? "
+                         "AND verdict='pending' ORDER BY rowid LIMIT 1", slug).fetchone()
+    if pending:
+        return {"event_id": pending["id"], "status": "pending_review"}
+    require_available(db, item, direction, current)
     if mode == "long":
         timing = schedule(db, item, direction)
         if (item["state"] != "active" or (item["hold_until"] and item["hold_until"] <= stamp(current))
                 or (item["snooze_until"] and item["snooze_until"] > stamp(current))
                 or (timing and timing["due_at"] > stamp(current))):
             raise ToolError("E_CONFLICT", "记忆项还未到期或已停止")
-    previous = db.execute("SELECT id,assistance FROM recall_event WHERE item_id=? AND revision=? AND direction=? "
-                          "AND mode=? AND status='open'", (*slug, mode)).fetchone()
+    previous = db.execute("SELECT id,assistance,mode FROM recall_event WHERE item_id=? AND revision=? AND direction=? "
+                          "AND status='open' ORDER BY rowid LIMIT 1", slug).fetchone()
     if previous:
         event_id = previous["id"]
+        mode = previous["mode"]
     else:
         event_id = uuid4().hex
         db.execute("INSERT INTO recall_event (id,item_id,revision,direction,mode,started_at,timezone_offset) "
                    "VALUES (?,?,?,?,?,?,?)", (event_id, *slug, mode, stamp(current), timezone_offset))
     return {"event_id": event_id, "prompt": item["front" if direction == "forward" else "back"],
-            "assistance": previous["assistance"] if previous else "none"}
+            "mode": mode, "assistance": previous["assistance"] if previous else "none"}
+
+
+def require_available(db, item, direction, current):
+    time = stamp(current)
+    if (item["snooze_until"] or "") > time or is_blocked(db, f"memory:{item['id']}:{direction}", time):
+        raise ToolError("E_CONFLICT", "这项回忆已暂停或延后")
 
 
 def evidence(db, ident, action, args):
@@ -213,6 +276,10 @@ def evidence(db, ident, action, args):
     item = _read(db, event["item_id"])
     if event["status"] != "open" or item["revision"] != event["revision"] or item["state"] not in ("quick", "active"):
         raise ToolError("E_CONFLICT", "回忆已经提交或记忆项已更新")
+    require_available(db, item, event["direction"], now())
+    if db.execute("SELECT 1 FROM recall_event WHERE item_id=? AND revision=? AND direction=? AND verdict='pending'",
+                  (item["id"], item["revision"], event["direction"])).fetchone():
+        raise ToolError("E_CONFLICT", "此记忆项仍有待复核的作答")
     correct = item["back" if event["direction"] == "forward" else "front"]
     if action in ("hint", "reveal"):
         if action == "hint" and not item["hint"]:
@@ -246,44 +313,54 @@ def review_details(db, ident):
 
 def review(db, ident, verdict, reference="self_review"):
     event = db.execute("SELECT * FROM recall_event WHERE id=? AND verdict='pending'", (ident,)).fetchone()
-    if not event or _read(db, event["item_id"])["revision"] != event["revision"]:
+    item = _read(db, event["item_id"]) if event else None
+    if not item or item["state"] == "archived" or item["revision"] != event["revision"]:
         raise ToolError("E_CONFLICT", "回忆已复核或记忆内容已更新")
-    return _finish(db, event, verdict, event["answer"], reference)
+    return _finish(db, event, verdict, event["answer"], reference if verdict != "inconclusive" else "recorded")
 
 
 def _finish(db, event, verdict, answer, assurance, reveal=None):
     current = now()
+    submitted = parse_time(event["submitted_at"]) if event["submitted_at"] else current
     item = _read(db, event["item_id"])
     direction = event["direction"]
     last = schedule(db, item, direction)
     correct = verdict == "correct" and assurance != "self_review"
-    db.execute("UPDATE recall_event SET status='finished', verdict=?, answer=?, assurance=?, submitted_at=COALESCE(submitted_at,?) WHERE id=?",
-               (verdict, answer, assurance, stamp(current), event["id"]))
+    evaluated = stamp(current) if verdict != "pending" else None
+    db.execute("UPDATE recall_event SET status='finished', verdict=?, answer=?, assurance=?, submitted_at=?, evaluated_at=? "
+               "WHERE id=?", (verdict, answer, assurance, stamp(submitted), evaluated, event["id"]))
+    if verdict == "pending":
+        db.execute("UPDATE recall_event SET verdict='superseded',status='finished' "
+                   "WHERE item_id=? AND revision=? AND direction=? AND status='open'",
+                   (item["id"], item["revision"], direction))
     result = {"verdict": verdict, "assurance": assurance}
     if reveal is not None:
         result["answer"] = reveal
-    if event["mode"] != "long" or verdict in ("pending", "skipped") or item["state"] != "active":
+    if event["mode"] != "long" or verdict in ("pending", "skipped") or item["state"] not in ("active", "paused"):
         return result
     if last and last["last_event"] != event["id"] and last["due_at"] > stamp(parse_time(event["started_at"])):
         return result
     days = INTERVAL_DAYS[min(last["level"], len(INTERVAL_DAYS) - 1)] if correct and last else 1
     level = min((last["level"] if last else 0) + 1, len(INTERVAL_DAYS)) if correct else 0
     delay = timedelta(days=days) if correct else timedelta(minutes=15)
-    due_at = stamp(current + delay)
-    elapsed = (parse_time(event["started_at"]) - parse_time(last["last_at"])).total_seconds() if last else None
-    db.execute("UPDATE recall_event SET elapsed_s=? WHERE id=?", (elapsed, event["id"]))
+    due_at = stamp(submitted + delay)
+    previous = db.execute("SELECT submitted_at FROM recall_event WHERE id=?", (last["last_event"],)).fetchone() if last else None
+    elapsed = (submitted - parse_time(previous[0])).total_seconds() if previous and previous[0] else None
+    db.execute("UPDATE recall_event SET elapsed_s=?,scheduled_at=? WHERE id=?", (elapsed, stamp(current), event["id"]))
     db.execute("INSERT INTO memory_schedule VALUES (?,?,?,?,?,?,?,?) ON CONFLICT (item_id,revision,direction) "
                "DO UPDATE SET due_at=excluded.due_at, level=excluded.level,last_at=excluded.last_at,last_event=excluded.last_event",
-               (item["id"], item["revision"], direction, due_at, level, stamp(current), event["id"], ALGORITHM))
-    db.execute("UPDATE memory_item SET snooze_until=NULL WHERE id=?", (item["id"],))
+               (item["id"], item["revision"], direction, due_at, level, stamp(submitted), event["id"], ALGORITHM))
+    db.execute("UPDATE memory_item SET snooze_until=NULL WHERE id=? AND snooze_until<=?", (item["id"], stamp(current)))
     return {**result, "due_at": due_at, "algorithm": ALGORITHM}
 
 
 def statistics(db, batch):
-    filters = " WHERE item_id IN (SELECT id FROM memory_item WHERE batch=?)" if batch else ""
-    events = [dict(row) for row in db.execute("SELECT id,item_id,revision,direction,mode,verdict,assistance,elapsed_s,"
-                                            "assurance,submitted_at FROM recall_event" + filters + " ORDER BY rowid",
-                                            (batch,) if batch else ())]
+    ancestors = ("WITH RECURSIVE selected(id) AS (SELECT id FROM memory_item WHERE batch=? UNION "
+                 "SELECT i.id FROM memory_item i JOIN selected s ON i.merged_into=s.id) ") if batch else ""
+    filters = " WHERE item_id IN (SELECT id FROM selected)" if batch else ""
+    events = [dict(row) for row in db.execute(ancestors + "SELECT id,item_id,revision,direction,mode,verdict,assistance,elapsed_s,"
+                                            "assurance,started_at,submitted_at,evaluated_at,scheduled_at FROM recall_event" + filters
+                                            + " ORDER BY rowid", (batch,) if batch else ())]
     def rate(records):
         measured = [record for record in records if record["verdict"] in ("correct", "miss")
                     and record["assurance"] not in ("self_review", "recorded")]
@@ -292,11 +369,23 @@ def statistics(db, batch):
     cards = [card for card in items(db, batch) if card["state"] != "archived"]
     active = {card["id"]: card["revision"] for card in cards}
     present = [event for event in events if active.get(event["item_id"]) == event["revision"]]
-    covered = {event["item_id"] for event in present if event["verdict"] not in (None, "skipped")}
-    timed = [event for event in present if event["elapsed_s"] is not None]
+    covered = {event["item_id"] for event in present if event["verdict"] not in (None, "skipped", "superseded")}
+    timed = [event for event in present if event["elapsed_s"] is not None and event["scheduled_at"]]
+    first = {}
+    independent = set()
+    for event in present:
+        if event["verdict"] in ("correct", "miss") and event["assurance"] not in ("recorded", "self_review"):
+            independent.add(event["item_id"])
+            if event["mode"] != "long":
+                first.setdefault((event["item_id"], event["direction"]), event)
+    for event in events:
+        event["reviewable"] = active.get(event["item_id"]) == event["revision"] and event["verdict"] == "pending"
     return {"total": len(cards), "covered": len(covered), "uncovered": len(cards) - len(covered),
             "immediate": rate([event for event in present if event["mode"] != "long"]),
+            "first_recall": rate(first.values()), "independent_coverage": len(independent),
+            "legacy_timed_records": sum(event["elapsed_s"] is not None and not event["scheduled_at"] for event in present),
             "24h": rate([event for event in timed if 86400 <= event["elapsed_s"] < 604800]),
             "7d": rate([event for event in timed if 604800 <= event["elapsed_s"] < 2592000]),
-            "30d": rate([event for event in timed if event["elapsed_s"] >= 2592000]),
-            "predicted": None, "events": events[-300:]}
+            "30d": rate([event for event in timed if 2592000 <= event["elapsed_s"] < 7776000]),
+            "90d": rate([event for event in timed if event["elapsed_s"] >= 7776000]),
+            "predicted": None, "events": events[-300:], "pending_reviews": [event for event in events if event["reviewable"]]}

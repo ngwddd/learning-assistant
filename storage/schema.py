@@ -254,6 +254,19 @@ def migrate_main(conn):
     _migrate_manual_passes(conn)
     conn.executescript(WEB_DDL + PHASE4_DDL)
     with conn:
+        recall_columns = {row[1] for row in conn.execute("PRAGMA table_info(recall_event)")}
+        for column in ("evaluated_at", "scheduled_at"):
+            if column not in recall_columns:
+                conn.execute(f"ALTER TABLE recall_event ADD COLUMN {column} TEXT")
+        if "evaluated_at" not in recall_columns:
+            conn.execute("UPDATE recall_event SET evaluated_at=submitted_at WHERE assurance IN ('exact','recorded') "
+                         "AND verdict NOT IN ('pending','superseded')")
+            conn.execute("UPDATE recall_event SET verdict='superseded' WHERE verdict='pending' AND "
+                         "rowid NOT IN (SELECT MIN(rowid) FROM recall_event WHERE verdict='pending' "
+                         "GROUP BY item_id,revision,direction)")
+            conn.execute("UPDATE recall_event SET verdict='superseded' WHERE verdict='pending' AND NOT EXISTS "
+                         "(SELECT 1 FROM memory_item i WHERE i.id=recall_event.item_id "
+                         "AND i.revision=recall_event.revision AND i.state<>'archived')")
         conn.execute("INSERT OR IGNORE INTO memory_item (id,batch,title,revision,source,state,legacy_id) "
                      "SELECT 'legacy-'||id,'legacy','原记忆卡',1,'{\"origin\":\"legacy\"}','quick',id FROM web_memory WHERE trim(front)<>'' AND trim(back)<>''")
         conn.execute("INSERT OR IGNORE INTO memory_content SELECT i.id,1,c.front,c.back,'front_back','','' "

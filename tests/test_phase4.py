@@ -186,6 +186,8 @@ class Phase4Tests(TestCase):
             for card in expect(call, "memory/items", {"batch": batch})["items"]:
                 expect(call, "memory/change", {"id": card["id"], "action": "promote"})
             expect(call, "agenda/preferences", {"minutes": 30, "new_cards": 1})
+            exact = next(card for card in expect(call, "memory/items", {"batch": batch})["items"] if card["kind"] == "front_back")
+            expect(call, "agenda/change", {"task": f"memory:{exact['id']}:forward", "action": "resume", "priority": 9})
             first = expect(call, "agenda/today", {})["scheduled"]
             self.assertEqual(len(first), 1)
             item = first[0]

@@ -30,6 +30,11 @@ CREATE INDEX IF NOT EXISTS idx_practice_due ON practice_slot(state,due_at);
 CREATE TABLE IF NOT EXISTS practice_observation (
  id TEXT PRIMARY KEY, slot_id TEXT NOT NULL UNIQUE, occurred_at TEXT NOT NULL, body TEXT NOT NULL,
  FOREIGN KEY(slot_id) REFERENCES practice_slot(id));
+CREATE INDEX IF NOT EXISTS idx_recall_pending ON recall_event(item_id,revision,direction) WHERE verdict='pending';
+CREATE TABLE IF NOT EXISTS practice_cycle_change (
+ id TEXT PRIMARY KEY, cycle_id TEXT NOT NULL, created_at TEXT NOT NULL, previous_goal TEXT NOT NULL,
+ next_goal TEXT NOT NULL, replaced TEXT NOT NULL, added TEXT NOT NULL,
+ FOREIGN KEY(cycle_id) REFERENCES practice_cycle(id));
 CREATE TABLE IF NOT EXISTS study_agenda (
  id TEXT PRIMARY KEY, disposition TEXT NOT NULL, until TEXT, priority INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS study_preferences (
