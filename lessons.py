@@ -1,5 +1,6 @@
 """Read and render teaching material for the current learning path."""
 
+from storage.common import content_digest
 from teaching_policy import term_key
 
 
@@ -16,6 +17,7 @@ def lesson_view(spec, code, lesson):
     ids = set(lesson.get("resource_ids", []))
     node = next((item for item in spec.get("nodes", []) if item["code"] == code), {})
     view = {"node_code": code, "title": node.get("name", code), **lesson,
+            "content_digest": content_digest(lesson),
             "resources": [item for item in spec.get("resources", []) if item.get("id") in ids],
             "guideline_basis": spec.get("launch", {}).get("guideline_basis")}
     if "cards" in lesson:

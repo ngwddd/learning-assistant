@@ -11,19 +11,27 @@ WINDOWS = {"24h": (timedelta(hours=24), timedelta(hours=30)),
 OUTCOMES = {"correct", "incorrect", "partial", "insufficient"}
 
 
-def classify(record):
-    if record["outcome"] == "missing":
-        return "missing"
-    low, high = WINDOWS[record["window"]]
-    elapsed = record["tested_at"] - record["baseline_at"]
-    if not low <= elapsed <= high:
-        return "out_of_window"
+def exclusion_flags(record):
+    reasons = []
+    if record["tested_at"] is None:
+        reasons.append("missing")
+    else:
+        low, high = WINDOWS[record["window"]]
+        if not low <= record["tested_at"] - record["baseline_at"] <= high:
+            reasons.append("out_of_window")
     if record["exposure"] != "none_reported":
-        return {"additional": "additional_contact", "unknown": "unknown_contact"}[record["exposure"]]
+        reasons.append({"additional": "additional_contact", "unknown": "unknown_contact"}[record["exposure"]])
     if record["assisted"]:
-        return "assisted"
+        reasons.append("assisted")
     if not record["independent_review"]:
-        return "unreviewed"
+        reasons.append("unreviewed")
+    return reasons
+
+
+def classify(record):
+    reasons = exclusion_flags(record)
+    if reasons:
+        return reasons[0]
     if record["outcome"] in OUTCOMES:
         return record["outcome"]
     raise ValueError("Unknown outcome")
@@ -40,6 +48,8 @@ def main():
         actual = classify(record)
         if actual != case["expected"]:
             raise AssertionError((case["id"], case["expected"], actual))
+        if "flags" in case and exclusion_flags(record) != case["flags"]:
+            raise AssertionError((case["id"], case["flags"], exclusion_flags(record)))
         rows[record["window"]][actual] += 1
     print(json.dumps({"protocol": PROTOCOL, "data": "synthetic", "cases": len(cases),
                       "windows": rows}, indent=2))

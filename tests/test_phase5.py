@@ -144,6 +144,8 @@ class Phase5Test(TestCase):
                 store.judge_answer(task, "fail", "人工对照诊断题判据后确认未通过", human=True)
             [regraded] = expect(call, "learning/diagnostics", scope)["diagnostics"]
             self.assertEqual(regraded["result"], "fail")
+            self.assertEqual(regraded["attempts"][0]["id"], logged["attempt_id"])
+            self.assertEqual(regraded["attempts"][0]["revisions"], regraded["revisions"])
             self.assertEqual([revision["current"]["assurance"] for revision in regraded["revisions"]],
                              ["model_review", "human_review"])
             with closing(Store(Path(root) / "alpha")) as store, store.operation():
@@ -296,3 +298,24 @@ class Phase5Test(TestCase):
                              [(7200, "knowledge"), (31 * 86400 + 7200, "recall"), (7200, "material"), (7200, "lesson")])
             with closing(Store(Path(root) / "alpha")) as store, store.operation():
                 store.restore(store.snapshot()["snapshot"])
+
+    def test_lesson_acknowledgement_checks_the_rendered_version(self):
+        with TemporaryDirectory() as root, running(root, WebModel()) as call:
+            scope, _ = create(call)
+            args = {**scope, "node_code": "n01"}
+            start = expect(call, "learning/lesson", args)["lesson"]["content_digest"]
+            batch = expect(call, "memory/import", {**args, "title": "旧版讲解卡",
+                           "cards": [{"front": "题目", "back": "参考"}]})["batch"]
+            old, = expect(call, "memory/items", {"batch": batch})["items"]
+            self.assertEqual(old["source"]["lesson_digest"], start)
+            with closing(Store(Path(root) / "alpha")) as store, store.operation():
+                sid = scope["session_id"]
+                path = store.path_active(sid)
+                lesson = path["spec"]["lessons"]["n01"]
+                store.lesson_save(sid, path["id"], "n01", {**lesson, "explanation": "每一笔费用都先按类别分别记录，再核对金额。"})
+            current = expect(call, "learning/lesson", args)["lesson"]["content_digest"]
+            self.assertNotEqual(start, current)
+            expect(call, "learning/lesson", {**args, "completed": True, "content_digest": start}, expected=409)
+            expect(call, "learning/lesson", {**args, "completed": True, "content_digest": current})
+            with closing(Store(Path(root) / "alpha")) as store, store.operation():
+                self.assertFalse(store.main.execute("SELECT 1 FROM memory_contact WHERE item_id=?", (old["id"],)).fetchone())

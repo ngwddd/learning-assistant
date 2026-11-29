@@ -4,14 +4,17 @@ from argparse import ArgumentParser
 from contextlib import closing
 from datetime import timedelta
 from math import ceil
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from statistics import median
 import sys
 from tempfile import TemporaryDirectory
 from time import perf_counter
+import tracemalloc
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from learning_core import agenda, retention
+from learning_web.application import Application
 from store import Store
 
 
@@ -21,7 +24,12 @@ def benchmark(label, query, expected, repetitions):
         start = perf_counter()
         assert expected(query())
         samples.append((perf_counter() - start) * 1000)
+    report(label, samples)
+
+
+def report(label, samples):
     samples.sort()
+    repetitions = len(samples)
     p95 = samples[ceil(0.95 * repetitions) - 1]
     p99 = samples[ceil(0.99 * repetitions) - 1]
     print(f"{label}: n={repetitions}, P50 {median(samples):.1f} ms, P95 {p95:.1f} ms, P99 {p99:.1f} ms")
@@ -31,6 +39,8 @@ def main():
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("--events", type=int, default=50000)
     parser.add_argument("--repetitions", type=int, default=20)
+    parser.add_argument("--mixed", action="store_true", help="Include long, failed, assisted and pending recall, practice cycles and concurrent local API calls")
+    parser.add_argument("--allocations", action="store_true", help="Measure a separate Python allocation peak for statistics")
     arguments = parser.parse_args()
     if arguments.repetitions < 1:
         parser.error("--repetitions must be positive")
@@ -51,11 +61,72 @@ def main():
             db.executemany("INSERT INTO recall_event (id,item_id,started_at,submitted_at,evaluated_at,exposed_at,revision,"
                            "direction,mode,timezone_offset,status,verdict,assurance) "
                            "VALUES (?,?,?,?,?,?,1,'forward','quick',0,'finished','correct','exact')", events)
+            if arguments.mixed:
+                make_mixed(db, ids, timestamp, arguments.events)
         print(f"{size} cards; {arguments.events} historical synthetic recall events")
-        benchmark("due queue", lambda: retention.due(db, retention.now()), lambda rows: len(rows) == size, arguments.repetitions)
+        benchmark("due queue", lambda: retention.due(db, retention.now()), lambda rows: len(rows) == size - (8 if arguments.mixed else 0), arguments.repetitions)
         benchmark("daily agenda", lambda: agenda.today(store, 480),
-                  lambda data: len(data["scheduled"]) + len(data["remaining"]) == size, arguments.repetitions)
+                  lambda data: len(data["scheduled"]) + len(data["remaining"]) == size - (8 if arguments.mixed else 0), arguments.repetitions)
         benchmark("recall statistics", lambda: retention.statistics(db, batch), lambda data: data["total"] == size, arguments.repetitions)
+        if arguments.allocations:
+            tracemalloc.start()
+            retention.statistics(db, batch)
+            _, peak = tracemalloc.get_traced_memory()
+            tracemalloc.stop()
+            print(f"statistics Python allocations peak: {peak / (1024 * 1024):.2f} MiB")
+    if arguments.mixed:
+        exercise_concurrent_api(arguments.repetitions)
+
+
+def make_mixed(db, ids, timestamp, events):
+    segments = (
+        ("long", "correct", "exact", "none", 604800),
+        ("long", "miss", "exact", "none", 2592000),
+        ("quick", "assisted", "recorded", "hint", None),
+        ("test", "correct", "model_review", "none", None),
+    )
+    for index, (mode, verdict, assurance, assistance, interval) in enumerate(segments):
+        db.execute("UPDATE recall_event SET mode=?,verdict=?,assurance=?,assistance=?,retention_s=?,scheduled_at=? "
+                   "WHERE (rowid-1)%?=?", (mode, verdict, assurance, assistance, interval,
+                                           timestamp if interval else None, len(segments), index))
+    for index, ident in enumerate(ids[:8]):
+        db.execute("UPDATE memory_content SET kind='open' WHERE item_id=?", (ident,))
+        db.execute("INSERT INTO recall_event (id,item_id,revision,direction,mode,started_at,submitted_at,timezone_offset,status,"
+                   "verdict,answer) VALUES (?,?,1,'forward','long',?,?,0,'finished','pending','synthetic')",
+                   (f"pending-{index}", ident, timestamp, timestamp))
+    assert db.execute("SELECT COUNT(*) FROM recall_event").fetchone()[0] == events + 8
+
+
+def exercise_concurrent_api(repetitions):
+    with TemporaryDirectory(prefix="study-mixed-api-") as root:
+        app = Application(root)
+
+        def call(route, args, key=None):
+            return app.execute(route, args, key)[1]
+
+        for index in range(3):
+            call("goals/open", {"raw_goal": f"Local synthetic course {index}"}, f"setup-{index}")
+        upcoming = retention.stamp(retention.now() + timedelta(hours=1))
+        for index in range(3):
+            plan = call("practice/create", {"title": "Synthetic practice", "domain": "study",
+                        "goal": "Review a fictional written exercise",
+                        "tasks": [{"title": "Read the sample", "due_at": upcoming, "minutes": 5, "recovery": "Pause"}]},
+                        f"practice-{index}")
+            call("practice/confirm", {"cycle_id": plan["cycle_id"]}, f"confirm-{index}")
+
+        def exercise(index):
+            start = perf_counter()
+            if index % 2:
+                result = call("goals/open", {"raw_goal": f"Write {index}"}, f"sample-{index}")
+                assert result["session_id"]
+            else:
+                assert "scheduled" in call("agenda/today", {})
+            return index % 2, (perf_counter() - start) * 1000
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            samples = list(pool.map(exercise, range(repetitions * 2)))
+        for operation, label in ((0, "concurrent agenda read"), (1, "concurrent goal write")):
+            report(label, [elapsed for kind, elapsed in samples if kind == operation])
 
 
 if __name__ == "__main__":
