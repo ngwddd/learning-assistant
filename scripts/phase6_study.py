@@ -2,7 +2,7 @@
 
 from argparse import ArgumentParser
 from collections import Counter, defaultdict
-from datetime import datetime
+from datetime import datetime, timedelta
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -14,6 +14,8 @@ else:
     from verify_phase6_protocol import PROTOCOL, WINDOWS, classify, exclusion_flags
 
 RUBRICS = Path(__file__).resolve().parents[1] / "docs" / "phase6-pilot-rubrics-v2.json"
+LONGITUDINAL = "phase6-longitudinal-v2"
+STAGES = ("baseline", "immediate")
 DATA_TYPES = {"synthetic", "pilot_pseudonymous"}
 ARMS = {"control", "intervention"}
 
@@ -39,14 +41,53 @@ def unique(rows, label):
     return records
 
 
+def allocation(roster, seed):
+    """Replay a stratified allocation from a precommitted seed and roster."""
+    strata = defaultdict(list)
+    for row in roster:
+        if not isinstance(row.get("stratum"), str) or not row["stratum"].strip():
+            raise ValueError("Every participant requires a declared stratum")
+        strata[row["stratum"]].append(row["id"])
+    arms = {}
+    for stratum, members in strata.items():
+        order = sorted(members, key=lambda ident: digest([seed, stratum, ident]))
+        offset = int(digest([seed, stratum]), 16) % 2
+        for index, ident in enumerate(order):
+            arms[ident] = ("control", "intervention")[(index + offset) % 2]
+    return arms
+
+
+def validate_longitudinal(plan, rubrics, participants, slots):
+    design = plan["allocation"]
+    if (design["method"] != "stratified-hash-v1" or not design["stratification_basis"].strip()
+            or not re.fullmatch(r"[a-f0-9]{32}", design["seed"])):
+        raise ValueError("Record the allocation method, seed and stratification basis")
+    assigned = allocation(participants.values(), design["seed"])
+    if any(row["arm"] != assigned[ident] for ident, row in participants.items()):
+        raise ValueError("Group assignment differs from reproducible allocation")
+    minutes = plan["immediate_window_minutes"]
+    if type(minutes) is not int or not 0 < minutes < 1440:
+        raise ValueError("Freeze a positive immediate test window shorter than one day")
+    ids = [{"id": ident} for ident in slots]
+    for slot in slots.values():
+        forms = [rubrics["items"][slot[key]]["family"] for key in ("baseline_item", "immediate_item", "item")]
+        if len(set(forms)) != 1 or len({slot[k] for k in ("baseline_item", "immediate_item", "item")}) != 3:
+            raise ValueError("Use three distinct forms of the same skill family")
+        ids.extend({"id": slot[stage + "_id"]} for stage in STAGES)
+    if unique(ids, "blinded measurement").keys() & participants.keys():
+        raise ValueError("Measurement identifiers must be independent of learner identifiers")
+
+
 def freeze_plan(plan, rubrics):
-    if plan["protocol"] != PROTOCOL or plan["data"] not in DATA_TYPES:
+    if plan["protocol"] not in {PROTOCOL, LONGITUDINAL} or plan["data"] not in DATA_TYPES:
         raise ValueError("Unsupported study protocol or dataset")
     frozen = timestamp(plan["frozen_at"])
     participants = unique(plan["participants"], "planned participants")
     if not participants or any(row["arm"] not in ARMS for row in participants.values()):
         raise ValueError("The plan requires participants with valid arms")
     slots = unique(plan["slots"], "scheduled observations")
+    if plan["protocol"] == LONGITUDINAL:
+        validate_longitudinal(plan, rubrics, participants, slots)
     families = set()
     for slot in slots.values():
         item, baseline = (rubrics["items"][slot[key]] for key in ("item", "baseline_item"))
@@ -74,7 +115,7 @@ def seal_records(data, plan, rubrics, plan_digest):
 
 
 def prepare(data, rubrics, plan):
-    if data["protocol"] != PROTOCOL or data["data"] not in DATA_TYPES:
+    if data["protocol"] not in {PROTOCOL, LONGITUDINAL} or data["data"] not in DATA_TYPES:
         raise ValueError("Unsupported study protocol or dataset")
     participants = unique(data["participants"], "participants")
     reviewers = unique(data["reviewers"], "reviewers")
@@ -133,7 +174,49 @@ def prepare(data, rubrics, plan):
         cases[entry["id"]] = {**case, "packet": packet,
                               "baseline_at": baseline, "tested_at": tested,
                               "assisted": entry["assisted"], "exposure": entry["exposure"]}
+    if plan["protocol"] == LONGITUDINAL:
+        add_measurements(plan, rubrics, slots, observations, cases, reviewers.keys() | teachers)
     return cases, set(reviewers) - teachers
+
+
+def add_measurements(plan, rubrics, slots, observations, cases, staff):
+    for ident, slot in slots.items():
+        delayed = cases[ident]
+        sealed = delayed["sealed_at"]
+        entry = observations.get(ident, {})
+        prior = delayed.get("baseline_at")
+        if prior and prior + WINDOWS[slot["window"]][1] > timestamp(slot["window_closes_at"]):
+            raise ValueError("Frozen closing time must cover the full actual baseline window")
+        if delayed.get("tested_at") and delayed["tested_at"] > timestamp(slot["window_closes_at"]):
+            raise ValueError("Actual delayed observation exceeds the frozen deadline")
+        for stage in STAGES:
+            measurement = slot[stage + "_id"]
+            if measurement in staff:
+                raise ValueError("Blind measurement IDs cannot identify staff")
+            case = {"arm": delayed["arm"], "window": stage, "sealed_at": sealed, "pair": ident}
+            record = entry.get(stage)
+            if not record:
+                cases[measurement] = {**case, "status": delayed.get("status", "missing_record")}
+                continue
+            observed = timestamp(record["tested_at"])
+            if stage == "immediate":
+                ended = timestamp(entry["learning_ended_at"])
+                allowed = timedelta(minutes=plan["immediate_window_minutes"])
+                if not prior < ended <= observed <= ended + allowed:
+                    raise ValueError("Immediate test must follow study within the frozen interval")
+            if (stage == "baseline" and observed != prior
+                    or observed > sealed or stage == "immediate" and observed >= prior + WINDOWS[slot["window"]][0]
+                    or delayed.get("tested_at") and observed > delayed["tested_at"]):
+                raise ValueError("Baseline, immediate and delayed observations must follow their scheduled order")
+            if not record["answer"].strip() or type(record["assisted"]) is not bool:
+                raise ValueError("A stage requires an actual answer and an explicit assistance record")
+            item_id = slot[stage + "_item"]
+            item = rubrics["items"][item_id]
+            packet = {"id": measurement, "item": item_id, "rubric_version": rubrics["version"],
+                      "prompt": item["prompt"], "criteria": item["criteria"], "answer": record["answer"]}
+            packet["evidence_digest"] = digest(packet)
+            cases[measurement] = {**case, "tested_at": observed, "packet": packet, "assisted": record["assisted"]}
+        delayed["pair"] = ident
 
 
 def review_outcome(entry, rubric):
@@ -167,8 +250,11 @@ def summarize(cases, reviewers, reviews):
         if reviewer in votes:
             raise ValueError("Only one review per reviewer and observation")
         votes[reviewer] = (review_outcome(review, packet["criteria"]), tuple(sorted(review["checks"].items())))
+    paired = defaultdict(dict)
+    longitudinal = any("pair" in case for case in cases.values())
+    windows = (*STAGES, *WINDOWS) if longitudinal else WINDOWS
     groups = {arm: {window: {"scheduled": 0, "measured": 0, "outcomes": Counter(), "flags": Counter()}
-                    for window in WINDOWS} for arm in sorted(ARMS)}
+                    for window in windows} for arm in sorted(ARMS)}
     for ident, case in cases.items():
         summary = groups[case["arm"]][case["window"]]
         summary["scheduled"] += 1
@@ -180,26 +266,54 @@ def summarize(cases, reviewers, reviews):
         votes = set(assessed[ident].values())
         eligible = len(assessed[ident]) >= 2 and len(votes) == 1
         record = {**case, "independent_review": eligible, "outcome": next(iter(votes))[0] if eligible else "missing"}
-        flags = exclusion_flags(record)
+        if case["window"] in STAGES:
+            flags = []
+            if case["assisted"]:
+                flags.append("assisted")
+            if not eligible:
+                flags.append("unreviewed")
+        else:
+            flags = exclusion_flags(record)
         if len(votes) > 1:
             flags.append("review_disagreement")
         summary["measured"] += int(not flags)
-        summary["outcomes"][classify(record)] += 1
+        summary["outcomes"][flags[0] if flags else record["outcome"]] += 1
         summary["flags"].update(flags)
+        if longitudinal and not flags:
+            paired[case["pair"]][case["window"]] = record["outcome"]
+    if longitudinal:
+        for arm in groups.values():
+            for window in ("immediate", *WINDOWS):
+                arm[window]["paired_with_baseline"] = Counter()
+        for ident, grades in paired.items():
+            if "baseline" in grades:
+                for window in ("immediate", *WINDOWS):
+                    if window in grades:
+                        transitions = groups[cases[ident]["arm"]][window]["paired_with_baseline"]
+                        transitions[f"{grades['baseline']}->{grades[window]}"] += 1
     return groups
 
 
 def main():
     parser = ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=["freeze", "seal", "blind", "report"])
+    parser.add_argument("mode", choices=["allocate", "freeze", "seal", "blind", "report"])
     parser.add_argument("plan", type=Path, help="Private schedule fixed before the baseline")
     parser.add_argument("--records", type=Path, help="Private pseudonymous observations")
     parser.add_argument("--plan-digest", help="Digest copied from the pre-baseline freeze record")
     parser.add_argument("--records-digest", help="Digest copied from the pre-review seal record")
     args = parser.parse_args()
     plan = json.loads(args.plan.read_text(encoding="utf-8"))
-    rubrics = json.loads(RUBRICS.read_text(encoding="utf-8"))
-    if args.mode == "freeze":
+    rubric_file = RUBRICS.with_name("phase6-pilot-rubrics-v3.json") if plan["protocol"] == LONGITUDINAL else RUBRICS
+    rubrics = json.loads(rubric_file.read_text(encoding="utf-8"))
+    if args.mode == "allocate":
+        if plan["protocol"] != LONGITUDINAL:
+            parser.error("Allocation requires phase6-longitudinal-v2")
+        members = unique(plan["participants"], "participants")
+        for ident, arm in allocation(members.values(), plan["allocation"]["seed"]).items():
+            members[ident]["arm"] = arm
+        freeze_plan(plan, rubrics)
+        output = plan
+    elif args.mode == "freeze":
         output = {"plan_digest": freeze_plan(plan, rubrics)}
     else:
         if not args.records or not args.plan_digest:
@@ -217,7 +331,7 @@ def main():
                 output = sorted((case["packet"] for case in cases.values() if case.get("tested_at")),
                                 key=lambda row: row["id"])
             else:
-                output = {"protocol": PROTOCOL, "data": dataset["data"], "rubric_version": rubrics["version"],
+                output = {"protocol": plan["protocol"], "data": dataset["data"], "rubric_version": rubrics["version"],
                           "rubric_digest": digest(rubrics), "plan_digest": args.plan_digest, "records_digest": seal,
                           "arms": summarize(cases, reviewers, dataset.get("reviews", []))}
     print(json.dumps(output, ensure_ascii=False, indent=2))

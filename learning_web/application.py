@@ -3,6 +3,7 @@
 from contextlib import closing, contextmanager
 import json
 from pathlib import Path
+from threading import Lock
 from time import monotonic
 
 from domain_constants import TASK_KINDS
@@ -64,6 +65,7 @@ def _check(value, schema):
 class Application:
     def __init__(self, workspace, provider=None, *, call_limit=25, token_limit=250_000, prices=None):
         self.workspace = Path(workspace)
+        self._store_lock = Lock()
         self.model_lock = self.workspace / "data" / "web" / "model.lock"
         self.model_lock.parent.mkdir(parents=True, exist_ok=True)
         self.provider = provider
@@ -73,7 +75,7 @@ class Application:
 
     @contextmanager
     def store(self):
-        with closing(Store(self.workspace)) as store, store.operation():
+        with self._store_lock, closing(Store(self.workspace)) as store, store.operation():
             yield store
 
     def execute(self, route, args, key):
