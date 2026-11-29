@@ -108,14 +108,15 @@ async function materialLibrary(archived = false, beforeId) {
     () => materialLibrary(!archived)));
   for (const item of data.items) {
     actions(result, button(item.title + " · v" + item.revision + (item.archived ? " · 已归档" : ""),
-      async () => materialEditor(await api("library/detail", {id: item.id}))));
+      async () => materialEditor(await api("library/open", {id: item.id}))));
   }
   if (data.next) actions(result, button("下一页", () => materialLibrary(archived, data.next)));
 }
 
 function materialEditor(item) {
-  show(item ? item.title : "新增资料");
-  if (item?.archived) {
+  show(item ? (item.title || "未保存历史标题") + " · v" + item.revision : "新增资料");
+  const historical = item && item.revision !== item.current_revision;
+  if (item?.archived || historical) {
     result.append(node("p", item.content, "answer"));
   } else {
     const title = input("资料名称", result, field => {field.value = item?.title || ""; field.maxLength = 120;});
@@ -126,10 +127,23 @@ function materialEditor(item) {
       await materialLibrary();
     }));
   }
-  if (item) actions(result, button(item.archived ? "恢复资料" : "归档资料", async () => {
+  if (item) actions(result, button("从此版本制卡", () => memoryDesk(item.content,
+    {material_id: item.id, material_revision: item.revision})),
+    button("查看资料版本", () => materialVersions(item.id)));
+  if (item && !historical) actions(result, button(item.archived ? "恢复资料" : "归档资料", async () => {
     await api("library/archive", {id: item.id, archive: !item.archived});
     await materialLibrary();
   }));
+  actions(result, button("返回资料库", () => materialLibrary()));
+}
+
+async function materialVersions(id) {
+  const data = await api("library/versions", {id});
+  show("资料历史版本");
+  for (const entry of data.versions) {
+    actions(result, button("v" + entry.revision + " · " + (entry.title || "未保存历史标题"),
+      async () => materialEditor(await api("library/open", {id, revision: entry.revision}))));
+  }
   actions(result, button("返回资料库", () => materialLibrary()));
 }
 
@@ -163,6 +177,12 @@ async function diagnosticDesk(sid, code) {
     const labels = {ok: "通过", fail: "未通过", partial: "部分通过", undecidable: "待判定"};
     const state = labels[entry.result] || (entry.attempt_id ? "待判定" : "待作答");
     const panel = section("课程 v" + entry.target_version + " · " + entry.node_code + " · " + state);
+    for (const review of entry.revisions) {
+      const before = labels[review.previous.result] || review.previous.result;
+      const after = labels[review.current.result] || review.current.result;
+      const by = review.current.assurance === "human_review" ? "人工复核" : "模型复核";
+      panel.append(node("p", by + " · " + before + " → " + after + (review.current.reason ? " · " + review.current.reason : "")));
+    }
     actions(panel, button("查看源课程 v" + entry.source_version, () => openCourse(entry.source_course)));
     result.append(panel);
   }

@@ -11,7 +11,9 @@ REVISION = {"type": "integer", "minimum": 1}
 ROUTES = {
     "network/open": ({"id": ID}, ["id"]),
     "library/list": ({"include_archived": FLAG, "before_id": ID}, []),
-    "library/detail": ({"id": ID}, ["id"]),
+    "library/detail": ({"id": ID, "revision": REVISION}, ["id"]),
+    "library/open": ({"id": ID, "revision": REVISION}, ["id"]),
+    "library/versions": ({"id": ID}, ["id"]),
     "library/save": ({"id": ID, "base_revision": REVISION, "title": TITLE,
                        "content": {"type": "string", "maxLength": 3000, "pattern": r"\S"}}, ["title", "content"]),
     "library/archive": ({"id": ID, "archive": FLAG}, ["id", "archive"]),
@@ -25,7 +27,7 @@ ROUTES = {
     "network/course": ({"id": ID, "session_id": ID, "goal": {"type": "string", "maxLength": 3000, "pattern": r"\S"}}, ["id"]),
     "profile/abilities": ({"limit": LIMIT, "before_id": ID}, []),
 }
-READ_ONLY = {"network/list", "network/detail", "profile/abilities", "library/list", "library/detail",
+READ_ONLY = {"network/list", "network/detail", "profile/abilities", "library/list", "library/detail", "library/versions",
              "profile/preferences", "learning/diagnostics"}
 
 
@@ -35,7 +37,11 @@ def execute(store, route, args):
     if route == "library/list":
         return knowledge.library(store.main, args.get("include_archived", False), args.get("before_id"))
     if route == "library/detail":
-        return knowledge.read_material(store.main, args["id"])
+        return knowledge.read_material(store.main, args["id"], args.get("revision"))
+    if route == "library/open":
+        return knowledge.open_material(store.main, args["id"], args.get("revision"))
+    if route == "library/versions":
+        return {"versions": knowledge.material_versions(store.main, args["id"])}
     if route == "library/save":
         return knowledge.save_material(store.main, args)
     if route == "library/archive":

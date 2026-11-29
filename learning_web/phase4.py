@@ -18,7 +18,8 @@ TASKS = {"type": "array", "minItems": 1, "maxItems": 90, "items":
 ROUTES = {
     "memory/extract": ({"material": {"type": "string", "minLength": 1, "maxLength": 10000},
                         "count": {"type": "integer", "minimum": 1, "maximum": 50}}, ["material", "count"]),
-    "memory/import": ({**ANCHOR, "knowledge_id": ID, "title": ID, "material_label": ID, "cards":
+    "memory/import": ({**ANCHOR, "knowledge_id": ID, "material_id": ID,
+                       "material_revision": {"type": "integer", "minimum": 1}, "title": ID, "material_label": ID, "cards":
                        {"type": "array", "minItems": 1, "maxItems": 200, "items": CARD}}, ["title", "cards"]),
     "memory/items": ({"batch": ID}, []),
     "memory/change": ({"id": ID, "action": {"enum": ["edit", "pause", "resume", "archive", "promote", "merge", "defer"]},
@@ -67,6 +68,9 @@ def execute(store, route, args):
         if args.get("knowledge_id"):
             ref = knowledge.get(db, args["knowledge_id"])
             source.update(knowledge_id=ref["id"], reference_status="unverified_model")
+        if args.get("material_id"):
+            ref = knowledge.read_material(db, args["material_id"], args.get("material_revision"))
+            source.update(material_id=ref["id"], material_revision=ref["revision"], material_digest=ref["digest"])
         if args.get("material_label"):
             source["label"] = args["material_label"]
         return {"batch": retention.import_cards(db, args["cards"], args["title"], source)}

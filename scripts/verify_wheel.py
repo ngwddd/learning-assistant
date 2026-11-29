@@ -73,8 +73,14 @@ def main():
             request = Request(prefix + "/v1/goals/open", data=b'{"raw_goal":"Verify installed service"}',
                               headers={"Content-Type": "application/json", "Authorization": "Bearer " + token,
                                        "Idempotency-Key": "wheel-smoke-goal"})
-            with urlopen(request, timeout=10) as response:
-                assert response.status == 200 and json.load(response)["stage"] == "A"
+            # The first authenticated call creates and migrates a fresh workspace on disk.
+            with urlopen(request, timeout=45) as response:
+                result = json.load(response)
+                assert response.status == 200 and result["stage"] == "A"
+            state = Request(prefix + "/v1/learning/state", data=json.dumps({"session_id": result["session_id"]}).encode(),
+                            headers={"Content-Type": "application/json", "Authorization": "Bearer " + token})
+            with urlopen(state, timeout=30) as response:
+                assert response.status == 200 and json.load(response)["session_id"] == result["session_id"]
         finally:
             process.terminate()
             process.communicate(timeout=10)

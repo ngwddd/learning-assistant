@@ -8,7 +8,7 @@ from errors import ToolError
 from storage.common import _json, _load, content_digest, nid, now
 from .goals import open_goal
 from .requirements import need_session, require_current_plan
-from .retention import record_contact
+from .retention import record_contact, record_source_contact
 from . import domain
 
 
@@ -86,11 +86,8 @@ def open_note(db, ident):
     result = detail(db, ident)
     basis = result["note"]["memory_basis"]
     if basis:
-        record_contact(db, basis["memory_id"], basis["revision"])
-    for item, revision in db.execute(
-            "SELECT id,revision FROM memory_item WHERE json_extract(source,'$.knowledge_id')=? AND revision=1",
-            (ident,)):
-        record_contact(db, item, revision)
+        record_contact(db, basis["memory_id"], basis["revision"], "knowledge")
+    record_source_contact(db, "knowledge", knowledge_id=ident)
     return result
 
 
@@ -120,7 +117,8 @@ def save_material(db, args):
     else:
         ident, revision = nid("mat"), 1
         db.execute("INSERT INTO learner_material (id,title,revision) VALUES (?,?,?)", (ident, args["title"], revision))
-    db.execute("INSERT INTO learner_material_content VALUES (?,?,?,?)", (ident, revision, args["content"], digest))
+    db.execute("INSERT INTO learner_material_content (material_id,revision,content,digest,title) VALUES (?,?,?,?,?)",
+               (ident, revision, args["content"], digest, args["title"]))
     return {"id": ident, "revision": revision, "digest": digest}
 
 
@@ -132,14 +130,31 @@ def library(db, include_archived=False, before_id=None):
     return {"items": rows[:50], "next": rows[49]["id"] if len(rows) > 50 else None}
 
 
-def read_material(db, ident, *, for_planning=False):
-    row = db.execute("SELECT m.*,c.content,c.digest FROM learner_material m JOIN learner_material_content c "
-                     "ON c.material_id=m.id AND c.revision=m.revision WHERE m.id=?", (ident,)).fetchone()
+def read_material(db, ident, revision=None, *, for_planning=False):
+    row = db.execute("SELECT m.id,m.revision AS current_revision,m.archived,c.title AS saved_title,"
+                     "m.title AS current_title,c.revision,c.content,c.digest "
+                     "FROM learner_material m JOIN learner_material_content c ON c.material_id=m.id "
+                     "AND c.revision=COALESCE(?,m.revision) WHERE m.id=?", (revision, ident)).fetchone()
     if not row:
         raise ToolError("E_NOTFOUND", "资料不存在")
     if for_planning and row["archived"]:
         raise ToolError("E_CONFLICT", "引用资料已归档，请重新选择")
-    return dict(row)
+    data = dict(row)
+    data["title"] = data.pop("saved_title") or (data["current_title"] if data["revision"] == data["current_revision"] else None)
+    data.pop("current_title")
+    return data
+
+
+def material_versions(db, ident):
+    read_material(db, ident)
+    return [dict(row) for row in db.execute(
+        "SELECT revision,title,digest FROM learner_material_content WHERE material_id=? ORDER BY revision DESC", (ident,))]
+
+
+def open_material(db, ident, revision=None):
+    entry = read_material(db, ident, revision)
+    record_source_contact(db, "material", material_id=ident, material_revision=entry["revision"])
+    return entry
 
 
 def archive_material(db, ident, archive):
@@ -270,10 +285,20 @@ def reuse_candidates(store, sid, goal, target_nodes=()):
 
 def diagnostic_history(store, sid):
     need_session(store, sid)
-    return [dict(row) for row in store.main.execute(
+    rows = [dict(row) for row in store.main.execute(
         "SELECT t.id AS task_id,t.node_code,p.version AS target_version,s.session_id AS source_course,"
-        "s.version AS source_version,d.source_node,d.source_assurance,a.id AS attempt_id,a.result,a.evidence,a.hint_level "
+        "s.version AS source_version,d.source_node,d.source_assurance,d.source_digest,a.id AS attempt_id,a.result,a.evidence,a.hint_level,a.judge_reason "
         "FROM course_diagnostic d JOIN task t ON t.id=d.task_id JOIN path p ON p.id=d.target_path "
         "JOIN path s ON s.id=d.source_path LEFT JOIN attempt a ON a.id="
         "(SELECT i.id FROM attempt i WHERE i.task_id=t.id ORDER BY i.rowid DESC LIMIT 1) "
         "WHERE t.session_id=? ORDER BY d.rowid DESC LIMIT 50", (sid,))]
+    histories = {row["attempt_id"]: [] for row in rows if row["attempt_id"]}
+    for entry in store.main.execute("SELECT id,created_at,body FROM eval "
+                                    "WHERE session_id=? AND kind='judgment_revision' ORDER BY rowid", (sid,)):
+        review = _load(entry["body"], {})
+        if (attempt := review.get("attempt_id")) in histories:
+            histories[attempt].append({"id": entry["id"], "at": entry["created_at"], "previous": review["previous"],
+                                       "current": review["current"]})
+    for row in rows:
+        row["revisions"] = histories.get(row["attempt_id"], [])
+    return rows
