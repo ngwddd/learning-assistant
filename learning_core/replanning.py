@@ -18,8 +18,37 @@ from .requirements import need_session, require_current_plan
 
 def history(store, sid):
     need_session(store, sid)
-    return [dict(row) for row in store.main.execute(
-        "SELECT id AS path_id, version, status, created_at FROM path WHERE session_id=? ORDER BY version DESC", (sid,))]
+    result = []
+    for row in store.main.execute("SELECT id AS path_id,version,status,created_at,spec FROM path "
+                                  "WHERE session_id=? ORDER BY version DESC", (sid,)):
+        item = dict(row)
+        item["change"] = _load(item.pop("spec"), {}).get("launch", {}).get("replan", {})
+        result.append(item)
+    return result
+
+
+def compare_history(store, sid, older, newer):
+    need_session(store, sid)
+    def snapshot(version):
+        row = store.main.execute("SELECT id,spec,status FROM path WHERE session_id=? AND version=?",
+                                 (sid, version)).fetchone()
+        if not row:
+            raise ToolError("E_NOTFOUND", "课程版本不存在")
+        spec = _load(row["spec"], {})
+        return {"path_id": row["id"], "version": version, "state": row["status"],
+                "nodes": [{key: node[key] for key in ("code", "name", "band", "requires") if key in node}
+                          for node in spec["nodes"]],
+                "checks": {code: {"recorded_status": value.get("original_status", value["status"]),
+                                  "current_status": value["status"]}
+                           for code, value in store.checkpoint_results(sid, row["id"]).items()},
+                "change": spec.get("launch", {}).get("replan", {})}
+    left, right = snapshot(older), snapshot(newer)
+    previous = {node["code"]: node for node in left["nodes"]}
+    current = {node["code"]: node for node in right["nodes"]}
+    return {"older": left, "newer": right, "kept": sorted(code for code in previous.keys() & current.keys()
+                                                         if previous[code] == current[code]),
+            "changed": sorted(code for code in previous.keys() & current.keys() if previous[code] != current[code]),
+            "added": sorted(current.keys() - previous.keys()), "removed": sorted(previous.keys() - current.keys())}
 
 
 def waterline(store, sid):
@@ -177,7 +206,7 @@ def merge_replacement(store, sid, active, anchor, chosen, segment):
     return spec
 
 
-def prepare(store, sid, active, spec, *, reason, historical=False):
+def prepare(store, sid, active, spec, *, reason, historical=False, instruction=None):
     goal = store.goal_get(sid)
     spec = deepcopy(spec)
     current = active["spec"]
@@ -196,6 +225,8 @@ def prepare(store, sid, active, spec, *, reason, historical=False):
                                                 (band["gate"].get("retest_minutes") or 0) for band in spec["bands"])
     spec["launch"]["unbudgeted_checkpoints"] = [b["code"] for b in spec["bands"] if b["gate"].get("minutes") is None]
     spec["launch"]["replan"] = {"from_path_id": active["id"], "reason": reason}
+    if instruction:
+        spec["launch"]["replan"]["instruction"] = " ".join(instruction.split())[:500]
     spec["launch"].pop("digest", None)
     spec["launch"]["digest"] = sha256(_json(spec).encode()).hexdigest()
     before = {row["code"]: row for row in current["bands"]}

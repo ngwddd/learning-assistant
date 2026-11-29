@@ -121,18 +121,28 @@ async function memories() {
   if (!data.cards.length) list.append(node("li", "还没有卡片", "line-note"));
 }
 
-async function answer(question, parent = "") {
-  const data = await api("knowledge/answer", {question, ...(parent ? {parent} : {})});
+async function answer(question, context = {}) {
+  const data = await api("knowledge/answer", {question, ...context});
+  drawInquiry(question, data.answer, data.knowledge_id, data.followups);
+}
+
+function drawInquiry(question, response, knowledgeId, followups = []) {
   show(question);
-  result.append(node("p", data.answer, "answer"), node("p", "模型回答 · 来源未核验", "line-note"));
+  result.append(node("p", response, "answer"), node("p", "模型回答 · 来源未核验", "line-note"));
   const branch = section("继续探索");
-  actions(branch, ...data.followups.map(item => button(item, () => answer(item, question))));
+  const follow = node("input");
+  const label = node("label", "追问");
+  label.append(follow);
+  branch.append(label);
+  actions(branch, ...followups.map(item => button(item, () => answer(item, {parent_id: knowledgeId}))),
+    button("沿此分支追问", () => answer(follow.value.trim(), {parent_id: knowledgeId})));
   result.append(branch);
   actions(result, button("保存为记忆卡", async () => {
-    await api("memory/save", {front: question, back: data.answer});
-    await memories();
-    status.textContent = "卡片已保存。";
-  }), button("创建学习路径", () => newCourse(question)));
+    const saved = await api("memory/import", {title: question.slice(0, 80),
+      knowledge_id: knowledgeId, cards: [{front: question, back: response}]});
+    await memoryDesk("", {}, saved.batch);
+  }), button("创建学习路径", () => newCourse(question, knowledgeId)),
+  button("查看关联", () => knowledgeDetail(knowledgeId)));
 }
 
 async function workspaceKey(key) {
@@ -142,13 +152,13 @@ async function workspaceKey(key) {
   return namespace + ":" + key;
 }
 
-async function newCourse(goal) {
+async function newCourse(goal, knowledgeId) {
   if (!state.token) return api("goals/open", {raw_goal: goal});
   const storage = await workspaceKey("course");
   let job = JSON.parse(sessionStorage.getItem(storage) || "null");
-  if (job && job.goal !== goal) throw new Error("请先继续或放弃尚未发布的课程草案");
+  if (job && (job.goal !== goal || job.knowledgeId !== knowledgeId)) throw new Error("请先继续或放弃尚未发布的课程草案");
   if (!job) {
-    job = {id: crypto.randomUUID(), goal, materials: $("#materials").value.trim(), revision: 0};
+    job = {id: crypto.randomUUID(), goal, knowledgeId, materials: $("#materials").value.trim(), revision: 0};
     sessionStorage.setItem(storage, JSON.stringify(job));
   }
   await resumeJob(job, storage);
@@ -156,7 +166,9 @@ async function newCourse(goal) {
 
 async function resumeJob(job, storage) {
   const suffix = path => job.id + "-" + path;
-  const opened = await api("goals/open", {raw_goal: job.goal}, undefined, suffix("open"));
+  const opened = job.knowledgeId
+    ? await api("network/course", {id: job.knowledgeId, goal: job.goal}, undefined, suffix("open"))
+    : await api("goals/open", {raw_goal: job.goal}, undefined, suffix("open"));
   const sid = opened.session_id;
   state.session = sid;
   if (state.sessionKey) sessionStorage.setItem(state.sessionKey, sid);
@@ -396,8 +408,17 @@ function adjustment(bands, sid, pending, storage) {
   actions(block, button("查看路径历史", async () => {
     const data = await api("plans/history", {session_id: sid});
     const list = node("ul", "", "plain-list");
+    const version = data.versions.find(item => item.status === "active")?.version;
     for (const record of data.versions) {
       const item = node("li", "版本 " + record.version + (record.status === "active" ? " · 当前" : ""));
+      if (record.change?.instruction) item.append(node("p", record.change.instruction));
+      if (version) item.append(button(record.version === version ? "查看当前版本" : "与当前版本比较", async () => {
+        const difference = await api("plans/compare", {session_id: sid, older: record.version, newer: version});
+        const details = versionComparison(difference);
+        const previous = item.querySelector("section");
+        if (previous) previous.replaceWith(details);
+        else item.append(details);
+      }));
       if (record.status === "archived") item.append(button("预览恢复", async () => {
         const draft = await api("plans/restore_preview", {session_id: sid, version: record.version});
         sessionStorage.setItem(storage, JSON.stringify({draft}));
@@ -703,8 +724,14 @@ async function openCourse(sid, focusReview) {
   }
   const course = data.path.spec;
   if (focusReview && data.practice?.review_nodes?.includes(focusReview)) {
-    const deck = await api("learning/day", {session_id: sid});
-    const task = deck.tasks.find(row => row.node_code === focusReview && row.task_kind === "review");
+    const pending = (data.pending_judgments || []).filter(record => record.node_code === focusReview);
+    if (pending.length) {
+      pending.forEach(record => result.append(pendingBlock(record, sid)));
+      actions(result, button("查看完整课程", () => openCourse(sid)));
+      return;
+    }
+    const tasks = await api("learning/review_tasks", {session_id: sid, node_code: focusReview});
+    const task = tasks.tasks[0];
     if (task) {
       result.append(taskBlock(task, sid));
       actions(result, button("查看完整课程", () => openCourse(sid)));
@@ -737,10 +764,7 @@ async function openCourse(sid, focusReview) {
   for (const [code, evidence] of Object.entries(data.professional_retests || {})) {
     const unit = course.nodes.find(item => item.code === code);
     if (data.practice?.review_nodes?.includes(code)) {
-      actions(result, button("复测 " + (unit?.name || code), async () => {
-        await api("learning/next_exercise", {session_id: sid, node_code: code, review: true});
-        await openCourse(sid);
-      }));
+      actions(result, button("复测 " + (unit?.name || code), () => openCourse(sid, code)));
     } else if (new Date(evidence.retest_at) > new Date()) {
       result.append(node("p", (unit?.name || code) + "的专业复测从 " + new Date(evidence.retest_at).toLocaleString() + " 开始", "line-note"));
     }

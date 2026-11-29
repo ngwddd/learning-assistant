@@ -189,6 +189,7 @@ class LearningProgress:
             family = attempt["task_problem_context"].get("problem_family") or ""
             if family.startswith("professional_review:"):
                 profession_attempts.setdefault((node, family), []).append((attempt, grade))
+                continue
             if grade != "ok":
                 observed.pop(node, None)
                 identities.pop(node, None)
@@ -243,26 +244,37 @@ class LearningProgress:
                 baseline = datetime.fromisoformat(verified_at) + timedelta(days=1)
                 delay = min(baseline, delay) if delay else baseline
                 family = "professional_review:" + evidence["review_id"]
-                repeated, transferred = None, None
+                repeated, transferred, setback = None, None, None
                 for record, grade in profession_attempts.get((code, family), []):
                     when = datetime.fromisoformat(record["created_at"])
-                    if (when < baseline or record["hint_level"] or grade != "ok" or not has_observation(record.get("answer"))
-                            or record.get("evidence") not in ("judged", "human_review", "coach_judged")):
+                    if when < baseline or record.get("evidence") not in ("judged", "human_review", "coach_judged"):
+                        continue
+                    if grade != "ok":
+                        setback = record
+                        transferred = None
+                        if record["task_practice_role"] != "transfer":
+                            repeated = None
+                        continue
+                    if record["hint_level"] or not has_observation(record.get("answer")):
                         continue
                     context = record["task_problem_context"]
                     if record["task_practice_role"] != "transfer":
                         repeated = record
+                        transferred = None
+                        setback = None
                     elif (repeated and has_observation(context.get("transfer_criterion"))
                           and changed_context(context, [repeated["task_problem_context"]])):
                         transferred = record
+                        setback = None
                 if transferred:
                     status, outcome = "transfer", "passed"
-                elif repeated and status != "transfer":
-                    status, outcome = "delayed", "passed"
-                elif status == "unassessed":
-                    status, outcome = "initial", "professional_pass"
+                elif repeated:
+                    status, outcome = "delayed", "needs_practice" if setback else "passed"
+                else:
+                    status, outcome = "initial", "needs_practice" if setback else "professional_pass"
                 professional_state = {"type": "professional_review", "review_id": evidence["review_id"],
                                       "verified_at": verified_at, "retest_at": baseline.isoformat(timespec="seconds"),
+                                      "reassessment_attempt_id": (setback or {}).get("id"),
                                       "retest_attempt_id": (repeated or {}).get("id"),
                                       "transfer_attempt_id": (transferred or {}).get("id")}
             result[code] = {"status": status, "assessment_outcome": outcome,

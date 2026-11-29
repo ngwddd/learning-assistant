@@ -88,9 +88,11 @@ def today(store, offset):
         ready.append({**item, "priority": config["priority"] if config else 0})
     prefs = preferences(db)
     usage = db.execute(
-        "SELECT COUNT(*) AS recalled, COALESCE(SUM(NOT EXISTS(SELECT 1 FROM recall_event p "
-        "WHERE p.item_id=e.item_id AND p.revision=e.revision AND p.direction=e.direction AND p.mode='long' "
-        "AND p.status='finished' AND p.verdict NOT IN ('skipped','superseded') AND p.rowid<e.rowid)),0) AS introduced "
+        "SELECT COALESCE(SUM(COALESCE(e.introduced,NOT EXISTS(SELECT 1 FROM recall_event p "
+         "WHERE p.item_id=e.item_id AND p.revision=e.revision AND p.direction=e.direction "
+        "AND p.status='finished' AND (p.mode='long' AND p.verdict NOT IN ('skipped','superseded') "
+        "OR p.mode<>'long' AND p.verdict='correct' AND p.assurance IN ('exact','model_review')) "
+        "AND p.rowid<e.rowid))),0) AS introduced "
         "FROM recall_event e WHERE e.mode='long' AND e.status='finished' AND e.verdict NOT IN ('skipped','superseded') AND e.submitted_at>=?",
         (retention.stamp(begin),)).fetchone()
     practice_minutes = db.execute(
@@ -100,7 +102,12 @@ def today(store, offset):
         "SELECT COALESCE(SUM(CASE WHEN a.elapsed_s>0 THEN (a.elapsed_s+59)/60 ELSE 5 END),0) "
         "FROM attempt a JOIN task t ON t.id=a.task_id WHERE t.kind='review' AND a.created_at>=?",
         (begin.astimezone().replace(tzinfo=None).isoformat(timespec="seconds"),)).fetchone()[0]
-    spent = usage["recalled"] * memory_minutes + practice_minutes + course_minutes
+    recorded_recall = db.execute("SELECT COALESCE(SUM(CASE WHEN elapsed BETWEEN 1 AND 600 THEN elapsed ELSE 0 END),0), "
+                                 "SUM(CASE WHEN elapsed NOT BETWEEN 1 AND 600 THEN 1 ELSE 0 END) FROM "
+                                 "(SELECT strftime('%s',submitted_at)-strftime('%s',started_at) elapsed FROM recall_event "
+                                 "WHERE mode='long' AND verdict NOT IN ('skipped','superseded') AND submitted_at>=?)",
+                                 (retention.stamp(begin),)).fetchone()
+    spent = int((recorded_recall[0]+59)//60) + (recorded_recall[1] or 0) * memory_minutes + practice_minutes + course_minutes
     limit, new_left = max(0, prefs["minutes"] - spent), max(0, prefs["new_cards"] - usage["introduced"])
     selected, remaining = [], []
     for item in sorted(ready, key=lambda row: (-row["priority"], row["due_at"], row["id"])):
@@ -114,7 +121,8 @@ def today(store, offset):
     return {"date": local.date().isoformat(), "timezone_offset": offset, "scheduled": selected,
             "remaining": remaining, "deferred": deferred, "minutes": prefs["minutes"], "new_cards": prefs["new_cards"],
             "pending_memory_reviews": len(retention.pending_recall(db)),
-            "spent_minutes": spent, "load_minutes": sum(item["minutes"] for item in ready),
+            "spent_minutes": spent, "estimated_recall_minutes": (recorded_recall[1] or 0) * memory_minutes,
+            "measured_recall_seconds": recorded_recall[0], "load_minutes": sum(item["minutes"] for item in ready),
             "memory_due_within_7_days": len(retention.due(db, current + timedelta(days=7)))}
 
 

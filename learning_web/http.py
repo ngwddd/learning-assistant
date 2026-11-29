@@ -25,7 +25,7 @@ class LearningHTTPServer(ThreadingHTTPServer):
     block_on_close = True
 _ASSETS = {"/": ("index.html", "text/html"), "/app.css": ("app.css", "text/css"),
            "/app.js": ("app.js", "text/javascript"), "/requests.js": ("requests.js", "text/javascript"),
-           "/phase4.js": ("phase4.js", "text/javascript")}
+           "/phase4.js": ("phase4.js", "text/javascript"), "/phase5.js": ("phase5.js", "text/javascript")}
 
 
 def make_server(address, root, credentials, *, provider=None, origins=(), call_limit=25, token_limit=250_000,

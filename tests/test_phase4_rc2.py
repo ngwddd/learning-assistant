@@ -174,6 +174,7 @@ class Phase4RC2(TestCase):
 
             def complete(label):
                 task = post("learning/next_exercise", {**node, "review": True}, label)["task_id"]
+                self.assertEqual(post("learning/review_tasks", node)["tasks"][0]["id"], task)
                 result = post("learning/submit", {**scope, "task_id": task,
                               "answer": "取正整数阈值超过容忍误差的倒数，再验证后续各项都低于容忍误差。"},
                               label + "-answer")
@@ -188,3 +189,9 @@ class Phase4RC2(TestCase):
                 from coach import Coach
                 spec = store.path_active(sid)["spec"]
                 self.assertEqual(Coach(store).mastery(sid, spec)["n01"]["status"], "transfer")
+                transfer = next(row for row in store.attempts(sid) if row["task_practice_role"] == "transfer")
+                store.judge_answer(transfer["task_id"], "fail", "复核发现推导没有覆盖给定误差。", human=True)
+                lower = Coach(store).mastery(sid, spec)["n01"]
+                self.assertEqual((lower["status"], lower["assessment_outcome"]), ("delayed", "needs_practice"))
+                self.assertEqual(lower["professional_evidence"]["reassessment_attempt_id"], transfer["id"])
+            self.assertEqual(post("agenda/today", {})["scheduled"][0]["purpose"], "transfer")

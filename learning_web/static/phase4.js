@@ -25,9 +25,9 @@ function selection(label, host, options) {
   }, "select");
 }
 
-function cardLines(text) {
+function cardLines(text, defaultKind = "front_back") {
   return text.trim().split(/\r?\n/).filter(line => line.trim()).map(line => {
-    const [front, back, kind = "front_back", tag = "", hint = ""] = line.split("\t").map(value => value.trim());
+    const [front, back, kind = defaultKind, tag = "", hint = ""] = line.split("\t").map(value => value.trim());
     if (!front || !back) throw new Error("每行用 Tab 分隔问题和答案");
     return {front, back, kind, tag, hint};
   });
@@ -43,12 +43,13 @@ async function memoryDesk(seed = "", anchor = {}, batch) {
   const count = input("候选数量", panel, field => {field.type = "number"; field.min = "1"; field.max = "50"; field.value = "20";});
   const confirmation = input("待确认的卡片", panel, field => {field.rows = 5;
     field.placeholder = "每行：问题 [Tab] 答案 [Tab] 类型 [Tab] 分组 [Tab] 提示";}, "textarea");
+  const matching = selection("默认答案匹配", panel, [["front_back", "常规"], ["strict", "区分大小写和符号（标识符、公式）"]]);
   actions(panel, button("从资料提取候选卡", async () => {
     const reply = await api("memory/extract", {material: material.value.trim(), count: Number(count.value)});
     confirmation.value = reply.cards.map(card => [card.front, card.back, card.kind, card.tag, card.hint]
       .map(value => value.replace(/\s+/g, " ")).join("\t")).join("\n");
   }), button("确认导入", async () => {
-    const cards = cardLines(confirmation.value || material.value);
+    const cards = cardLines(confirmation.value || material.value, matching.value);
     const pack = await api("memory/import", {...anchor, material_label: title.value.trim(), title: title.value.trim(), cards});
     await memoryDesk("", anchor, pack.batch);
   }, true));
@@ -73,6 +74,8 @@ async function memoryDesk(seed = "", anchor = {}, batch) {
     const entry = node("details");
     entry.append(node("summary", card.front + (card.tag ? " · " + card.tag : "")));
     if (card.source.session_id) actions(entry, button("返回来源学习节点", () => openCourse(card.source.session_id)));
+    if (card.source.knowledge_id) actions(entry, button("查看原始知识", () => knowledgeDetail(card.source.knowledge_id)));
+    actions(entry, button("深化理解", () => answer("请用一个新例子解释：" + card.front, {memory_id: card.id})));
     const cardAction = (action, label, data = {}) => button(label, async () => {
       await api("memory/change", {id: card.id, action, ...data});
       await memoryDesk("", {}, current);
@@ -87,12 +90,15 @@ async function memoryDesk(seed = "", anchor = {}, batch) {
     if (card.state === "paused") actions(entry, cardAction("resume", "恢复"));
     const front = input("新问题", entry, field => {field.value = card.front;});
     const back = input("新答案", entry);
+    const kind = selection("记忆类型", entry, [["front_back", "常规"], ["strict", "严格匹配"], ["cloze", "填空"],
+      ["bidirectional", "双向"], ["open", "开放回忆"]]);
+    kind.value = card.kind;
     const duplicate = selection("并入的重复项", entry, [["", "选择"],
       ...items.items.filter(other => other.id !== card.id && other.state !== "archived")
         .map(other => [other.id, other.front])]);
     actions(entry, button("另存内容修订", async () => {
       await api("memory/change", {id: card.id, action: "edit", front: front.value, back: back.value,
-        kind: card.kind, tag: card.tag});
+        kind: kind.value, tag: card.tag});
       await memoryDesk("", {}, current);
     }), button("合并重复项", async () => {
       await api("memory/change", {id: card.id, action: "merge", other_id: duplicate.value});
@@ -114,6 +120,8 @@ async function memoryResults(batch) {
     result.append(node("p", label + " · " + (item.measured ? item.correct + " / " + item.measured : "暂无实测")));
   }
   result.append(node("p", "预测保持率 · 暂无估计", "line-note"));
+  if (data.merged_historical_events) result.append(node("p", "旧版本或合并来源的记录保留在历史，保持率按当前卡片计算。",
+    "line-note"));
   if (data.legacy_timed_records) result.append(node("p", "有 " + data.legacy_timed_records +
     " 条历史记录保留原间隔口径，未纳入当前保持率。", "line-note"));
   for (const event of data.pending_reviews) {
