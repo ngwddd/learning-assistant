@@ -165,6 +165,39 @@ def apply_comparison(result, comparison):
     result["comparison"] = decisions
     result["state"] = "conflict_review" if any(item["relation"] == "conflict" for item in decisions) else "provisional"
 
+def accumulate(previous, current):
+    """Merge current-path sources while keeping references stable for unchanged excerpts."""
+    from hashlib import sha256
+    if not previous or previous.get("historical") or current["depth"] == "R0":
+        return current
+    incoming = {}
+    for track, values in current["tracks"].items():
+        retained = {item.get("url", item["id"]): item for item in
+                    previous.get("tracks", {}).get(track, {}).get("sources", [])}
+        for item in values["sources"]:
+            key = item.get("url", item["id"])
+            old = retained.get(key)
+            # A failed read of an earlier source supersedes its old excerpt.
+            if old and all(old.get(name) == item.get(name) for name in ("locator", "excerpt", "status")):
+                ident = old["id"]
+            else:
+                fingerprint = repr([key, item.get("status"), item.get("excerpt"), item.get("locator")])
+                ident = track + "-" + sha256(fingerprint.encode()).hexdigest()[:12]
+            incoming[item["id"]] = ident
+            retained.pop(key, None)
+            retained[key] = {**item, "id": ident}
+        values["sources"] = list(retained.values())[-20:]
+    sources = {item["id"] for track in current["tracks"].values() for item in track["sources"]
+               if item["status"] == "direct_read"}
+    comparisons = [*previous.get("comparison", []),
+                   *({**entry, "source_ids": [incoming.get(key, key) for key in entry["source_ids"]]}
+                     for entry in current.get("comparison", []))]
+    current["comparison"] = [item for item in comparisons if set(item["source_ids"]) <= sources][-20:]
+    if any(item["relation"] == "conflict" for item in current["comparison"]):
+        current["state"] = "conflict_review"
+    return current
+
+
 def research(topic, domain, depth):
     """A fixed adapter receives only an explicitly entered public topic. Results are never model-attested."""
     if depth == "R0":

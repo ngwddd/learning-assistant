@@ -1,0 +1,141 @@
+"""Confirmed practice cycles and immutable observations."""
+
+import json
+from uuid import uuid4
+
+from errors import ToolError
+from .retention import now, parse_time, source, stamp
+
+
+def _row(db, table, ident):
+    result = db.execute(f"SELECT * FROM {table} WHERE id=?", (ident,)).fetchone()
+    if not result:
+        raise ToolError("E_NOTFOUND", "实践计划、周期或任务不存在")
+    return dict(result)
+
+
+def _slots(db, cycle, planned):
+    for task in planned:
+        date = parse_time(task["due_at"])
+        db.execute("INSERT INTO practice_slot VALUES (?,?,?,?,?,?,'planned')",
+                   (uuid4().hex, cycle, task["title"], stamp(date), task["minutes"], task["recovery"]))
+
+
+def _new_cycle(db, plan, ordinal, args):
+    cycle = uuid4().hex
+    db.execute("INSERT INTO practice_cycle VALUES (?,?,?,?,'candidate',NULL)", (cycle, plan, ordinal, args["goal"]))
+    _slots(db, cycle, args["tasks"])
+    return cycle
+
+
+def create(store, args):
+    db = store.main
+    source_id = source(store, args.get("session_id"), args.get("node_code"))
+    plan = uuid4().hex
+    db.execute("INSERT INTO practice_plan VALUES (?,?,?,?,'active')",
+               (plan, args["title"], args["domain"], json.dumps(source_id, ensure_ascii=False)))
+    return {"plan_id": plan, "cycle_id": _new_cycle(db, plan, 1, args)}
+
+
+def change_plan(db, args):
+    plan = _row(db, "practice_plan", args["plan_id"])
+    transitions = {"pause": ("active", "paused"), "resume": ("paused", "active"),
+                   "stop": (plan["state"], "stopped")}
+    expected, target = transitions[args["action"]]
+    if plan["state"] == "stopped" or plan["state"] != expected:
+        raise ToolError("E_CONFLICT", "当前计划状态不能执行此操作")
+    db.execute("UPDATE practice_plan SET state=? WHERE id=?", (target, plan["id"]))
+    return {"state": target}
+
+
+def inspect(db, plan_id=None):
+    if plan_id:
+        plans = [_row(db, "practice_plan", plan_id)]
+    else:
+        plans = [dict(row) for row in db.execute("SELECT * FROM practice_plan ORDER BY rowid DESC")]
+    for plan in plans:
+        plan["source"] = json.loads(plan["source"])
+        plan["cycles"] = [dict(row) for row in db.execute(
+            "SELECT * FROM practice_cycle WHERE plan_id=? ORDER BY ordinal", (plan["id"],))]
+        for cycle in plan["cycles"]:
+            cycle["tasks"] = []
+            for row in db.execute("SELECT s.*,o.body AS observed FROM practice_slot s LEFT JOIN practice_observation o "
+                                  "ON o.slot_id=s.id WHERE s.cycle_id=? ORDER BY s.due_at,s.rowid", (cycle["id"],)):
+                task = dict(row)
+                task["observation"] = json.loads(task.pop("observed") or "null")
+                cycle["tasks"].append(task)
+    return {"plans": plans}
+
+
+def confirm(db, ident):
+    cycle = _row(db, "practice_cycle", ident)
+    plan = _row(db, "practice_plan", cycle["plan_id"])
+    if cycle["state"] != "candidate" or plan["state"] != "active":
+        raise ToolError("E_CONFLICT", "仅能确认启动中的候选周期")
+    db.execute("UPDATE practice_cycle SET state='active' WHERE id=?", (ident,))
+    return {"cycle_id": ident, "state": "active"}
+
+
+def record(db, args):
+    slot = _row(db, "practice_slot", args["task_id"])
+    cycle = _row(db, "practice_cycle", slot["cycle_id"])
+    plan = _row(db, "practice_plan", cycle["plan_id"])
+    if (slot["state"] != "planned" or cycle["state"] != "active" or plan["state"] != "active"):
+        raise ToolError("E_CONFLICT", "任务尚未确认，或已经处理")
+    occurred = parse_time(args["occurred_at"]) if "occurred_at" in args else now()
+    if occurred > now():
+        raise ToolError("E_SCHEMA", "实际观察日期不能在未来")
+    if args["outcome"] == "completed" and (args.get("actual_minutes", 0) < 1 or not args.get("activity", "").strip()):
+        raise ToolError("E_SCHEMA", "完成后请记录实际活动与时长")
+    origin = args.get("origin", "user_report")
+    if origin == "external_observation" and not args.get("reference", "").strip():
+        raise ToolError("E_SCHEMA", "外部观测需要注明资料来源")
+    body = {"outcome": args["outcome"], "actual_minutes": args.get("actual_minutes"), "activity": args.get("activity"),
+            "fatigue": args.get("fatigue"), "recovery": args.get("recovery"), "performance": args.get("performance"),
+            "conditions": args.get("conditions"), "origin": origin, "reference": args.get("reference"),
+            "measurement_status": "reported" if args.get("performance") else "unknown"}
+    ident = uuid4().hex
+    db.execute("INSERT INTO practice_observation VALUES (?,?,?,?)",
+               (ident, slot["id"], stamp(occurred), json.dumps(body, ensure_ascii=False)))
+    db.execute("UPDATE practice_slot SET state=? WHERE id=?", (args["outcome"], slot["id"]))
+    return {"id": ident, **body}
+
+
+def close(db, args):
+    cycle = _row(db, "practice_cycle", args["cycle_id"])
+    plan = _row(db, "practice_plan", cycle["plan_id"])
+    if cycle["state"] != "active" or plan["state"] != "active":
+        raise ToolError("E_CONFLICT", "仅可复盘进行中的周期")
+    if db.execute("SELECT 1 FROM practice_slot WHERE cycle_id=? AND state='planned'", (cycle["id"],)).fetchone():
+        raise ToolError("E_CONFLICT", "请先完成或记录未完成的任务")
+    db.execute("UPDATE practice_cycle SET state='reviewed',feedback=? WHERE id=?", (args["feedback"], cycle["id"]))
+    return {"state": "reviewed"}
+
+
+def adjust(db, args):
+    cycle = _row(db, "practice_cycle", args["cycle_id"])
+    plan = _row(db, "practice_plan", cycle["plan_id"])
+    if cycle["state"] not in ("active", "reviewed", "candidate") or plan["state"] != "active":
+        raise ToolError("E_CONFLICT", "请先恢复实践计划")
+    latest = db.execute("SELECT MAX(ordinal) FROM practice_cycle WHERE plan_id=?", (plan["id"],)).fetchone()[0]
+    if cycle["ordinal"] != latest:
+        raise ToolError("E_CONFLICT", "请从最新周期调整未来任务")
+    if cycle["state"] == "reviewed":
+        return {"cycle_id": _new_cycle(db, plan["id"], latest + 1, args)}
+    selected = args.get("replace", [])
+    future = {row[0] for row in db.execute("SELECT id FROM practice_slot WHERE cycle_id=? AND state='planned'", (cycle["id"],))}
+    if not selected or len(set(selected)) != len(selected) or not set(selected) <= future:
+        raise ToolError("E_CONFLICT", "请选择仍未执行的待办")
+    for ident in selected:
+        db.execute("UPDATE practice_slot SET state='superseded' WHERE id=?", (ident,))
+    # Existing completed observations remain attached to their original task IDs.
+    db.execute("UPDATE practice_cycle SET goal=? WHERE id=?", (args["goal"], cycle["id"]))
+    _slots(db, cycle["id"], args["tasks"])
+    return {"cycle_id": cycle["id"], "replaced": selected}
+
+
+def due(db, time_limit):
+    return [dict(row) for row in db.execute(
+        "SELECT s.id,s.title,s.minutes,s.due_at,p.id AS plan_id FROM practice_slot s "
+        "JOIN practice_cycle c ON c.id=s.cycle_id JOIN practice_plan p ON p.id=c.plan_id "
+        "WHERE p.state='active' AND c.state='active' AND s.state='planned' AND s.due_at<=?", (time_limit,))]

@@ -65,6 +65,8 @@ def main():
                 assert "connect-src 'self'" in page.headers["Content-Security-Policy"]
             with urlopen(prefix + "/app.js", timeout=10) as script:
                 assert b"plans/apply_replan" in script.read()
+            with urlopen(prefix + "/phase4.js", timeout=10) as script:
+                assert b"agenda/today" in script.read()
             request = Request(prefix + "/v1/goals/open", data=b'{"raw_goal":"Verify installed service"}',
                               headers={"Content-Type": "application/json", "Authorization": "Bearer " + token,
                                        "Idempotency-Key": "wheel-smoke-goal"})

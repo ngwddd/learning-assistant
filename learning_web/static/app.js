@@ -600,6 +600,13 @@ function domainWorkbench(info, current, sid) {
     }));
     const path = node("div");
     block.append(path);
+    actions(block, button("按当前方法生成讲解", async () => {
+      const lesson = await api("domain/lesson", {session_id: sid, node_code: current});
+      const guidance = section("当前方法讲解");
+      guidance.append(node("p", lesson.explanation), node("p", lesson.example.prompt),
+        node("p", lesson.example.walkthrough));
+      path.replaceChildren(guidance);
+    }));
     const caseId = strategy.method === "proof" ? "alternating" : strategy.method === "code" ? "passing_scores" : null;
     if (caseId) actions(block, button("绑定匹配的独立案例", async () => {
       await api("domain/method", {session_id: sid, node_code: current, method: strategy.method, case_id: caseId});
@@ -707,10 +714,28 @@ async function openCourse(sid) {
     list.append(node("li", label + band.name));
   }
   result.append(list);
+  if (current) {
+    const anchor = {session_id: sid, node_code: current};
+    const unit = course.nodes.find(item => item.code === current);
+    actions(result, button("将当前节点加入记忆", () => memoryDesk(unit?.name || "", anchor)),
+      button("为当前节点安排实践", () => practiceDesk(anchor)));
+  }
+  for (const [code, evidence] of Object.entries(data.professional_retests || {})) {
+    const unit = course.nodes.find(item => item.code === code);
+    if (data.practice?.review_nodes?.includes(code)) {
+      actions(result, button("复测 " + (unit?.name || code), async () => {
+        await api("learning/next_exercise", {session_id: sid, node_code: code, review: true});
+        await openCourse(sid);
+      }));
+    } else if (new Date(evidence.retest_at) > new Date()) {
+      result.append(node("p", (unit?.name || code) + "的专业复测从 " + new Date(evidence.retest_at).toLocaleString() + " 开始", "line-note"));
+    }
+  }
   for (const pending of data.pending_judgments || []) result.append(pendingBlock(pending, sid));
   const gaps = data.mastery_gaps || {};
   const needsMastery = Object.keys(gaps).length > 0;
-  if ((data.practice ? data.practice.complete : data.stage === "G" || data.session?.stage === "G") && !needsMastery) {
+  const hasDueReviews = Boolean(data.practice?.review_nodes?.length);
+  if ((data.practice ? data.practice.complete : data.stage === "G" || data.session?.stage === "G") && !needsMastery && !hasDueReviews) {
     actions(result, button("查看结课", async () => {
       await api("learning/week", {session_id: sid});
       await api("learning/gate", {session_id: sid});
@@ -772,7 +797,7 @@ const modes = {
   answer: ["例如，二细和三细有什么区别？", "获取答案"],
   explore: ["想深入了解什么问题？", "开始探索"],
   learn: ["例如，我想学会用电子表格记录月度开支", "生成学习路径"],
-  memory: ["输入卡片问题，换一行填写答案", "保存卡片"]
+  memory: ["说说想记住什么，或粘贴复习资料", "打开记忆工作台"]
 };
 document.querySelectorAll("[data-mode]").forEach(control => control.addEventListener("click", () => {
   state.mode = control.dataset.mode;
@@ -801,17 +826,7 @@ $("#entry").addEventListener("submit", event => {
       return;
     }
     if (mode === "learn") return newCourse(content);
-    if (mode === "memory") {
-      const newline = content.indexOf("\n");
-      if (newline < 1 || !content.slice(newline).trim()) {
-        if (state.mode === "auto") return answer(content);
-        throw new Error("请在第一行填问题，再换一行填写答案");
-      }
-      await api("memory/save", {front: content.slice(0, newline), back: content.slice(newline).trim()});
-      await memories();
-      status.textContent = "卡片已保存。";
-      return;
-    }
+    if (mode === "memory") return memoryDesk(content);
     return answer(content);
   }, $("#go"));
 });

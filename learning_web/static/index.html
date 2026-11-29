@@ -7,6 +7,7 @@
 <link rel="stylesheet" href="/app.css">
 <script defer src="/requests.js"></script>
 <script defer src="/app.js"></script>
+<script defer src="/phase4.js"></script>
 </head>
 <body>
 <header class="site-header">
@@ -34,6 +35,14 @@
     <section id="result" aria-label="学习内容" class="result" hidden></section>
   </section>
   <aside class="sidebar" aria-label="学习记录">
+    <section>
+      <div class="section-heading"><h2>持续学习</h2></div>
+      <div class="study-links">
+        <button id="agenda" class="quiet" type="button">今日学习</button>
+        <button id="memory-desk" class="quiet" type="button">记忆工作台</button>
+        <button id="practice-desk" class="quiet" type="button">周期实践</button>
+      </div>
+    </section>
     <section>
       <div class="section-heading"><h2>最近学习</h2><button id="refresh" type="button" class="quiet">刷新</button></div>
       <ul id="recent" class="plain-list"></ul>
