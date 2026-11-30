@@ -9,6 +9,7 @@ from socket import create_connection
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
 import unittest
+from unittest.mock import patch
 
 from errors import ToolError
 from learning_web.application import Application
@@ -181,6 +182,11 @@ class Phase2Test(unittest.TestCase):
                                        "locator": "首行", "quote": contents}]})
             body = {**scope, "after_band": "B2", "band_codes": ["B3"], "instruction": "改成月度账单实战"}
             self.assertEqual(expect(call, "learning/sources", scope)["sources"][0]["status"], "current")
+            with patch("learning_core.planning_workflow.open_checked", side_effect=PermissionError("access denied")):
+                self.assertEqual(expect(call, "learning/sources", scope)["sources"][0]["status"], "historical")
+            self.assertEqual(expect(call, "learning/sources", scope)["sources"][0]["status"], "current")
+            with closing(Store(directory)) as store:
+                self.assertEqual(store.research_list(sid)[0]["sources"][0]["quote"], contents)
             draft = expect(call, "plans/replan", body)
             with closing(Store(directory)) as store:
                 store.set_pause(sid, "2099-01-01")
@@ -320,6 +326,9 @@ class Phase2Test(unittest.TestCase):
 
         with TemporaryDirectory() as root:
             token = "a" * 40
+            # This case times shutdown of an in-flight model, independently of first-run SQLite migration.
+            with closing(Store(Path(root) / "alpha")):
+                pass
             server = make_server(("127.0.0.1", 0), root, {"alpha": token}, provider=DelayedModel())
             acceptor = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02})
             acceptor.start()

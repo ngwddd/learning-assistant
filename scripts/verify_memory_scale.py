@@ -11,6 +11,7 @@ from threading import Lock
 from unittest.mock import patch
 from collections import Counter
 import secrets
+import shutil
 import sys
 from tempfile import TemporaryDirectory
 from time import perf_counter
@@ -47,7 +48,10 @@ def main():
     parser.add_argument("--mixed", action="store_true", help="Include long, failed, assisted and pending recall, practice cycles and concurrent local API calls")
     parser.add_argument("--workers", type=int, nargs="+", default=[2], choices=range(1, 65))
     parser.add_argument("--allocations", action="store_true", help="Measure a separate Python allocation peak for statistics")
+    parser.add_argument("--workspaces", type=int, default=1, help="Independent synthetic workspaces sharing one HTTP listener")
     arguments = parser.parse_args()
+    if not 1 <= arguments.workspaces <= 64:
+        parser.error("--workspaces must be between 1 and 64")
     if arguments.repetitions < 1:
         parser.error("--repetitions must be positive")
     if arguments.events < 0:
@@ -57,7 +61,7 @@ def main():
         workspace = Path(root) / "bench"
         measure_workspace(workspace, arguments, size)
         if arguments.mixed:
-            exercise_concurrent_api(workspace, arguments.repetitions, size, arguments.workers)
+            exercise_concurrent_api(workspace, arguments.repetitions, size, arguments.workers, arguments.workspaces)
 
 
 def measure_workspace(root, arguments, size):
@@ -115,7 +119,7 @@ def make_mixed(db, ids, timestamp, events):
     assert db.execute("SELECT COUNT(*) FROM recall_event").fetchone()[0] == events + 8
 
 
-def exercise_concurrent_api(root, repetitions, size, worker_counts):
+def exercise_concurrent_api(root, repetitions, size, worker_counts, workspace_count=1):
     app = Application(root)
 
     def call(route, args, key=None):
@@ -131,13 +135,20 @@ def exercise_concurrent_api(root, repetitions, size, worker_counts):
                     f"practice-{index}")
         call("practice/confirm", {"cycle_id": plan["cycle_id"]}, f"confirm-{index}")
 
+    roots = [root]
+    for index in range(1, workspace_count):
+        copy = root.with_name(f"bench-{index}")
+        shutil.copytree(root, copy)
+        roots.append(copy)
+    apps = [app] + [Application(directory) for directory in roots[1:]]
+    print(f"{workspace_count} independent workspace(s); each has the full fixture")
     def exercise(index, invoke, prefix):
         start = perf_counter()
         if index % 2:
-            result = invoke("goals/open", {"raw_goal": f"Write {index}"}, f"{prefix}-{index}")
+            result = invoke((index // 2) % workspace_count, "goals/open", {"raw_goal": f"Write {index}"}, f"{prefix}-{index}")
             assert result["session_id"]
         else:
-            agenda_result = invoke("agenda/today", {}, None)
+            agenda_result = invoke((index // 2) % workspace_count, "agenda/today", {}, None)
             assert agenda_result["pending_memory_reviews"] == 8
             assert len(agenda_result["scheduled"]) + len(agenda_result["remaining"]) >= size - 8
         return index % 2, (perf_counter() - start) * 1000
@@ -181,13 +192,15 @@ def exercise_concurrent_api(root, repetitions, size, worker_counts):
         return sum(failures.values())
 
     failures = 0
-    app.repository.lock = TimedLock()
-    token = secrets.token_urlsafe(32)
+    for application in apps:
+        application.repository.lock = TimedLock()
+    tokens = [secrets.token_urlsafe(32) for directory in roots]
+    credentials = {directory.name: token for directory, token in zip(roots, tokens)}
     for workers in worker_counts:
-        failures += measure("application", call, workers)
+        failures += measure("application", lambda i, route, args, key: apps[i].execute(route, args, key)[1], workers)
         with patch("storage.workspace.Lock", TimedLock):
-            failures += reboot(root.parent, {root.name: token}, lambda server: measure(
-                "HTTP", lambda route, args, key: request(server, token, route, args, key=key), workers))
+            failures += reboot(root.parent, credentials, lambda server: measure(
+                "HTTP", lambda i, route, args, key: request(server, tokens[i], route, args, key=key), workers))
     if failures:
         raise SystemExit(f"{failures} benchmark requests failed")
 

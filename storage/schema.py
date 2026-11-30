@@ -329,6 +329,14 @@ def migrate_main(conn):
                              (strongest, max(row[2] for row in records), records[0][0]))
                 conn.executemany("UPDATE recall_event SET status='finished',verdict='superseded' WHERE id=?",
                                  [(row[0],) for row in records[1:]])
+        import_legacy_cards(conn)
+
+
+def import_legacy_cards(conn):
+    """Older clients can add cards even after this schema has been initialized."""
+    if conn.execute("SELECT 1 FROM web_memory LIMIT 1").fetchone() is None:
+        return
+    with conn:
         conn.execute("INSERT OR IGNORE INTO memory_item (id,batch,title,revision,source,state,legacy_id) "
                      "SELECT 'legacy-'||id,'legacy','原记忆卡',1,'{\"origin\":\"legacy\"}','quick',id FROM web_memory WHERE trim(front)<>'' AND trim(back)<>''")
         conn.execute("INSERT OR IGNORE INTO memory_content SELECT i.id,1,c.front,c.back,'front_back','','' "

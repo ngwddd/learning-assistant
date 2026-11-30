@@ -9,8 +9,9 @@ class WorkspaceRepository:
     def __init__(self, workspace):
         self.workspace = workspace
         self.lock = Lock()
+        self._schemas = {}
 
     @contextmanager
     def open(self):
-        with self.lock, closing(Store(self.workspace)) as store, store.operation():
+        with self.lock, closing(Store(self.workspace, schema_cache=self._schemas)) as store, store.operation():
             yield store

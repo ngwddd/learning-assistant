@@ -68,10 +68,38 @@ def verify(tree_ref, version, *, same_schema):
         with client(destination) as mcp:
             assert mcp.ok("learning_state", {"session_id": active})["path"]["path_id"] == path_id
             assert mcp.ok("learning_state", {"session_id": completed})["graduation_validity"]["status"] == "valid"
+        if version == "0.1.9":
+            # Produce fresh snapshots with this checkout, then run the old interpreter entry points.
+            payload = subprocess.check_output([sys.executable, "-X", "utf8", "-c", BUILD_FIXTURE, str(root / "new-data")],
+                                              cwd=ROOT, encoding="utf8")
+            rollback = """
+import json, sys, shutil, sqlite3
+from contextlib import closing
+from pathlib import Path
+from store import Store
+from tests.test_golden_baseline import client, table_rows
+(active, path_id, completed, attempt_id, checkpoint_id), snapshots = json.load(sys.stdin)
+dest = Path(sys.argv[1])
+with closing(Store(dest)) as store, store.operation():
+    for scope, snapshot in zip(("main", "tpl"), snapshots):
+        src = Path(snapshot["path"])
+        shutil.copyfile(src, store.backup_dir / snapshot["snapshot"])
+        assert store.restore(snapshot["snapshot"])["scope"] == scope
+        with closing(sqlite3.connect(src)) as previous:
+            tables = store.table_names(scope)
+            assert table_rows(previous, tables) == table_rows(store.main if scope == "main" else store.tpl, tables)
+with client(dest) as mcp:
+    assert mcp.ok("learning_state", {"session_id": active})["path"]["path_id"] == path_id
+    assert mcp.ok("learning_state", {"session_id": completed})["graduation_validity"]["status"] == "valid"
+"""
+            subprocess.run([sys.executable, "-X", "utf8", "-c", rollback, str(root / "downgraded")],
+                           input=payload, cwd=source, encoding="utf8", check=True)
+            print("Current snapshots -> frozen 0.1.9: both databases and resumed courses verified")
         print(f"{version} frozen snapshots -> current engine: both databases and MCP state verified")
 
 
 if __name__ == "__main__":
+    verify("v0.1.9", "0.1.9", same_schema=True)
     verify("v0.1.8", "0.1.8", same_schema=True)
     verify(OLD_TREE, "0.0.5", same_schema=False)
     verify("dac8f193038d2febaa99b4095938b4cba2985bd7", "0.1.7", same_schema=True)

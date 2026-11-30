@@ -4,6 +4,7 @@ from contextlib import closing
 import json
 from pathlib import Path
 import secrets
+import shutil
 import sys
 from tempfile import TemporaryDirectory
 from threading import Thread
@@ -65,7 +66,32 @@ def main():
             recovery = store.restore(snapshot)["recovery_snapshot"]
             assert (store.backup_dir / recovery).is_file()
         check("after-restore")
-    print("PASS local rehearsal: restart, workspace isolation, snapshot recovery and pre-restore backup")
+
+        # Exercise the operator's two-database export on disposable records while the service is stopped.
+        with TemporaryDirectory(prefix="study-test-export-", dir=root) as export:
+            alpha = root / "alpha"
+            attachment = alpha / "lesson.txt"
+            attachment.write_text("synthetic lesson", encoding="utf8")
+            with closing(Store(alpha)) as store, store.operation():
+                for scope in ("main", "tpl"):
+                    artifact = store.snapshot(scope)
+                    shutil.copyfile(artifact["path"], Path(export) / artifact["snapshot"])
+                shutil.copyfile(attachment, Path(export) / attachment.name)
+            with TemporaryDirectory(prefix="study-verify-import-", dir=root) as restored:
+                with closing(Store(restored)) as store, store.operation():
+                    for snapshot_file in Path(export).glob("*.db"):
+                        shutil.copyfile(snapshot_file, store.backup_dir / snapshot_file.name)
+                        store.restore(snapshot_file.name)
+                    assert store.get_session(receipt["before"])
+                    assert not store.get_session(receipt["peer"])
+                assert (Path(export) / attachment.name).read_text(encoding="utf8") == "synthetic lesson"
+            # The only deletion target is this test's own synthetic tenant and its snapshots.
+            shutil.rmtree(alpha)
+            assert not alpha.exists()
+            with closing(Store(root / "beta")) as peer:
+                assert peer.get_session(receipt["peer"])
+        assert not Path(export).exists()
+    print("PASS local rehearsal: restart, workspace isolation, snapshot recovery pre-restore backup, synthetic export and scoped deletion")
 
 
 if __name__ == "__main__":

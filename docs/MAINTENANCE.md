@@ -16,3 +16,9 @@
 The monthly workflow publishes machine-readable inventories, coverage and benchmark output. The maintainer compares runs and records decisions on the PR or a tracking issue. Quarterly sign-off requires an independent reviewer, actual outcomes and follow-up owners. Human retention and hosted recovery retain their own release gates.
 
 [试点审核](PHASE-6-PILOT.md) · [远端演练](PHASE-7-REHEARSAL.md) · [兼容入口生命周期](architecture/compatibility.md)
+
+## 0.2 日常维护 / Routine maintenance
+
+CI 输出 Python 限定名称的静态调用候选、SQL 表达式摘要以及 JavaScript/CSS 清单。动态属性、闭包和选择器须人工复核。即使数量不变，修改 Core 的 SQL 参数表达式也需要更新摘要并核对行为测试；表达式引用外部变量时仍需检查其定义。覆盖率门槛现覆盖记忆、重规划和备份恢复。Windows 对运行中断线执行十次回归，保留每次 CI 尝试的原始结果。
+
+Run `npm ci --prefix scripts/web-audit --ignore-scripts` and `node scripts/web-audit/inventory.mjs maintenance-web.json` for the front-end inventory. The runtime has no npm dependency. For tenant capacity comparisons, use the memory benchmark with `--workspaces 4 --mixed --workers 10`; each tenant starts with its own copy of the complete synthetic dataset.
