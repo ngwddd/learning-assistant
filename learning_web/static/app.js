@@ -46,6 +46,9 @@ async function api(path, data = {}, signal, logicalId) {
     throw new Error("请先连接工作区");
   }
   const {token, workspace} = state;
+  const authorization = token.startsWith("basic:")
+    ? {"X-Study-Workspace": token.slice(6)}
+    : {"Authorization": "Bearer " + token};
   const handle = await requestKey(path, data, token, logicalId);
   workspace.signal.throwIfAborted();
   const request = new AbortController();
@@ -57,7 +60,7 @@ async function api(path, data = {}, signal, logicalId) {
   try {
     response = await fetch("/v1/" + path, {
       method: "POST", body: JSON.stringify(data), signal: request.signal,
-      headers: {"Content-Type": "application/json", "Authorization": "Bearer " + token,
+      headers: {"Content-Type": "application/json", ...authorization,
         ...(handle.key ? {"Idempotency-Key": handle.key} : {})}
     });
     payload = await response.json();
@@ -68,6 +71,7 @@ async function api(path, data = {}, signal, logicalId) {
   }
   if (response.status === 401) {
     if (state.token !== token) throw new Error("工作区已切换，请重新操作");
+    if (token.startsWith("basic:")) throw new Error("请重新打开网站并登录工作区");
     resetWorkspace("");
     $("#access-dialog").showModal();
     throw new Error("工作区令牌不可用");
@@ -912,7 +916,7 @@ function resetWorkspace(token) {
   state.token = token;
   state.session = null;
   state.sessionKey = null;
-  if (token) sessionStorage.setItem("study-access", token);
+  if (token && !token.startsWith("basic:")) sessionStorage.setItem("study-access", token);
   else sessionStorage.removeItem("study-access");
   sessionStorage.removeItem("study-session");
   result.replaceChildren();
@@ -948,7 +952,19 @@ async function restoreWorkspace() {
   const sid = sessionStorage.getItem(state.sessionKey);
   if (sid) await openCourse(sid);
 }
-if (state.token) perform(restoreWorkspace);
+async function connectOnLoad() {
+  const response = await fetch("/v1/auth/workspace", {headers: {"X-Study-Bootstrap": "1"}});
+  if (response.status === 200) {
+    const {workspace} = await response.json();
+    resetWorkspace("basic:" + workspace);
+    $("#connect").hidden = true;
+  } else if (response.status !== 204) {
+    resetWorkspace("");
+    throw new Error("工作区连接失败，请刷新后重试");
+  }
+  if (state.token) await perform(restoreWorkspace);
+}
+connectOnLoad().catch(error => { status.textContent = error.message; });
 
 function theme(value) {
   document.documentElement.dataset.theme = value;

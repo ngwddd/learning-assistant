@@ -8,6 +8,7 @@ from base64 import b64decode
 from binascii import Error as Base64Error
 from decimal import Decimal, InvalidOperation
 import logging
+from hashlib import pbkdf2_hmac
 from hmac import compare_digest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -27,6 +28,7 @@ from learning_services.application import Application, error_response
 from learning_ai.provider import DeepSeekResponses, OpenAIResponses
 
 _MAX_BODY = 65536
+_PASSWORD_ROUNDS = 600_000
 _LOG = logging.getLogger(__name__)
 
 
@@ -62,13 +64,29 @@ _ASSETS = {"/": ("index.html", "text/html"), "/app.css": ("app.css", "text/css")
 
 def make_server(address, root, credentials, *, provider=None, origins=(), call_limit=25, token_limit=250_000,
                 prices=None, tls_context=None, requests_per_minute=0,
-                preauth_per_minute=0, max_connections=0, check_storage=False, private_ui=False):
-    if (not isinstance(credentials, dict) or not credentials or
+                preauth_per_minute=0, max_connections=0, check_storage=False, private_ui=False,
+                password_hashes=None):
+    password_hashes = {} if password_hashes is None else password_hashes
+    if (not isinstance(credentials, dict) or not isinstance(password_hashes, dict) or
+            not (credentials or password_hashes) or credentials.keys() & password_hashes.keys() or
             any(not isinstance(name, str) or not name.isascii() or not name.replace("-", "").isalnum()
-                or not isinstance(token, str) or not token.isascii() or len(token) < 32
-                or any(ch.isspace() for ch in token) for name, token in credentials.items()) or
+                for name in (*credentials, *password_hashes)) or
+            any(not isinstance(token, str) or not token.isascii() or len(token) < 32
+                or any(ch.isspace() for ch in token) for token in credentials.values()) or
             len(set(credentials.values())) != len(credentials)):
         raise ValueError("工作区需要独立的高熵 ASCII 访问令牌和字母数字名称")
+    if password_hashes and not private_ui:
+        raise ValueError("工作区密码登录需要启用私有页面")
+    passwords = {}
+    for name, encoded in password_hashes.items():
+        try:
+            salt_hex, digest_hex = encoded.split("$")
+            salt, digest = bytes.fromhex(salt_hex), bytes.fromhex(digest_hex)
+            if len(salt) != 16 or len(digest) != 32:
+                raise ValueError
+        except (AttributeError, ValueError):
+            raise ValueError("工作区密码需要 16 字节盐和 32 字节 PBKDF2 哈希") from None
+        passwords[name] = salt, digest
     if min(requests_per_minute, preauth_per_minute, max_connections) < 0:
         raise ValueError("请求频率限制不能为负数")
     limit_lock = Lock()
@@ -86,16 +104,16 @@ def make_server(address, root, credentials, *, provider=None, origins=(), call_l
             return allowed
 
     root = Path(root).resolve()
-    workspaces = {name: (root / name).resolve() for name in credentials}
+    workspaces = {name: (root / name).resolve() for name in (*credentials, *passwords)}
     if len(set(workspaces.values())) != len(workspaces) or any(path.parent != root for path in workspaces.values()):
         raise ValueError("工作区必须是根目录下互相独立的目录")
     if provider and any((path / ISOLATED_MARKER).exists() for path in workspaces.values()):
         raise ValueError("Archive recovery workspaces must run without a model provider")
-    applications = [(token, Application(workspaces[name], provider, call_limit=call_limit, token_limit=token_limit, prices=prices))
-                    for name, token in credentials.items()]
+    applications = {name: Application(path, provider, call_limit=call_limit, token_limit=token_limit, prices=prices)
+                    for name, path in workspaces.items()}
 
     if check_storage:
-        for _, app in applications:
+        for app in applications.values():
             with app.store():
                 pass
 
@@ -155,19 +173,39 @@ def make_server(address, root, credentials, *, provider=None, origins=(), call_l
                 except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                     pass
 
-        def _allows_page(self):
+        def _basic_workspace(self):
             scheme, _, value = self.headers.get("Authorization", "").partition(" ")
-            if scheme.lower() != "basic" or not value:
-                return False
+            if scheme.lower() != "basic" or not 1 <= len(value) <= 1024:
+                return None
             try:
-                raw = b64decode(value, validate=True)
-            except (Base64Error, ValueError):
-                return False
-            return any(compare_digest(raw, f"{name}:{token}".encode("ascii"))
-                       for name, token in credentials.items())
+                name_bytes, _, secret = b64decode(value, validate=True).partition(b":")
+                name = name_bytes.decode("ascii")
+            except (Base64Error, ValueError, UnicodeError):
+                return None
+            if not secret:
+                return None
+            if name in passwords and take_request(("password", name), 40):
+                salt, digest = passwords[name]
+                if compare_digest(pbkdf2_hmac("sha256", secret, salt, _PASSWORD_ROUNDS), digest):
+                    return name
+            if name in credentials and compare_digest(secret, credentials[name].encode("ascii")):
+                return name
+            return None
 
         def do_GET(self):
             path = self.path.partition("?")[0]
+            if path == "/v1/auth/workspace":
+                if not passwords:
+                    return self._response(204)
+                origin = self.headers.get("Origin")
+                if self.headers.get("X-Study-Bootstrap") != "1" or (origin and not self._origin_allowed(origin)):
+                    return self._response(403, {"code": "E_ORIGIN"})
+                if not take_request(None, preauth_per_minute):
+                    return self._response(429, {"code": "E_RATE_LIMIT"})
+                name = self._basic_workspace()
+                if name is None:
+                    return self._response(401, {"code": "E_AUTH"})
+                return self._response(200, {"workspace": name}) if name in passwords else self._response(204)
             if path == "/healthz":
                 return self._response(200, {"ok": True})
             if path == "/readyz":
@@ -186,7 +224,7 @@ def make_server(address, root, credentials, *, provider=None, origins=(), call_l
             if private_ui or path == "/versionz":
                 if not take_request(None, preauth_per_minute):
                     return self._response(429, {"code": "E_RATE_LIMIT"})
-                if not self._allows_page():
+                if not self._basic_workspace():
                     self.send_response(401)
                     self.send_header("WWW-Authenticate", 'Basic realm="Learning Assistant", charset="UTF-8"')
                     self.send_header("Cache-Control", "no-store")
@@ -243,10 +281,15 @@ def make_server(address, root, credentials, *, provider=None, origins=(), call_l
                 return self._reject_post(403, "E_ORIGIN")
             if not take_request(None, preauth_per_minute):
                 return self._reject_post(429, "E_RATE_LIMIT", retry_after_s=max(1, (60 + preauth_per_minute - 1) // preauth_per_minute))
-            supplied = self.headers.get("Authorization", "").removeprefix("Bearer ")
-            if supplied == self.headers.get("Authorization", "") or not supplied.isascii():
-                return self._reject_post(401, "E_AUTH")
-            app = next((app for token, app in applications if compare_digest(supplied, token)), None)
+            scheme, _, supplied = self.headers.get("Authorization", "").partition(" ")
+            name = None
+            if scheme == "Bearer" and supplied.isascii():
+                name = next((name for name, token in credentials.items() if compare_digest(supplied, token)), None)
+            elif scheme.lower() == "basic" and origin and self.headers.get("X-Study-Workspace") in passwords:
+                authenticated = self._basic_workspace()
+                if authenticated == self.headers.get("X-Study-Workspace"):
+                    name = authenticated
+            app = applications.get(name)
             if app is None:
                 return self._reject_post(401, "E_AUTH")
             if not take_request(app, requests_per_minute):
@@ -350,6 +393,7 @@ def main(argv=None):
         parser.error(f"使用 {args.provider} 时需配置 {selected}_MODEL")
     try:
         clients = json.loads(os.environ.get("STUDY_WEB_CLIENTS", "{}"))
+        password_hashes = json.loads(os.environ.get("STUDY_WEB_PASSWORDS", "{}"))
         adapter = DeepSeekResponses if args.provider == "deepseek" else OpenAIResponses
         provider = adapter(key, model, plan_timeout=args.plan_timeout, review_timeout=args.review_timeout) if key else None
         tls = None
@@ -362,7 +406,8 @@ def main(argv=None):
                            preauth_per_minute=int(os.environ.get("STUDY_WEB_PREAUTH_PER_MINUTE", 0)),
                            max_connections=int(os.environ.get("STUDY_WEB_MAX_CONNECTIONS", 0)),
                            check_storage=os.environ.get("STUDY_WEB_CHECK_STORAGE") == "1",
-                           private_ui=os.environ.get("STUDY_WEB_PRIVATE_UI") == "1")
+                           private_ui=os.environ.get("STUDY_WEB_PRIVATE_UI") == "1",
+                           password_hashes=password_hashes)
     except (ValueError, OSError, sqlite3.Error, ToolError) as error:
         parser.error(str(error))
     def stop(_signum, _frame):
