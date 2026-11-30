@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "study-path-assistant"
-version = "0.2.1"
+version = "0.2.2"
 description = "Learning Assistant MCP and Skill"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -16,6 +16,7 @@ dependencies = []
 study-path = "server:main"
 study-path-http = "learning_web.http:main"
 study-path-backup = "learning_web.backup:main"
+study-path-restore = "learning_web.backup:restore_main"
 
 [project.urls]
 Repository = "https://github.com/ngwddd/learning-assistant"

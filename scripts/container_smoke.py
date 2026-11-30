@@ -20,18 +20,18 @@ def docker(*args, **options):
 def request(path, body=None):
     headers = {"Authorization": "Bearer " + TOKEN, "Content-Type": "application/json",
                "Idempotency-Key": "container-smoke-create"}
-    with urlopen(Request(URL + path, json.dumps(body).encode() if body else None, headers),
+    with urlopen(Request(URL + path, json.dumps(body).encode() if body is not None else None, headers),
                  timeout=10) as response:
         return json.load(response)
 
 
-def start():
+def start(workspace="ci"):
     docker("run", "-d", "--name", NAME, "-p", "127.0.0.1:18770:8080", "-e", "PORT=8080",
            "-e", "STUDY_WEB_CLIENTS", "-e", "STUDY_MODEL_PROVIDER=none", "-v", NAME + ":/data", IMAGE,
-           env={**os.environ, "STUDY_WEB_CLIENTS": json.dumps({"ci": TOKEN})})
+           env={**os.environ, "STUDY_WEB_CLIENTS": json.dumps({workspace: TOKEN})})
     for _ in range(30):
         try:
-            if request("/healthz")["ok"]:
+            if request("/readyz")["ok"]:
                 return
         except (URLError, OSError):
             sleep(1)
@@ -40,17 +40,29 @@ def start():
 
 
 def main():
+    rejected = subprocess.run(["docker", "run", "--rm", IMAGE], capture_output=True, text=True)
+    assert rejected.returncode and "Mount a persistent volume" in rejected.stderr
     docker("volume", "create", NAME)
     try:
         start()
         goal = {"raw_goal": "Learn how to read contour lines"}
         first = request("/v1/goals/open", goal)
-        docker("exec", NAME, "study-path-backup", "/data/workspaces/ci", "/data/backups")
+        card = request("/v1/memory/save", {"front": "What is a contour line?", "back": "Equal elevation"})
+        archive = subprocess.check_output(
+            ["docker", "exec", "--user", "10001:10001", NAME, "study-path-backup",
+             "/data/workspaces/ci", "/data/backups"], text=True).strip()
+        docker("exec", "--user", "10001:10001", NAME, "study-path-restore", archive, "/data/workspaces/recovered")
         docker("stop", NAME)
         docker("rm", NAME)
         start()
         assert request("/v1/goals/open", goal) == first
         sid = first["session_id"]
+        assert request("/v1/memory/list", {})["cards"] == [card]
+        docker("stop", NAME)
+        docker("rm", NAME)
+        start("recovered")
+        assert request("/v1/goals/open", goal) == first
+        assert request("/v1/memory/list", {})["cards"] == [card]
         assert request("/v1/learning/state", {"session_id": sid})["session_id"] == sid
     finally:
         subprocess.run(["docker", "rm", "-f", NAME], check=False)

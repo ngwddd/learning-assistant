@@ -5,7 +5,7 @@ services:
     plan: starter
     autoDeployTrigger: "off"
     numInstances: 1
-    healthCheckPath: /healthz
+    healthCheckPath: /readyz
     maxShutdownDelaySeconds: 120
     disk:
       name: study-data

@@ -10,7 +10,9 @@ import os
 import ssl
 from pathlib import Path
 from time import monotonic
-from threading import Lock
+from threading import BoundedSemaphore, Lock
+from contextlib import closing
+import sqlite3
 from urllib.parse import urlsplit
 import signal
 
@@ -27,31 +29,53 @@ class LearningHTTPServer(ThreadingHTTPServer):
     # Close waits for in-flight request handlers before a workspace is removed.
     daemon_threads = False
     block_on_close = True
+
+    def process_request(self, request, address):
+        if self.slots is not None and not self.slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, address)
+        except BaseException:
+            if self.slots is not None:
+                self.slots.release()
+            raise
+
+    def process_request_thread(self, request, address):
+        try:
+            super().process_request_thread(request, address)
+        finally:
+            if self.slots is not None:
+                self.slots.release()
+
+    slots = None
+
 _ASSETS = {"/": ("index.html", "text/html"), "/app.css": ("app.css", "text/css"),
            "/app.js": ("app.js", "text/javascript"), "/requests.js": ("requests.js", "text/javascript"),
            "/phase4.js": ("phase4.js", "text/javascript"), "/phase5.js": ("phase5.js", "text/javascript")}
 
 
 def make_server(address, root, credentials, *, provider=None, origins=(), call_limit=25, token_limit=250_000,
-                prices=None, tls_context=None, requests_per_minute=0):
+                prices=None, tls_context=None, requests_per_minute=0,
+                preauth_per_minute=0, max_connections=0, check_storage=False):
     if (not isinstance(credentials, dict) or not credentials or
             any(not isinstance(name, str) or not name.isascii() or not name.replace("-", "").isalnum()
                 or not isinstance(token, str) or not token.isascii() or len(token) < 32
                 or any(ch.isspace() for ch in token) for name, token in credentials.items()) or
             len(set(credentials.values())) != len(credentials)):
         raise ValueError("工作区需要独立的高熵 ASCII 访问令牌和字母数字名称")
-    if requests_per_minute < 0:
+    if min(requests_per_minute, preauth_per_minute, max_connections) < 0:
         raise ValueError("请求频率限制不能为负数")
     limit_lock = Lock()
     request_budget = {}
 
-    def take_request(app):
-        if not requests_per_minute:
+    def take_request(app, rate):
+        if not rate:
             return True
         with limit_lock:
             now = monotonic()
-            previous, tokens = request_budget.get(app, (now, requests_per_minute))
-            available = min(requests_per_minute, tokens + (now - previous) * requests_per_minute / 60)
+            previous, tokens = request_budget.get(app, (now, rate))
+            available = min(rate, tokens + (now - previous) * rate / 60)
             allowed = available >= 1
             request_budget[app] = (now, available - int(allowed))
             return allowed
@@ -62,6 +86,11 @@ def make_server(address, root, credentials, *, provider=None, origins=(), call_l
         raise ValueError("工作区必须是根目录下互相独立的目录")
     applications = [(token, Application(workspaces[name], provider, call_limit=call_limit, token_limit=token_limit, prices=prices))
                     for name, token in credentials.items()]
+
+    if check_storage:
+        for _, app in applications:
+            with app.store():
+                pass
 
     class Handler(BaseHTTPRequestHandler):
         def setup(self):
@@ -102,6 +131,16 @@ def make_server(address, root, credentials, *, provider=None, origins=(), call_l
 
         def do_GET(self):
             if self.path == "/healthz":
+                return self._response(200, {"ok": True})
+            if self.path == "/readyz":
+                try:
+                    for workspace in workspaces.values():
+                        for name in ("study.db", "templates.db"):
+                            path = workspace / "data" / name
+                            with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, timeout=1)) as db:
+                                db.execute("PRAGMA schema_version").fetchone()
+                except (sqlite3.Error, OSError):
+                    return self._response(503, {"ok": False})
                 return self._response(200, {"ok": True})
             asset = _ASSETS.get(self.path)
             if not asset:
@@ -152,13 +191,15 @@ def make_server(address, root, credentials, *, provider=None, origins=(), call_l
             origin = self.headers.get("Origin")
             if origin and not self._origin_allowed(origin):
                 return self._reject_post(403, "E_ORIGIN")
+            if not take_request(None, preauth_per_minute):
+                return self._reject_post(429, "E_RATE_LIMIT", retry_after_s=max(1, (60 + preauth_per_minute - 1) // preauth_per_minute))
             supplied = self.headers.get("Authorization", "").removeprefix("Bearer ")
             if supplied == self.headers.get("Authorization", "") or not supplied.isascii():
                 return self._reject_post(401, "E_AUTH")
             app = next((app for token, app in applications if compare_digest(supplied, token)), None)
             if app is None:
                 return self._reject_post(401, "E_AUTH")
-            if not take_request(app):
+            if not take_request(app, requests_per_minute):
                 return self._reject_post(429, "E_RATE_LIMIT", retry_after_s=max(1, (60 + requests_per_minute - 1) // requests_per_minute))
             if not self.path.startswith("/v1/"):
                 return self._reject_post(404, "E_NOTFOUND")
@@ -183,6 +224,7 @@ def make_server(address, root, credentials, *, provider=None, origins=(), call_l
             self._response(status, data)
 
     server = LearningHTTPServer(address, Handler)
+    server.slots = BoundedSemaphore(max_connections) if max_connections else None
     if tls_context is not None:
         try:
             server.socket = tls_context.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
@@ -265,8 +307,11 @@ def main(argv=None):
             tls.load_cert_chain(args.tls_cert, args.tls_key)
         http = make_server((args.host, args.port), args.root, clients, provider=provider, origins=origins,
                            call_limit=args.call_limit, token_limit=args.token_limit, prices=prices, tls_context=tls,
-                           requests_per_minute=args.requests_per_minute)
-    except (ValueError, OSError) as error:
+                           requests_per_minute=args.requests_per_minute,
+                           preauth_per_minute=int(os.environ.get("STUDY_WEB_PREAUTH_PER_MINUTE", 0)),
+                           max_connections=int(os.environ.get("STUDY_WEB_MAX_CONNECTIONS", 0)),
+                           check_storage=os.environ.get("STUDY_WEB_CHECK_STORAGE") == "1")
+    except (ValueError, OSError, sqlite3.Error, ToolError) as error:
         parser.error(str(error))
     def stop(_signum, _frame):
         raise KeyboardInterrupt
