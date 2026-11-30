@@ -3,6 +3,7 @@
 """MCP stdio transport and service lifecycle."""
 
 import argparse
+from project_version import SERVER_VERSION
 from contextlib import closing
 from math import isfinite
 import json
@@ -31,7 +32,7 @@ def __getattr__(name):
 
 ROOT = Path(__file__).resolve().parent
 SERVER_NAME = "study-path-engine"
-SERVER_VERSION = "0.2.3"
+
 MAX_MESSAGE_BYTES = 1_048_576
 MAX_NESTING = 64
 PROTOCOL_VERSION = "2025-11-25"

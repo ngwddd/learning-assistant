@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "study-path-assistant"
-version = "0.2.3"
+version = "0.2.4"
 description = "Learning Assistant MCP and Skill"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -46,6 +46,7 @@ py-modules = [
     "plan_contracts",
     "plan_upgrade",
     "problem_identity",
+    "project_version",
     "planner",
     "planning_workflow",
     "schema_catalog",

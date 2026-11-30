@@ -3,6 +3,7 @@
 import argparse
 from contextlib import closing
 from datetime import datetime, timezone
+import gzip
 import ntpath
 import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -12,10 +13,28 @@ import tarfile
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
+from storage.backups import validate_workspace_snapshot
 from storage.workspace_lock import workspace_lock
 
 
 DATABASES = ("study.db", "templates.db")
+ISOLATED_MARKER = ".model-disabled-restore"
+MAX_ARCHIVE_BYTES = 4 * 1024**3
+MAX_ARCHIVE_FILES = 20_000
+MAX_TAR_METADATA_BYTES = 64 * 1024**2
+
+
+class BoundedTarStream:
+    def __init__(self, stream):
+        self.stream = stream
+        self.remaining = MAX_ARCHIVE_BYTES + MAX_TAR_METADATA_BYTES
+
+    def read(self, size):
+        if size < 0 or size > self.remaining:
+            raise ValueError("Workspace archive exceeds the decompression limit")
+        chunk = self.stream.read(size)
+        self.remaining -= len(chunk)
+        return chunk
 
 
 def _reserved_windows_name(part):
@@ -65,31 +84,46 @@ def backup(workspace, destination):
 
 
 def restore(archive_path, destination):
-    """Restore to a new workspace, leaving existing workspaces untouched."""
+    """Restore to a new model-disabled workspace, leaving existing workspaces untouched."""
     destination = Path(destination).absolute()
+    archive_path = Path(archive_path)
+    if archive_path.stat().st_size > MAX_ARCHIVE_BYTES:
+        raise ValueError("Compressed workspace archive exceeds the size limit")
     destination.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=destination.parent) as temp:
         staging = Path(temp) / "workspace"
         staging.mkdir(mode=0o700)
-        with tarfile.open(archive_path, "r:gz") as archive:
-            for member in archive:
+        total_bytes = 0
+        seen = set()
+        with gzip.open(archive_path, "rb") as compressed, tarfile.open(
+                fileobj=BoundedTarStream(compressed), mode="r|") as archive:
+            for index, member in enumerate(archive, 1):
+                total_bytes += member.size
+                if index > MAX_ARCHIVE_FILES or member.size < 0 or total_bytes > MAX_ARCHIVE_BYTES:
+                    raise ValueError("Workspace archive exceeds the extraction limits")
                 parts = PurePosixPath(member.name).parts
-                if not member.isfile() or not parts or any(
-                        part in ("..", "/") or any(char in part for char in "\\:") or
+                if not member.isfile() or member.name != "/".join(parts) or not parts or any(
+                        part.startswith(".") or part == "/" or any(
+                            ord(char) < 32 or char in '\\:<>|?*"' for char in part) or
                         part.endswith((" ", ".")) or _reserved_windows_name(part)
                         for part in parts):
                     raise ValueError("Invalid workspace archive entry")
+                portable_name = member.name.casefold()
+                if portable_name.startswith(("data/study.db-", "data/templates.db-", "data/web/")):
+                    raise ValueError("Workspace archive contains runtime database files")
+                if portable_name in seen:
+                    raise ValueError("Duplicate workspace archive entry")
+                seen.add(portable_name)
                 target = staging.joinpath(*parts)
                 target.parent.mkdir(parents=True, exist_ok=True)
                 with archive.extractfile(member) as source, target.open("xb") as output:
                     target.chmod(0o600)
                     shutil.copyfileobj(source, output)
-        for name, tables in zip(DATABASES, ({"session", "web_receipt", "memory_item"}, {"template"})):
+        for name, scope in zip(DATABASES, ("main", "tpl")):
             path = staging / "data" / name
             with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
-                names = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-                if not tables <= names or db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
-                    raise ValueError(f"Invalid {name} snapshot")
+                validate_workspace_snapshot(db, scope)
+        (staging / ISOLATED_MARKER).touch(mode=0o600)
         with workspace_lock(destination.parent / ".restore.lock"):
             if destination.exists() or destination.is_symlink():
                 raise FileExistsError("Restore destination already exists")
