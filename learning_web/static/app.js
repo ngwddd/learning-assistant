@@ -131,10 +131,19 @@ async function answer(question, context = {}) {
   drawInquiry(question, data.answer, data.knowledge_id, data.followups, context);
 }
 
+function inquiryText(response) {
+  const paragraph = node("p", "", "answer");
+  const text = response.replace(/^#{1,6}\s+(.+)$/gm, "**$1**");
+  for (const part of text.split(/(\*\*[^*\n]+\*\*)/)) {
+    paragraph.append(part.startsWith("**") && part.endsWith("**") ? node("strong", part.slice(2, -2)) : part);
+  }
+  return paragraph;
+}
+
 function drawInquiry(question, response, knowledgeId, followups = [], context = {}) {
   show(question);
   if (context.mode) result.append(node("p", context.mode === "explore" ? "探索 · 主题导览" : "了解 · 单题解答", "line-note"));
-  result.append(node("p", response, "answer"), node("p", "模型回答 · 来源未核验", "line-note"));
+  result.append(inquiryText(response), node("p", "模型回答 · 来源未核验", "line-note"));
   if (context.mode !== "answer") {
     const branch = section("选择一个方向继续探索");
     const next = {parent_id: knowledgeId, mode: "explore", ...(context.materials && {materials: context.materials})};
@@ -153,6 +162,11 @@ function drawInquiry(question, response, knowledgeId, followups = [], context = 
     await memoryDesk("", {}, saved.batch);
   }), button("创建学习路径", () => newCourse(question, knowledgeId)),
   button("查看关联", () => knowledgeDetail(knowledgeId)));
+}
+
+function focusLearningResult() {
+  result.focus({preventScroll: true});
+  result.scrollIntoView({block: "start"});
 }
 
 async function workspaceKey(key) {
@@ -900,16 +914,19 @@ document.querySelectorAll("[data-mode]").forEach(control => control.addEventList
 
 async function runEntry(mode, content) {
   $("#route-note").textContent = "本次方式 · " + modes[mode][0];
-  if (mode === "learn") return newCourse(content);
   const materials = currentMaterials();
-  if (mode === "memory") {
+  if (mode === "learn") {
+    await newCourse(content);
+  } else if (mode === "memory") {
     const seed = [content, ...materials].join("\n\n");
     if (Array.from(seed).length > 10000) {
       $("#route-note").textContent += " · 已载入前 10000 字";
     }
-    return memoryDesk(Array.from(seed).slice(0, 10000).join(""));
+    await memoryDesk(Array.from(seed).slice(0, 10000).join(""));
+  } else {
+    await answer(content, {mode, ...(materials.length ? {materials} : {})});
   }
-  return answer(content, {mode, ...(materials.length ? {materials} : {})});
+  focusLearningResult();
 }
 
 $("#entry").addEventListener("submit", event => {
@@ -929,6 +946,7 @@ $("#entry").addEventListener("submit", event => {
       result.append(node("p", "建议方式 · " + modes[suggestion][0]));
       actions(result, ...["answer", "explore", "learn", "memory"].map(option =>
         button(modes[option][0] + " · " + modes[option][2], () => runEntry(option, content), option === suggestion)));
+      focusLearningResult();
       return;
     }
     await runEntry(mode, content);

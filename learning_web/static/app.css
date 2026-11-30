@@ -29,8 +29,8 @@ h1 { margin: 0 0 1.65rem; line-height: 1.12; font-size: clamp(2.2rem, 6vw, 4.1re
 h2 { font-size: 1.1rem; line-height: 1.3; margin: 0; }
 h3 { margin: 0 0 .45rem; font-size: 1rem; }
 p { margin: .55rem 0; }
-.modes { display: flex; gap: .4rem; margin-bottom: .85rem; flex-wrap: wrap; }
-.modes button { color: var(--muted); border: 1px solid var(--line); background: transparent; text-align: left; flex: 1 0 6rem; }
+.modes { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: .4rem; margin-bottom: .85rem; }
+.modes button { color: var(--muted); border: 1px solid var(--line); background: transparent; text-align: left; padding-inline: .55rem; }
 .modes span { display: block; font-size: .78rem; margin-top: .12rem; }
 .modes button[aria-pressed="true"] { color: var(--fg); background: var(--surface); border-color: var(--fg); }
 #mode-help { min-height: 1.5rem; margin: 0 0 .7rem; }
@@ -74,6 +74,9 @@ dialog input { margin: .5rem 0 .8rem; }
 @media (max-width: 735px) {
   .layout { display: block; padding-top: 2.65rem; padding-bottom: 2rem; }
   .sidebar { border-left: 0; padding-left: 0; border-top: 1px solid var(--line); margin-top: 2.4rem; padding-top: 1.25rem; }
+}
+@media (max-width: 560px) {
+  .modes { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 
 .header-actions { display: flex; gap: .5rem; }
