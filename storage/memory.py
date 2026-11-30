@@ -37,3 +37,12 @@ def due_candidates(db, time):
            "WHERE i.state='active' AND (i.hold_until IS NULL OR i.hold_until>?) "
            "AND (i.snooze_until IS NULL OR i.snooze_until<=?)")
     return schedules, started, db.execute(sql, (time, time))
+
+
+def pending_review(db, ident):
+    event = db.execute("SELECT * FROM recall_event WHERE id=? AND verdict='pending'", (ident,)).fetchone()
+    if event:
+        item = _read(db, event["item_id"])
+        if item["state"] != "archived" and item["revision"] == event["revision"]:
+            return event, item
+    raise ToolError("E_CONFLICT", "回忆已复核或记忆内容已更新")

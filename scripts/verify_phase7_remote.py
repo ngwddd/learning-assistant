@@ -20,20 +20,29 @@ def exercise(mode, state, primary, other):
             raise ValueError("Unexpected session")
         other("learning/state", {"session_id": sid}, status=404)
 
-    def marker(label):
-        return primary("goals/open", {"raw_goal": "Release rehearsal " + label},
-                       key=state["run"] + "-" + label)["session_id"]
+    def marker(label, post):
+        args = {"raw_goal": "Release rehearsal " + label}
+        key = state["run"] + "-" + label
+        receipt = post("goals/open", args, key=key)
+        if post("goals/open", args, key=key) != receipt:
+            raise ValueError("Idempotent write returned a different receipt")
+        return receipt["session_id"]
 
+    if mode != "seed" and "peer" not in state:
+        raise ValueError("Start a new rehearsal to verify both workspaces")
     if mode == "seed":
-        state["before"] = marker("before")
+        state["before"] = marker("before", primary)
         visible(state["before"])
+        state["peer"] = marker("peer", other)
     elif mode == "after-restart":
         visible(state["before"])
-        state["after"] = marker("after")
+        state["after"] = marker("after", primary)
         visible(state["after"])
     else:
         visible(state["before"])
         primary("learning/state", {"session_id": state["after"]}, status=404)
+    other("learning/state", {"session_id": state["peer"]})
+    primary("learning/state", {"session_id": state["peer"]}, status=404)
     state[mode] = datetime.now(timezone.utc).isoformat()
 
 

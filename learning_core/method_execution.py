@@ -40,10 +40,7 @@ COMMON = (
 
 
 def _records(store, sid, node_code):
-    for row in store.main.execute(
-        "SELECT id,kind,body,created_at FROM eval WHERE session_id=? AND kind IN ('node_method','method_step','method_review') "
-        "AND json_extract(body,'$.node_code')=? ORDER BY rowid", (sid, node_code)
-    ):
+    for row in store.method_events(sid, node_code):
         yield row["id"], row["kind"], {**_load(row["body"], {}), "recorded_at": row["created_at"]}
 
 
@@ -157,8 +154,7 @@ def record_review(store, sid, path, node, goal, basis, submissions, verdict):
                        "status": review_status, "feedback": feedback, "checks": verdict["checks"]})
     if review_status == "pass" and state["required"]:
         due = (learning_clock.current() + timedelta(days=1)).isoformat(timespec="seconds")
-        store.main.execute("INSERT OR IGNORE INTO review (session_id,node_code,due_at) VALUES (?,?,?)",
-                           (sid, node["code"], due))
+        store.schedule_method_retest(sid, node["code"], due)
     return execution(store, sid, path, node, goal)
 
 

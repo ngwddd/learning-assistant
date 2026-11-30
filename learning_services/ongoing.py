@@ -97,13 +97,10 @@ def prepare_model(app, route, args):
         return lambda store: {"cards": result["cards"][:args["count"]], "usage": usage}
     ident = args["event_id"]
     with app.store() as store:
-        event = store.main.execute("SELECT * FROM recall_event WHERE id=? AND verdict='pending'", (ident,)).fetchone()
-        if not event:
-            raise ToolError("E_CONFLICT", "该回忆不在待复核状态")
-        item = retention._read(store.main, event["item_id"])
-        if item["revision"] != event["revision"] or item["state"] == "archived":
-            raise ToolError("E_CONFLICT", "记忆项已更新")
-        context = {"question": item["front"], "reference": item["back"], "answer": event["answer"]}
+        event, item = retention.pending_review(store.main, ident)
+        forward = event["direction"] == "forward"
+        context = {"question": item["front" if forward else "back"], "reference": item["back" if forward else "front"],
+                   "answer": event["answer"]}
     schema = {"type": "object", "properties": {"verdict": {"enum": ["correct", "miss", "pending"]},
               "excerpt": {"type": "string"}}, "required": ["verdict", "excerpt"], "additionalProperties": False}
     result, usage = app._model("memory_recall_review",

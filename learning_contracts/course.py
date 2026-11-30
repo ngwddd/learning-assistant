@@ -1,6 +1,6 @@
 """Input contracts and operation classifications."""
 
-from learning_core import domain, knowledge
+from .vocabulary import LEVELS, METHODS, RELATIONS
 from domain_constants import RESEARCH_DEPTH
 
 ID = {"type": "string", "minLength": 1, "maxLength": 128}
@@ -13,9 +13,9 @@ ROUTES = {
     "model/status": ({}, []),
     "domain/strategy": (SID, list(SID)),
     "domain/profile": ({**SID, "assist": {"type": "boolean"}}, list(SID)),
-    "domain/confirm": ({**SID, "node_code": ID, "level": {"enum": list(domain.LEVELS)},
+    "domain/confirm": ({**SID, "node_code": ID, "level": {"enum": list(LEVELS)},
                        "subjects": {"type": "array", "maxItems": 6, "items": ID}, "baseline_evidence": TEXT,
-                       "preferred_method": {"enum": list(domain.METHODS)},
+                       "preferred_method": {"enum": list(METHODS)},
                        "source_ids": {"type": "array", "maxItems": 8, "items": ID}},
                        ["session_id", "subjects", "level"]),
     "domain/review": ({**SID, "node_code": ID}, ["session_id", "node_code"]),
@@ -32,13 +32,13 @@ ROUTES = {
                                                                                "items": {"type": "integer"}}},
                     }, "additionalProperties": False}},
                    ["session_id", "case", "answer"]),
-    "domain/method": ({**SID, "node_code": ID, "method": {"enum": list(domain.METHODS)},
+    "domain/method": ({**SID, "node_code": ID, "method": {"enum": list(METHODS)},
                        "case_id": {"enum": ["alternating", "passing_scores"]}},
                       ["session_id", "node_code", "method"]),
     "domain/research": ({**SID, "topic": {"type": "string", "minLength": 2, "maxLength": 120, "pattern": r"\S"},
                          "depth": {"enum": list(RESEARCH_DEPTH)}}, ["session_id", "topic", "depth"]),
     "knowledge/answer": ({"question": TEXT, "parent": TEXT, "parent_id": ID, "memory_id": ID,
-                          "relation": {"enum": list(knowledge.RELATIONS)}}, ["question"]),
+                          "relation": {"enum": list(RELATIONS)}}, ["question"]),
     "learning/next_exercise": ({**SID, "node_code": ID, "review": {"type": "boolean"},
                                 "diagnostic": {"type": "object", "properties": {"course_id": ID, "node_code": ID},
                                                "required": ["course_id", "node_code"], "additionalProperties": False}},

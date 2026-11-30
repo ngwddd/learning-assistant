@@ -204,6 +204,7 @@ class OpenAIResponses:
 
 
 class DeepSeekResponses(OpenAIResponses):
+    capabilities = OpenAIResponses.capabilities | {"compact_plan", "method_review_choices"}
     name = "deepseek"
     url = "https://api.deepseek.com/responses"
 

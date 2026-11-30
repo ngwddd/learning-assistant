@@ -7,6 +7,16 @@ from storage.common import now, nid, _json, _load, transaction
 
 
 class AssessmentRecords:
+    def method_events(self, sid, node_code):
+        return self.main.execute(
+            "SELECT id,kind,body,created_at FROM eval WHERE session_id=? AND kind IN ('node_method','method_step','method_review') "
+            "AND json_extract(body,'$.node_code')=? ORDER BY rowid", (sid, node_code)
+        )
+
+    def schedule_method_retest(self, sid, node_code, due):
+        self.main.execute("INSERT OR IGNORE INTO review (session_id,node_code,due_at) VALUES (?,?,?)",
+                          (sid, node_code, due))
+
     def eval_save(self, sid: str, kind: str, body: dict) -> dict:
         with transaction(self.main):
             return self._insert_eval(sid, kind, body)

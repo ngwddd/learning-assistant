@@ -9,6 +9,7 @@ from storage.knowledge import (
     memory_basis, pinned_materials, planning_inputs, preferences, read_material, record,
     save_material, set_preferences,
 )
+from learning_contracts.vocabulary import RELATIONS
 from errors import ToolError
 from storage import knowledge as records
 from storage.common import _load, content_digest
@@ -18,7 +19,6 @@ from .retention import record_contact, record_source_contact
 from . import domain
 
 
-RELATIONS = ("followup", "explanation", "prerequisite", "counterexample", "application")
 
 
 def open_note(db, ident):

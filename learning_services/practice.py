@@ -7,7 +7,7 @@ from coaching.practice import _public_task
 from errors import ToolError
 from learning_policy import daily_cap
 from assessment_policy import assessment_needs_recompile
-from learning_core.requirements import need, need_session, require_current_plan
+from learning_core.requirements import need, need_session
 from learning_core.practice import (
     check_task_session as _check_task_session, log_attempt,
     add_task, next_hint, record_feedback, start_day, submit_attempt, week_report,

@@ -102,7 +102,8 @@ class DomainRC2Test(TestCase):
         from learning_web.provider import Generation
 
         class CompactModel(WebModel):
-            name = "deepseek"
+            name = "other-compact-supplier"
+            capabilities = WebModel.capabilities | {"compact_plan"}
 
             def generate(self, task, instructions, context, schema, **options):
                 result = super().generate(task, instructions, context, schema, **options)
