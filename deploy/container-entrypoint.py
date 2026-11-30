@@ -1,5 +1,7 @@
 """Prepare the mounted volume before handing the service to an unprivileged account."""
 import os
+import shutil
+from tempfile import TemporaryFile
 from pathlib import Path
 import sys
 
@@ -29,7 +31,14 @@ def main():
         os.setuid(SERVICE_UID)
     if not os.access(root, os.W_OK | os.X_OK):
         raise SystemExit("The workspace volume is not writable by the service account")
+    minimum = int(os.environ.get("STUDY_WEB_MIN_FREE_BYTES", 16 * 1024**2))
+    if minimum < 0 or shutil.disk_usage(root).free < minimum:
+        raise SystemExit("The workspace volume does not have the configured free space")
+    with TemporaryFile(dir=root) as probe:
+        probe.write(b"ready")
+        probe.flush()
     os.umask(0o077)
+    print("Workspace volume mount and write checks passed", flush=True)
     os.execvp(sys.argv[1], sys.argv[1:])
 
 

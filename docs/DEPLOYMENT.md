@@ -43,3 +43,21 @@ study-path-restore /path/to/saved.tar.gz /data/workspaces/recovered
 Schedule the command where the volume is accessible, copy the archive off the volume, and test recovery in an isolated workspace. Keep the database and attachment paths consistent when rolling back.
 
 固定 HTTPS 域名上线后，分别用桌面和手机提交目标、生成课程、练习和复习。记录 DeepSeek 回执，经刷新、重新输入令牌、重启与重新部署后读回同一学习记录。用两个独立工作区复核跨账号读取被拒绝，再在测试数据副本上验证回滚。稳定网址实测通过后再写入 README。
+
+## 发布前检查与事故排查 / Release smoke and incident triage
+
+从私有终端加载工作区令牌到 `STUDY_PREVIEW_TOKEN`，再对已部署的实际 HTTPS origin 运行以下命令。脚本校验证书，不跟随重定向，记录状态、服务器请求 ID、耗时及响应摘要。
+
+```sh
+python scripts/verify_hosted_preview.py https://your-host.example --version 0.2.4 --workspace verify
+```
+
+匿名首页应返回 401，健康与就绪应返回 200。如果容器内和外网结果不同，使用请求 ID 与托管访问日志核对域名、环境、目标端口和源实例。如果容器内也异常，先核对启动日志、部署提交或镜像摘要、挂载和就绪状态。只有实际外网探针通过后才公布在线入口。可在试点环境设置 `STUDY_WEB_REQUEST_LOG=1` 输出脱敏请求日志。容器默认要求至少 16 MiB 可用空间，可用 `STUDY_WEB_MIN_FREE_BYTES` 调整。
+
+### 计费工作区恢复与异地备份
+
+`study-path-restore` 只用于尚不存在的隔离恢复目录。应用会拒绝给该工作区配置模型。保留归档中的原资料路径和历史校验记录；路径指向旧目录的资料须在目标工作区重新选择并核验后用于新课程。
+
+计费工作区继续使用 `study-path` 的单库快照恢复流程，切换前暂停写入和模型请求，由恢复事务保留当前库的模型用量。若持久卷损坏且最新账本无法核对，先暂停模型服务并从供应商用量记录对账。不要以旧归档的新工作区重新开启模型。
+
+日常方案是在低写入时段创建双库归档，使用 SHA-256 核对后复制到独立的私有存储。可从 7 份日备份和 4 份周备份开始，结合磁盘容量调整。建议在剩余空间低于 20% 时告警，每月在隔离副本恢复并记录备份时间、恢复耗时和账本核对。当前发布未验证托管定时任务、异地存储或告警投递。

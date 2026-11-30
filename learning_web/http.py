@@ -1,6 +1,9 @@
 """HTTP service for local workspaces and standalone HTTPS hosting."""
 
 import argparse
+from uuid import uuid4
+from server import SERVER_VERSION
+from learning_web.backup import ISOLATED_MARKER
 from base64 import b64decode
 from binascii import Error as Base64Error
 from decimal import Decimal, InvalidOperation
@@ -86,6 +89,8 @@ def make_server(address, root, credentials, *, provider=None, origins=(), call_l
     workspaces = {name: (root / name).resolve() for name in credentials}
     if len(set(workspaces.values())) != len(workspaces) or any(path.parent != root for path in workspaces.values()):
         raise ValueError("工作区必须是根目录下互相独立的目录")
+    if provider and any((path / ISOLATED_MARKER).exists() for path in workspaces.values()):
+        raise ValueError("Archive recovery workspaces must run without a model provider")
     applications = [(token, Application(workspaces[name], provider, call_limit=call_limit, token_limit=token_limit, prices=prices))
                     for name, token in credentials.items()]
 
@@ -98,6 +103,25 @@ def make_server(address, root, credentials, *, provider=None, origins=(), call_l
         def setup(self):
             self.request.settimeout(15)
             super().setup()
+
+        def handle_one_request(self):
+            self.request_id = uuid4().hex
+            self.started_at = monotonic()
+            super().handle_one_request()
+
+        def send_response(self, code, message=None):
+            super().send_response(code, message)
+            self.send_header("X-Request-ID", self.request_id)
+
+        def log_request(self, code="-", size="-"):
+            if not os.environ.get("STUDY_WEB_REQUEST_LOG"):
+                return
+            path = getattr(self, "path", "")
+            route = path if path in _ASSETS or path in ("/healthz", "/readyz", "/versionz") else (
+                "/v1/*" if path.startswith("/v1/") else "other")
+            print(json.dumps({"event": "http_response", "request_id": self.request_id, "route": route,
+                              "status": code, "elapsed_ms": round((monotonic() - self.started_at) * 1000),
+                              "version": SERVER_VERSION}), flush=True)
 
         def log_message(self, *_args):
             pass
@@ -156,9 +180,9 @@ def make_server(address, root, credentials, *, provider=None, origins=(), call_l
                     return self._response(503, {"ok": False})
                 return self._response(200, {"ok": True})
             asset = _ASSETS.get(self.path)
-            if not asset:
+            if not asset and self.path != "/versionz":
                 return self._response(404, {"code": "E_NOTFOUND"})
-            if private_ui:
+            if private_ui or self.path == "/versionz":
                 if not take_request(None, preauth_per_minute):
                     return self._response(429, {"code": "E_RATE_LIMIT"})
                 if not self._allows_page():
@@ -168,6 +192,8 @@ def make_server(address, root, credentials, *, provider=None, origins=(), call_l
                     self.send_header("Content-Length", "0")
                     self.end_headers()
                     return
+            if self.path == "/versionz":
+                return self._response(200, {"version": SERVER_VERSION})
             name, mime = asset
             body = (Path(__file__).resolve().parent / "static" / name).read_bytes()
             self.send_response(200)
@@ -345,6 +371,8 @@ def main(argv=None):
     with http:
         scheme = "https" if args.tls_cert else "http"
         print(f"Study Path HTTP on {scheme}://{args.host}:{http.server_port}", flush=True)
+        print(f"version={SERVER_VERSION} storage_check={'passed' if os.environ.get('STUDY_WEB_CHECK_STORAGE') == '1' else 'disabled'}",
+              flush=True)
         try:
             http.serve_forever()
         except KeyboardInterrupt:

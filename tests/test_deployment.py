@@ -13,8 +13,9 @@ import sqlite3
 import tarfile
 from tempfile import TemporaryDirectory
 from unittest import TestCase
+from unittest.mock import patch
 
-from learning_web.backup import backup, restore
+from learning_web.backup import ISOLATED_MARKER, backup, restore
 from store import Store
 from tests.test_phase1_http import running
 
@@ -28,7 +29,7 @@ class DeploymentTest(TestCase):
             thread.start()
             try:
                 origin = f"http://127.0.0.1:{server.server_port}"
-                for path in ("/", "/app.js"):
+                for path in ("/", "/app.js", "/versionz"):
                     with self.assertRaises(HTTPError) as error:
                         urlopen(origin + path, timeout=5)
                     with error.exception as response:
@@ -37,6 +38,9 @@ class DeploymentTest(TestCase):
                     credential = b64encode(("test:" + "a" * 40).encode()).decode()
                     with urlopen(Request(origin + path, headers={"Authorization": "Basic " + credential}), timeout=5) as response:
                         self.assertEqual(response.status, 200)
+                        self.assertRegex(response.headers["X-Request-ID"], r"^[0-9a-f]{32}$")
+                        if path == "/versionz":
+                            self.assertIn(b"0.2.4", response.read())
                 with urlopen(origin + "/healthz", timeout=5) as response:
                     self.assertEqual(response.status, 200)
             finally:
@@ -68,6 +72,9 @@ class DeploymentTest(TestCase):
                 self.assertEqual(store.get_session(goal)["id"], goal)
                 self.assertEqual(store.template_io("load", key="map")["body"], {"skill": "contours"})
             self.assertEqual((root / "recovered" / "notes.txt").read_text(encoding="utf8"), "contour lines")
+            self.assertTrue((root / "recovered" / ISOLATED_MARKER).is_file())
+            with self.assertRaisesRegex(ValueError, "without a model provider"):
+                make_server(("127.0.0.1", 0), root, {"recovered": "a" * 40}, provider=object())
             with self.assertRaises(FileExistsError):
                 restore(archive, root / "recovered")
             with self.assertRaises(ValueError):
@@ -85,6 +92,43 @@ class DeploymentTest(TestCase):
             with self.assertRaises(sqlite3.DatabaseError) as error:
                 restore(archive, root / "recovered")
             self.assertIn("database", str(error.exception))
+            self.assertFalse((root / "recovered").exists())
+
+    def test_archive_rejects_unsafe_members_before_publish(self):
+        for names in (("../outside",), ("aux.txt",), ("a.txt", "A.txt"), ("data/study.db-wal",), ("link",)):
+            with self.subTest(names=names), TemporaryDirectory() as folder:
+                root = Path(folder)
+                archive = root / "bad.tar.gz"
+                with tarfile.open(archive, "w:gz") as tar:
+                    for name in names:
+                        entry = tarfile.TarInfo(name)
+                        if name == "link":
+                            entry.type = tarfile.SYMTYPE
+                            entry.linkname = "notes.txt"
+                        tar.addfile(entry)
+                with self.assertRaises(ValueError):
+                    restore(archive, root / "recovered")
+                self.assertFalse((root / "recovered").exists())
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            archive = root / "too-many.tar.gz"
+            with tarfile.open(archive, "w:gz") as tar:
+                tar.addfile(tarfile.TarInfo("one"))
+                tar.addfile(tarfile.TarInfo("two"))
+            with patch("learning_web.backup.MAX_ARCHIVE_FILES", 1), self.assertRaisesRegex(ValueError, "extraction limits"):
+                restore(archive, root / "recovered")
+            self.assertFalse((root / "recovered").exists())
+
+    def test_archive_rejects_broken_learning_references(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            with closing(Store(root / "student")) as store:
+                with store.main:
+                    store.main.execute("INSERT INTO eval(id,session_id,kind,body,created_at) VALUES (?,?,?,?,?)",
+                                       ("e", "missing", "unknown", "{}", "2026-11-30"))
+            archive = backup(root / "student", root / "backups")
+            with self.assertRaisesRegex(ValueError, "eval"):
+                restore(archive, root / "recovered")
             self.assertFalse((root / "recovered").exists())
 
     def test_unauthenticated_requests_use_global_budget(self):

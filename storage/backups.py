@@ -54,12 +54,11 @@ class BackupRecords:
             if scope == "main" else {"template", "tpl_review"}
         )
         target = self.main if scope == "main" else self.tpl
-        ddl, migrate = (MAIN_DDL, migrate_main) if scope == "main" else (TPL_DDL, migrate_tpl)
+        migrate = migrate_main if scope == "main" else migrate_tpl
         try:
             with TemporaryDirectory(prefix="restore-", dir=self.backup_dir) as stage:
                 with closing(sqlite3.connect(src.resolve().as_uri() + "?mode=ro", uri=True)) as source, \
-                     closing(sqlite3.connect(str(Path(stage) / "candidate.sqlite"))) as candidate, \
-                     closing(sqlite3.connect(":memory:")) as reference:
+                     closing(sqlite3.connect(str(Path(stage) / "candidate.sqlite"))) as candidate:
                     _check_database(source, required)
                     source.backup(candidate)
                     migrate(candidate)
@@ -68,9 +67,7 @@ class BackupRecords:
                         with candidate:
                             candidate.execute("INSERT OR IGNORE INTO meta VALUES (?, '1')", (WEB_MIGRATION,))
                     repaired = _repair_legacy_maps(candidate) if scope == "main" and repair_legacy_maps else {}
-                    reference.executescript(ddl)
-                    migrate(reference)
-                    _check_database(candidate, _tables(reference), reference)
+                    validate_workspace_snapshot(candidate, scope)
                     if scope == "main":
                         self._preserve_model_usage(candidate)
                     recovery = self.snapshot(scope)["snapshot"]
@@ -137,6 +134,15 @@ def _check_database(conn, required, reference=None):
                     raise ValueError()
             except (ValueError, TypeError, RecursionError) as exc:
                 raise ValueError("快照路径、目标或模板含不可读数据") from exc
+
+
+def validate_workspace_snapshot(conn, scope):
+    """Check a current-format archive against the same schema and references as a restore."""
+    ddl, migrate = (MAIN_DDL, migrate_main) if scope == "main" else (TPL_DDL, migrate_tpl)
+    with closing(sqlite3.connect(":memory:")) as reference:
+        reference.executescript(ddl)
+        migrate(reference)
+        _check_database(conn, _tables(reference), reference)
 
 
 def _has_material_revision(conn, ident, revision, digest):
