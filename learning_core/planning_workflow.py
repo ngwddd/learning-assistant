@@ -6,13 +6,13 @@ from pathlib import Path
 
 import cards
 from assessment_policy import assessment_needs_recompile, plan_goal_changed
-from coach import Coach
+from learning_core.coach import Coach
 from errors import ToolError
 from learning_policy import optional_plan_inputs
 from local_inputs import open_checked
-from path_compiler import compile_path
+from learning_core.path_compiler import compile_path
 from learning_core.plan_upgrade import path_upgrade_status
-from planner import build_plan
+from learning_core.planner import build_plan
 
 
 def launch_plan(st, session, args):

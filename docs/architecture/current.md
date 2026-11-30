@@ -1,4 +1,20 @@
-# STAB-01 基线 · v0.1.7
+# 0.1.8 架构与兼容性验收
+
+```text
+MCP stdio → mcp_tools → learning_services / learning_core
+HTTP + workspace token → learning_services.Application → learning_core
+两个入口 → learning_contracts（参数、校验和公开结果）
+模型任务 → learning_ai.gateway → ModelProvider
+WorkspaceAccess → SQLite Store / storage → study.db + templates.db
+```
+
+0.1.7 的 42 个工具继续通过冻结摘要核对。核心课程旅程使用实际 MCP 与 HTTP 回归。阶段 0 和 1 的独立复核分别确认基线图、动态入口、冻结契约、Web 开课和 MCP 续学。阶段 2 的独立审查发现规划工作流中仍有三个旧门面导入，现已改为直接调用 Core。
+
+**数据兼容。** 从 0.0.5 和 0.1.7 的冻结源码分别生成包含多版本路径、作答、人工改判与结课记录的双库，在新引擎恢复，逐表对照并重启 MCP 续学。0.1.7 快照还要求恢复前后表集合一致。复现命令为 `python -X utf8 scripts/verify_cross_version.py`。
+
+[边界与剩余事务耦合](../adr/0002-stab-boundaries.md)
+
+## STAB-01 基线 · v0.1.7
 
 - Tag v0.1.7 对应 dac8f193038d2febaa99b4095938b4cba2985bd7；Git tree 为 3a8d7b2cd4c8f7257b22149c32367e53087929eb。维护分支 release/0.1.8 从包含双语说明的 main 开始。
 - [发布制品](https://github.com/ngwddd/learning-assistant/releases/tag/v0.1.7) · [主分支 CI](https://github.com/ngwddd/learning-assistant/actions/runs/46290514123) · Wheel SHA-256 cb47386e1c3ca8e8db49a5e4a6fa5ef0ad7cfdf8a592714459c078073df05125。
