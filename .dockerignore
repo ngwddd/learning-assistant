@@ -1,0 +1,13 @@
+.git
+.github
+.env*
+**/.env*
+**/node_modules
+**/__pycache__
+**/.venv
+**/data
+**/*.db
+**/*.sqlite*
+build
+dist
+*.egg-info

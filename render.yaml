@@ -1,0 +1,20 @@
+services:
+  - type: web
+    name: learning-assistant
+    runtime: docker
+    plan: starter
+    autoDeployTrigger: "off"
+    numInstances: 1
+    healthCheckPath: /healthz
+    maxShutdownDelaySeconds: 120
+    disk:
+      name: study-data
+      mountPath: /data
+      sizeGB: 1
+    envVars:
+      - key: STUDY_WEB_CLIENTS
+        sync: false
+      - key: DEEPSEEK_API_KEY
+        sync: false
+      - key: STUDY_WEB_ORIGINS
+        sync: false
