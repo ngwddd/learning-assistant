@@ -72,5 +72,6 @@ def verify(tree_ref, version, *, same_schema):
 
 
 if __name__ == "__main__":
+    verify("v0.1.8", "0.1.8", same_schema=True)
     verify(OLD_TREE, "0.0.5", same_schema=False)
     verify("dac8f193038d2febaa99b4095938b4cba2985bd7", "0.1.7", same_schema=True)

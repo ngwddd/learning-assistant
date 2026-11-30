@@ -153,6 +153,12 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_tpl_key_ver ON template(key, version);
 """
 
 
+def apply_schema(conn, ddl):
+    """Create a group of tables and indexes atomically on first open."""
+    with conn:
+        conn.executescript("BEGIN;\n" + ddl)
+
+
 def migrate_tpl(conn):
     """Add the review state to template libraries created before review tooling."""
     with conn:
@@ -275,7 +281,7 @@ def migrate_main(conn):
         conn.execute("ALTER TABLE research ADD COLUMN dig_id TEXT")
     conn.commit()
     _migrate_manual_passes(conn)
-    conn.executescript(WEB_DDL + PHASE4_DDL)
+    apply_schema(conn, WEB_DDL + PHASE4_DDL)
     with conn:
         conn.execute("CREATE INDEX IF NOT EXISTS idx_item_knowledge ON memory_item(json_extract(source,'$.knowledge_id'))")
         for table, column in (("memory_contact", "channel"), ("learner_material_content", "title"),

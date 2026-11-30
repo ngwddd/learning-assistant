@@ -9,7 +9,7 @@ from measurement import MAX_MEASUREMENT_BYTES, MEASUREMENT_REVISION, checkpoint_
 
 from learning_core.coach import Coach
 from errors import ToolError
-from learning_policy import checkpoint_requires_record, has_observation
+from learning_policy import has_observation
 from learning_core.plan_upgrade import path_upgrade_status
 from assessment_policy import assessment_needs_recompile, plan_goal_changed
 from .method_execution import course_evidence, receipt

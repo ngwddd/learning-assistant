@@ -1,6 +1,6 @@
 """Input contracts and operation classifications."""
 
-from learning_core import retention
+from .vocabulary import KINDS
 
 ID = {"type": "string", "minLength": 1, "maxLength": 128}
 TEXT = {"type": "string", "minLength": 1, "maxLength": 4000, "pattern": r"\S"}
@@ -8,7 +8,7 @@ OFFSET = {"type": "integer", "minimum": -840, "maximum": 840}
 MINS = {"type": "integer", "minimum": 1, "maximum": 1440}
 ANCHOR = {"session_id": ID, "node_code": ID}
 
-CARD_FIELDS = {"front": TEXT, "back": TEXT, "kind": {"enum": sorted(retention.KINDS)},
+CARD_FIELDS = {"front": TEXT, "back": TEXT, "kind": {"enum": sorted(KINDS)},
                "tag": {"type": "string", "maxLength": 80}, "hint": {"type": "string", "maxLength": 400}}
 CARD = {"type": "object", "properties": CARD_FIELDS, "required": ["front", "back"], "additionalProperties": False}
 TASK_FIELDS = {"title": TEXT, "due_at": ID, "minutes": MINS, "recovery": TEXT}

@@ -1,4 +1,10 @@
-# 学习助手 MVP 模块职责
+# 学习助手模块职责 · Architecture
+
+0.1.9 的 HTTP 与 MCP 入口通过共享契约调用 learning_services 或 Core。模型调用和预算结算位于 learning_ai，工作区事务与历史查询位于 storage。Contracts 只定义数据与公共词汇。其余事务内 SQL 按函数登记，新增调用由 CI 拦截。
+
+[依赖矩阵与例外](adr/0003-maintenance.md) · [维护流程](MAINTENANCE.md) · [兼容入口](architecture/compatibility.md)
+
+## 原始 MVP 模块索引
 
 适用于 Alpha 0.0.5。模型生成课程，MCP 校验、保存和恢复学习。普通课程的工具入口依次为 `session_open`、`goal_confirm`、`plan_launch`。
 

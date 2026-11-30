@@ -11,6 +11,25 @@ from zipfile import ZipFile
 from urllib.request import Request, urlopen
 
 
+COMPATIBILITY_MODULES = {
+    "coach": "learning_core.coach",
+    "learning_web.application": "learning_services.application",
+    "learning_web.phase2": "learning_services.course",
+    "learning_web.phase4": "learning_services.ongoing",
+    "learning_web.phase5": "learning_services.library",
+    "learning_web.prompts": "learning_ai.prompts",
+    "learning_web.provider": "learning_ai.provider",
+    "learning_web.records": "storage.model_records",
+    "learning_web.research": "learning_ai.research",
+    "learning_web.views": "learning_contracts.results",
+    "lessons": "learning_core.lessons",
+    "path_compiler": "learning_core.path_compiler",
+    "plan_upgrade": "learning_core.plan_upgrade",
+    "planner": "learning_core.planner",
+    "planning_workflow": "learning_core.planning_workflow",
+}
+
+
 def main():
     directory = Path(sys.argv[1]).resolve()
     wheel, = directory.glob("*.whl")
@@ -28,6 +47,11 @@ def main():
                        cwd=root, check=True)
         server = scripts / ("study-path.exe" if os.name == "nt" else "study-path")
         http = scripts / ("study-path-http.exe" if os.name == "nt" else "study-path-http")
+        # A fresh interpreter per alias catches initialization and import-order regressions.
+        for legacy, owner in COMPATIBILITY_MODULES.items():
+            subprocess.run([str(python), "-I", "-c",
+                            "from importlib import import_module as load; import sys; "
+                            "assert load(sys.argv[1]) is load(sys.argv[2])", legacy, owner], cwd=root, check=True)
         version = subprocess.check_output([str(server), "--version"], text=True, cwd=root)
         package_version = wheel.name.split("-")[1]
         runtime_version = (package_version.removesuffix("a0") + "-alpha" if package_version.endswith("a0")

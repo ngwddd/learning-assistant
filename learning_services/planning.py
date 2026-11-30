@@ -1,5 +1,12 @@
 """Application services for planning."""
 
+from learning_ai import prompts
+from learning_contracts.validation import check_arguments, input_schema
+from learning_core import knowledge
+from learning_core.domain import confirmed_profile, research_basis, research_excerpts, strategy
+from learning_core.plans import preview_plan
+from plan_contracts import PLAN_PROPERTIES, PLAN_REQUIRED
+from storage import model_records as records
 from errors import ToolError
 from learning_core.path_compiler import compile_path
 from schema_catalog import SCHEMAS
@@ -54,3 +61,96 @@ def path_compile(st, args):
     sid = need(args, "session_id")
     need_session(st, sid)
     return compile_path(st, sid, need(args, "spec", dict), args)
+
+
+def plan_basis(store, sid, goal, material_ids=None):
+    current = store.path_active(sid)
+    basis = {"version": current["version"] if current else 0,
+            "profile": confirmed_profile(store, sid, goal).get("profile_id"),
+            "research": research_basis(store, sid, current["id"] if current else None, goal).get("research_id"),
+            "inquiries": [item["id"] for item in knowledge.course_context(store.main, sid)]}
+    if material_ids is not None:
+        materials = [knowledge.read_material(store.main, ident, for_planning=True) for ident in material_ids]
+        basis.update(material_ids=material_ids, materials=[
+            {key: item[key] for key in ("id", "revision", "digest")} for item in materials],
+            preferences=knowledge.preferences(store.main),
+            candidates=knowledge.reuse_candidates(store, sid, goal["terminal"], (store.get_session(sid)["raw_goal"],)))
+    return basis
+
+def generate(app, args):
+    sid = args["session_id"]
+    with app.store() as store:
+        session = need_session(store, sid)
+        goal = store.goal_get(sid)
+        if not goal:
+            raise ToolError("E_CONFLICT", "请先确认学习目标")
+        active = store.path_active(sid)
+        base_version = active["version"] if active else 0
+        sources = research_excerpts(store, sid, active["id"] if active else None, goal)
+        basis = research_basis(store, sid, active["id"] if active else None, goal)
+        domain_profile = confirmed_profile(store, sid, goal)
+        material_ids = list(dict.fromkeys(args.get("material_ids", [])))
+        context_basis = plan_basis(store, sid, goal, material_ids)
+        inquiry = knowledge.course_context(store.main, sid)
+        candidates = context_basis["candidates"]
+        materials = [{**ref, "content": knowledge.read_material(store.main, ref["id"])["content"]}
+                     for ref in context_basis["materials"]]
+    context = {key: goal[key] for key in ("terminal", "hours_week", "deadline")}
+    context.update(raw_goal=session["raw_goal"][:4000], materials=args.get("materials", []),
+                   constraints={key: goal["constraints"][key] for key in
+                                ("baseline", "daily_minutes", "required_mastery", "required_criteria")
+                                if key in goal["constraints"]})
+    context["workspace_materials"] = materials
+    context["learning_preferences"] = context_basis["preferences"]
+    context["domain_strategy"] = domain_profile
+    context["research_sources"] = sources
+    context["research_basis"] = basis
+    if inquiry:
+        context["related_inquiries"] = inquiry
+    if candidates:
+        context["prior_ability_candidates"] = candidates
+    context["learner_confirmed_subjects"] = args.get("subjects", [])
+    compact = app.provider is not None and "compact_plan" in app.provider.capabilities
+    instructions, schema = ((prompts.COMPACT_PLAN, prompts.COMPACT_PLAN_SCHEMA) if compact
+                            else (prompts.PLAN, prompts.PLAN_SCHEMA))
+    candidate, usage = app._model("course_plan", instructions, context, schema, 4500)
+    if compact:
+        candidate = prompts.compact_course(candidate)
+    plan = prompts.to_plan(sid, candidate, base_version)
+    alignment = None
+    if candidate["first_exercises"] and candidate["bands"] and candidate["bands"][0]["skills"]:
+        initial = candidate["bands"][0]["skills"][0]
+        alignment = app.check_alignment(
+            {"node": initial["name"], "practice": initial["practice"], "lesson": initial["teaching"]},
+            candidate["first_exercises"])
+        initial_strategy = strategy(context["domain_strategy"], {**initial, "desc": initial["practice"]})
+        if initial_strategy["method"] in ("proof", "code", "training"):
+            for exercise in plan["first_exercises"]:
+                exercise.pop("verification", None)
+
+    def finalize(store):
+        if store.goal_get(sid) != goal:
+            raise ToolError("E_CONFLICT", "目标有变化，请重新生成草案")
+        if plan_basis(store, sid, goal, material_ids) != context_basis:
+            raise ToolError("E_CONFLICT", "规划引用的资料、能力证据或课程状态已更新，请重新生成草案")
+        try:
+            check_arguments(plan, input_schema(*(PLAN_PROPERTIES, PLAN_REQUIRED), allow_extensions=False))
+            if args.get("method_execution"):
+                plan["method_execution"] = True
+            if basis.get("research_id"):
+                plan["domain_research_basis"] = {"research_id": basis["research_id"], "state": basis["state"],
+                                                 "source_ids": [item["id"] for item in basis["sources"] if item.get("id")]}
+            preview = preview_plan(store, plan)
+        except (ValueError, SchemaError):
+            raise ToolError("E_MODEL_OUTPUT", "模型草案未通过课程结构校验") from None
+        except ToolError as error:
+            if error.code in ("E_SCHEMA", "E_EDGE", "E_CYCLE"):
+                raise ToolError("E_MODEL_OUTPUT", "模型草案未通过课程业务校验") from None
+            raise
+        draft_id = records.save_draft(store.main, {**plan, "_context_basis": context_basis}, goal)
+        outline = [{"name": band["name"], "skills": [node["name"] for node in band["skills"]]}
+                   for band in plan["bands"]]
+        return {"draft_id": draft_id, "preview": preview, "outline": outline, "usage": usage,
+                "alignment_usage": alignment, "prior_ability_candidates": candidates}
+
+    return finalize

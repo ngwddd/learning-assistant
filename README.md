@@ -4,7 +4,7 @@
 
 Turn a learning goal and optional materials into a path you can adjust as you go. Try “I want to summarize my monthly spending in a spreadsheet. I have 15 minutes per session.” The assistant can plan your first lesson, track which exercises you completed independently, and pick up where you left off.
 
-[0.1.8 公开预览 · Public preview](https://github.com/ngwddd/learning-assistant/releases/tag/v0.1.8) · [MIT License](LICENSE)
+[0.1.9 公开预览 · Public preview](https://github.com/ngwddd/learning-assistant/releases/tag/v0.1.9) · [MIT License](LICENSE)
 
 ## 学习体验 · What you can do
 
@@ -56,7 +56,7 @@ Run the command below from the source checkout to check the MCP interface, cours
 python -X utf8 verify_mvp.py
 ```
 
-[代码结构 · Architecture (中文)](docs/COUPLING.md) · [版本说明 · Release notes](docs/0.1.8.md) · [历次发布 · Release history](https://github.com/ngwddd/learning-assistant/releases)
+[代码结构 · Architecture (中文)](docs/COUPLING.md) · [版本说明 · Release notes](docs/0.1.9.md) · [历次发布 · Release history](https://github.com/ngwddd/learning-assistant/releases)
 
 <details>
 <summary>版本文档索引 · Version documentation index (中文)</summary>

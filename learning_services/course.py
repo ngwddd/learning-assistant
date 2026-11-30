@@ -12,7 +12,8 @@ from learning_core.practice import add_task, check_task_session, next_hint, requ
 from learning_core.requirements import need_session
 from learning_core.planning_workflow import _current_assessment_research
 
-from learning_ai import prompts, research
+from learning_ai import prompts, research  # research remains the legacy test/customization hook
+from .research import prepare_domain
 from storage import model_records as records
 from learning_ai.provider import network_status
 
@@ -221,7 +222,7 @@ def prepare_model(app, route, args):
         return save
     sid = args["session_id"]
     if route in ("domain/profile", "domain/research"):
-        return _prepare_domain(app, route, args)
+        return prepare_domain(app, route, args)
     if route == "domain/lesson":
         from teaching_policy import validate_lesson_text
 
@@ -256,7 +257,7 @@ def prepare_model(app, route, args):
         fields = [item["id"] for item in state["steps"] if not item.get("case")]
         context = {"node": ability["name"], "scope": ability.get("desc"), "method": state["method"],
                    "steps_to_review": fields, "submissions": submissions}
-        if app.provider is not None and app.provider.name == "deepseek":
+        if app.provider is not None and "method_review_choices" in app.provider.capabilities:
             schema = prompts.method_review_choices(fields, submissions)
             result, usage = app._model("method_review", prompts.METHOD_REVIEW_CHOICES, context, schema, 1200)
             verdict = {"feedback": result["feedback"], "checks": [
@@ -391,50 +392,3 @@ def _diagnostic_basis(store, sid, node, requested):
         if all(candidate[key] == requested[key] for key in ("course_id", "node_code")):
             return candidate
     raise ToolError("E_CONFLICT", "相关旧能力当前不可用，请刷新候选")
-
-
-def _prepare_domain(app, route, args):
-    sid = args["session_id"]
-    with app.store() as store:
-        need_session(store, sid)
-        goal = store.goal_get(sid)
-        if not goal:
-            raise ToolError("E_CONFLICT", "请先确认学习目标")
-        active = store.path_active(sid)
-        path_id = active["id"] if active else None
-        profile = domain.confirmed_profile(store, sid, goal)
-    if route == "domain/profile":
-        with app.store() as store:
-            saved = domain.latest_research(store, sid, path_id)
-        result = {"profile": profile, "research": saved}
-        if args.get("assist"):
-            context = {"goal": goal["terminal"], "baseline": goal["constraints"].get("baseline"), "rules": profile}
-            proposal, usage = app._model("domain_profile", prompts.DOMAIN_PROFILE, context, prompts.DOMAIN_PROFILE_SCHEMA, 550)
-            result.update(suggestion=proposal, usage=usage)
-        return lambda store: result
-
-    result = research.research(args["topic"], profile["domain"], args["depth"])
-    if args["depth"] == "R3":
-        corpus = research.comparison_tracks(result)
-        full_sources = {item["id"] for entries in corpus.values() for item in entries if item["status"] == "direct_read"}
-        if len(full_sources) > 1 and app.provider:
-            try:
-                comparison, _ = app._model("research_compare", prompts.RESEARCH_COMPARE,
-                                           {"topic": args["topic"], "sources": corpus},
-                                           prompts.RESEARCH_COMPARE_SCHEMA, 1300)
-                research.apply_comparison(result, comparison)
-            except ToolError:
-                result["comparison_unavailable"] = True
-
-    def save(store):
-        current = store.path_active(sid)
-        if (current["id"] if current else None) != path_id or store.goal_get(sid) != goal:
-            raise ToolError("E_CONFLICT", "课程目标或路径已变化，请重新调研")
-        previous = domain.latest_research(store, sid, path_id)
-        if previous and previous.get("goal") == goal["terminal"]:
-            research.accumulate(previous, result)
-        result.update(path_id=path_id, goal=goal["terminal"])
-        store._insert_eval(sid, "domain_research", result)
-        return result
-
-    return save

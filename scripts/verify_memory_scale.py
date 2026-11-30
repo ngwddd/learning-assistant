@@ -7,6 +7,9 @@ from math import ceil
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from statistics import median
+from threading import Lock
+from unittest.mock import patch
+from collections import Counter
 import secrets
 import sys
 from tempfile import TemporaryDirectory
@@ -42,6 +45,7 @@ def main():
     parser.add_argument("--events", type=int, default=50000)
     parser.add_argument("--repetitions", type=int, default=100)
     parser.add_argument("--mixed", action="store_true", help="Include long, failed, assisted and pending recall, practice cycles and concurrent local API calls")
+    parser.add_argument("--workers", type=int, nargs="+", default=[2], choices=range(1, 65))
     parser.add_argument("--allocations", action="store_true", help="Measure a separate Python allocation peak for statistics")
     arguments = parser.parse_args()
     if arguments.repetitions < 1:
@@ -53,7 +57,7 @@ def main():
         workspace = Path(root) / "bench"
         measure_workspace(workspace, arguments, size)
         if arguments.mixed:
-            exercise_concurrent_api(workspace, arguments.repetitions, size)
+            exercise_concurrent_api(workspace, arguments.repetitions, size, arguments.workers)
 
 
 def measure_workspace(root, arguments, size):
@@ -111,7 +115,7 @@ def make_mixed(db, ids, timestamp, events):
     assert db.execute("SELECT COUNT(*) FROM recall_event").fetchone()[0] == events + 8
 
 
-def exercise_concurrent_api(root, repetitions, size):
+def exercise_concurrent_api(root, repetitions, size, worker_counts):
     app = Application(root)
 
     def call(route, args, key=None):
@@ -138,16 +142,55 @@ def exercise_concurrent_api(root, repetitions, size):
             assert len(agenda_result["scheduled"]) + len(agenda_result["remaining"]) >= size - 8
         return index % 2, (perf_counter() - start) * 1000
 
-    def measure(label, invoke):
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            samples = list(pool.map(lambda index: exercise(index, invoke, label), range(repetitions * 2)))
-        for operation, name in ((0, "agenda read"), (1, "goal write")):
-            report(f"{label} concurrent {name}", [elapsed for kind, elapsed in samples if kind == operation])
+    waits = []
 
-    measure("application", call)
+    class TimedLock:
+        def __init__(self):
+            self.lock = Lock()
+
+        def __enter__(self):
+            start = perf_counter()
+            self.lock.acquire()
+            waits.append((perf_counter() - start) * 1000)
+
+        def __exit__(self, *_):
+            self.lock.release()
+
+    def measure(label, invoke, workers):
+        waits.clear()
+
+        def sample(index):
+            try:
+                kind, elapsed = exercise(index, invoke, f"{label}-{workers}")
+                return kind, elapsed, None
+            except AssertionError:
+                raise
+            except Exception as error:
+                return index % 2, None, getattr(error, "code", None) or str(error)
+
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            samples = list(pool.map(sample, range(repetitions * 2)))
+        failures = Counter(error for _, _, error in samples if error is not None)
+        print(f"{label} workers={workers}: failures={sum(failures.values())}/{len(samples)} {dict(failures)}")
+        if waits:
+            report(f"{label} workers={workers} workspace lock wait", waits)
+        for operation, name in ((0, "agenda read"), (1, "goal write")):
+            times = [elapsed for kind, elapsed, error in samples if kind == operation and error is None]
+            if times:
+                report(f"{label} workers={workers} {name}", times)
+        return sum(failures.values())
+
+    failures = 0
+    app.repository.lock = TimedLock()
     token = secrets.token_urlsafe(32)
-    reboot(root.parent, {root.name: token}, lambda server: measure(
-        "HTTP", lambda route, args, key: request(server, token, route, args, key=key)))
+    for workers in worker_counts:
+        failures += measure("application", call, workers)
+        with patch("storage.workspace.Lock", TimedLock):
+            failures += reboot(root.parent, {root.name: token}, lambda server: measure(
+                "HTTP", lambda route, args, key: request(server, token, route, args, key=key), workers))
+    if failures:
+        raise SystemExit(f"{failures} benchmark requests failed")
+
 
 if __name__ == "__main__":
     main()

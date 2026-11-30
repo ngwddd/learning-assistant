@@ -6,7 +6,8 @@ from random import SystemRandom
 import unicodedata
 from uuid import uuid4
 
-from storage.memory import _read, due_candidates, pending_recall, schedule, supersede
+from storage.memory import _read, due_candidates, pending_review, pending_recall, schedule, supersede
+from learning_contracts.vocabulary import KINDS
 from errors import ToolError
 import learning_clock
 from learning_core.lessons import lesson_inventory
@@ -15,7 +16,6 @@ from .disposition import is_blocked
 
 INTERVAL_DAYS = (1, 3, 7, 14, 30, 60)
 ALGORITHM = "interval-v1"
-KINDS = {"front_back", "cloze", "bidirectional", "open", "strict"}
 
 
 def now():
@@ -302,10 +302,7 @@ def review_details(db, ident):
 
 
 def review(db, ident, verdict, reference="self_review"):
-    event = db.execute("SELECT * FROM recall_event WHERE id=? AND verdict='pending'", (ident,)).fetchone()
-    item = _read(db, event["item_id"]) if event else None
-    if not item or item["state"] == "archived" or item["revision"] != event["revision"]:
-        raise ToolError("E_CONFLICT", "回忆已复核或记忆内容已更新")
+    event, _ = pending_review(db, ident)
     return _finish(db, event, verdict, event["answer"], reference if verdict != "inconclusive" else "recorded")
 
 

@@ -139,6 +139,11 @@ def _check_database(conn, required, reference=None):
                 raise ValueError("快照路径、目标或模板含不可读数据") from exc
 
 
+def _has_material_revision(conn, ident, revision, digest):
+    return conn.execute("SELECT 1 FROM learner_material_content WHERE material_id=? AND revision=? AND digest=?",
+                        (ident, revision, digest)).fetchone() is not None
+
+
 def _check_knowledge_references(conn):
     for ident, revision, content, digest in conn.execute(
             "SELECT material_id,revision,content,digest FROM learner_material_content"):
@@ -152,8 +157,7 @@ def _check_knowledge_references(conn):
         if not conn.execute("SELECT 1 FROM path WHERE id=? AND session_id=?", (entry.get("path_id"), sid)).fetchone():
             raise ValueError("快照中的资料记录不属于此课程路径")
         for ref in entry.get("materials", []):
-            if not conn.execute("SELECT 1 FROM learner_material_content WHERE material_id=? AND revision=? AND digest=?",
-                                (ref.get("id"), ref.get("revision"), ref.get("digest"))).fetchone():
+            if not _has_material_revision(conn, ref.get("id"), ref.get("revision"), ref.get("digest")):
                 raise ValueError("快照中的课程引用了不存在的资料修订")
     for task_sid, target_sid, source_sid, source_spec, source_node in conn.execute(
             "SELECT t.session_id,p.session_id,s.session_id,s.spec,d.source_node FROM course_diagnostic d "
@@ -196,9 +200,8 @@ def _check_phase4_references(conn):
             if link.get("knowledge_id") and not conn.execute("SELECT 1 FROM knowledge_note WHERE id=?",
                                                               (link["knowledge_id"],)).fetchone():
                 raise ValueError("快照中的知识来源不存在")
-            if link.get("material_id") and not conn.execute(
-                    "SELECT 1 FROM learner_material_content WHERE material_id=? AND revision=? AND digest=?",
-                    (link["material_id"], link.get("material_revision"), link.get("material_digest"))).fetchone():
+            if link.get("material_id") and not _has_material_revision(
+                    conn, link["material_id"], link.get("material_revision"), link.get("material_digest")):
                 raise ValueError("快照中的记忆资料版本不存在")
             if not link.get("session_id"):
                 continue

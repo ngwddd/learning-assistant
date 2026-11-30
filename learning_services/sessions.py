@@ -1,7 +1,6 @@
 """Application services for sessions."""
 
 from briefing import BRIEF_SECTIONS, _audience_key, brief_quality, brief_status
-from errors import ToolError
 from schema_catalog import SCHEMAS
 from validate import SchemaError, validate
 from learning_core.requirements import need, need_session

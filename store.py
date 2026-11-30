@@ -5,7 +5,7 @@ import sqlite3
 from pathlib import Path
 
 from local_inputs import _local_path, input_path
-from storage.schema import MAIN_DDL, TPL_DDL, migrate_main, migrate_tpl, migrate_web_ledger
+from storage.schema import MAIN_DDL, TPL_DDL, apply_schema, migrate_main, migrate_tpl, migrate_web_ledger
 from storage.sessions import SessionRecords
 from storage.plans import PlanRecords
 from storage.practice import PracticeRecords
@@ -50,7 +50,7 @@ class Store(SessionRecords, PlanRecords, PracticeRecords, AssessmentRecords, Evi
         self.main = sqlite3.connect(str(self.main_path))
         self.main.row_factory = sqlite3.Row
         self.main.execute("PRAGMA foreign_keys=ON")
-        self.main.executescript(MAIN_DDL)
+        apply_schema(self.main, MAIN_DDL)
         self.main.execute(
             "INSERT OR IGNORE INTO meta(key, value) VALUES('schema_version', '1.0')"
         )
@@ -60,7 +60,7 @@ class Store(SessionRecords, PlanRecords, PracticeRecords, AssessmentRecords, Evi
 
         self.tpl = sqlite3.connect(str(self.tpl_path))
         self.tpl.row_factory = sqlite3.Row
-        self.tpl.executescript(TPL_DDL)
+        apply_schema(self.tpl, TPL_DDL)
         self._migrate_tpl()
         return self
 
