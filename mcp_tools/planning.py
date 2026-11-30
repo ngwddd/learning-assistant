@@ -1,70 +1,11 @@
-"""MCP handlers for planning."""
+"""Compatibility names registered by the MCP adapter."""
 
-from errors import ToolError
-from path_compiler import compile_path
-from schema_catalog import SCHEMAS
-from validate import SchemaError, validate
-from .common import need, need_session
-from learning_core.plans import (
-    get_learning_state, preview_legacy_upgrade,
-    publish_plan,
+from learning_services.planning import (
+    map_upsert as t_map_upsert,
+    map_get as t_map_get,
+    gate_record as t_gate_record,
+    path_compile as t_path_compile,
+    get_learning_state as t_learning_state,
+    preview_legacy_upgrade as t_plan_upgrade_preview,
+    publish_plan as t_plan_launch,
 )
-
-
-def t_map_upsert(st, args):
-    sid = need(args, "session_id")
-    need_session(st, sid)
-    nodes = need(args, "nodes", list)
-    edges = args.get("edges") or []
-    errs = validate({"version": "1.0", "session_id": sid, "nodes": nodes, "edges": edges},
-                    SCHEMAS["domainmap"])
-    if errs:
-        raise SchemaError(errs)
-    try:
-        res = st.map_upsert(sid, nodes, edges)
-    except LookupError as exc:
-        raise ToolError("E_EDGE", str(exc))
-    return {"ok": True, **res}
-
-
-def t_map_get(st, args):
-    sid = need(args, "session_id")
-    need_session(st, sid)
-    got = st.map_get(sid)
-    if not got:
-        return {"ok": True, "found": False}
-    return {"ok": True, "found": True, **got}
-
-
-def t_gate_record(st, args):
-    sid = need(args, "session_id")
-    need_session(st, sid)
-    dims = need(args, "dims", dict)
-    try:
-        res = st.gate_record(sid, need(args, "stage"), dims,
-                             args.get("reasons") or {}, args.get("risks") or [])
-    except ValueError as exc:
-        raise ToolError("E_SCHEMA", str(exc))
-    res["ok"] = True
-    res["note"] = "只记录，不判定：verdict 恒为 NOT_JUDGED"
-    return res
-
-
-def t_path_compile(st, args):
-    sid = need(args, "session_id")
-    need_session(st, sid)
-    return compile_path(st, sid, need(args, "spec", dict), args)
-
-
-
-
-def t_learning_state(st, args):
-    return get_learning_state(st, args)
-
-
-def t_plan_upgrade_preview(st, args):
-    return preview_legacy_upgrade(st, args)
-
-
-def t_plan_launch(st, args):
-    return publish_plan(st, args)

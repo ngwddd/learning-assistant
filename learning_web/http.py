@@ -13,8 +13,8 @@ from time import monotonic
 
 from errors import ToolError
 from validate import SchemaError
-from .application import Application, error_response
-from .provider import DeepSeekResponses, OpenAIResponses
+from learning_services.application import Application, error_response
+from learning_ai.provider import DeepSeekResponses, OpenAIResponses
 
 _MAX_BODY = 65536
 _LOG = logging.getLogger(__name__)

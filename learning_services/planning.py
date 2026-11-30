@@ -1,0 +1,56 @@
+"""Application services for planning."""
+
+from errors import ToolError
+from path_compiler import compile_path
+from schema_catalog import SCHEMAS
+from validate import SchemaError, validate
+from learning_core.requirements import need, need_session
+from learning_core.plans import (
+    get_learning_state, preview_legacy_upgrade,
+    publish_plan,
+)
+
+
+def map_upsert(st, args):
+    sid = need(args, "session_id")
+    need_session(st, sid)
+    nodes = need(args, "nodes", list)
+    edges = args.get("edges") or []
+    errs = validate({"version": "1.0", "session_id": sid, "nodes": nodes, "edges": edges},
+                    SCHEMAS["domainmap"])
+    if errs:
+        raise SchemaError(errs)
+    try:
+        res = st.map_upsert(sid, nodes, edges)
+    except LookupError as exc:
+        raise ToolError("E_EDGE", str(exc))
+    return {"ok": True, **res}
+
+
+def map_get(st, args):
+    sid = need(args, "session_id")
+    need_session(st, sid)
+    got = st.map_get(sid)
+    if not got:
+        return {"ok": True, "found": False}
+    return {"ok": True, "found": True, **got}
+
+
+def gate_record(st, args):
+    sid = need(args, "session_id")
+    need_session(st, sid)
+    dims = need(args, "dims", dict)
+    try:
+        res = st.gate_record(sid, need(args, "stage"), dims,
+                             args.get("reasons") or {}, args.get("risks") or [])
+    except ValueError as exc:
+        raise ToolError("E_SCHEMA", str(exc))
+    res["ok"] = True
+    res["note"] = "只记录，不判定：verdict 恒为 NOT_JUDGED"
+    return res
+
+
+def path_compile(st, args):
+    sid = need(args, "session_id")
+    need_session(st, sid)
+    return compile_path(st, sid, need(args, "spec", dict), args)

@@ -20,7 +20,7 @@ study-path-http = "learning_web.http:main"
 Repository = "https://github.com/ngwddd/learning-assistant"
 
 [tool.setuptools]
-packages = ["coaching", "mcp_tools", "storage", "learning_core", "learning_web", "schema", "skill", "skill.references"]
+packages = ["learning_contracts", "learning_services", "learning_ai", "coaching", "mcp_tools", "storage", "learning_core", "learning_web", "schema", "skill", "skill.references"]
 py-modules = [
     "adapters",
     "answer_verification",

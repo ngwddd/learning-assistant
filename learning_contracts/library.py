@@ -1,0 +1,31 @@
+"""Input contracts and operation classifications."""
+
+
+
+ID = {"type": "string", "minLength": 1, "maxLength": 128}
+FLAG = {"type": "boolean"}
+LIMIT = {"type": "integer", "minimum": 1, "maximum": 50}
+STYLE = {"type": "string", "enum": ["balanced", "examples", "practice", "theory"]}
+TITLE = {"type": "string", "maxLength": 120, "pattern": r"\S"}
+REVISION = {"type": "integer", "minimum": 1}
+ROUTES = {
+    "network/open": ({"id": ID}, ["id"]),
+    "library/list": ({"include_archived": FLAG, "before_id": ID}, []),
+    "library/detail": ({"id": ID, "revision": REVISION}, ["id"]),
+    "library/open": ({"id": ID, "revision": REVISION}, ["id"]),
+    "library/versions": ({"id": ID}, ["id"]),
+    "library/save": ({"id": ID, "base_revision": REVISION, "title": TITLE,
+                       "content": {"type": "string", "maxLength": 3000, "pattern": r"\S"}}, ["title", "content"]),
+    "library/archive": ({"id": ID, "archive": FLAG}, ["id", "archive"]),
+    "profile/preferences": ({}, []),
+    "profile/preference_save": ({"style": STYLE, "minutes": {"type": "integer", "minimum": 5, "maximum": 240}}, ["style"]),
+    "learning/diagnostics": ({"session_id": ID, "node_code": ID}, ["session_id"]),
+    "network/list": ({"parent_id": ID, "before_id": ID, "include_archived": FLAG, "limit": LIMIT,
+                      "query": {"type": "string", "maxLength": 200}}, []),
+    "network/detail": ({"id": ID}, ["id"]),
+    "network/archive": ({"id": ID, "archive": FLAG}, ["id", "archive"]),
+    "network/course": ({"id": ID, "session_id": ID, "goal": {"type": "string", "maxLength": 3000, "pattern": r"\S"}}, ["id"]),
+    "profile/abilities": ({"limit": LIMIT, "before_id": ID}, []),
+}
+READ_ONLY = {"network/list", "network/detail", "profile/abilities", "library/list", "library/detail", "library/versions",
+             "profile/preferences", "learning/diagnostics"}
