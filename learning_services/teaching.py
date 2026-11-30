@@ -1,7 +1,7 @@
 """MCP lesson operations."""
 
 from errors import ToolError
-from lessons import lesson_view
+from learning_core.lessons import lesson_view
 from teaching_policy import validate_lesson_text
 from learning_core.requirements import need
 from learning_core.teaching import _active_node, get_lesson

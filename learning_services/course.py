@@ -3,14 +3,14 @@
 import re
 from time import time
 
-from coach import Coach
+from learning_core.coach import Coach
 from errors import ToolError
 from learning_policy import verified_attempt
 from learning_core import domain, domain_checks, knowledge, method_execution, replanning, retention
 from learning_core.assessment import band_gate, graduation, record_checkpoint
 from learning_core.practice import add_task, check_task_session, next_hint, require_current_task_plan, week_report
 from learning_core.requirements import need_session
-from planning_workflow import _current_assessment_research
+from learning_core.planning_workflow import _current_assessment_research
 
 from learning_ai import prompts, research
 from storage import model_records as records

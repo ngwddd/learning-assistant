@@ -8,7 +8,7 @@ import statistics
 from math import ceil
 from datetime import datetime
 from learning_policy import budget_seconds
-from lessons import lesson_inventory, lesson_view
+from learning_core.lessons import lesson_inventory, lesson_view
 from coaching.budget import daily_budget, time_options
 import learning_clock
 from term_reviews import due_term_reviews

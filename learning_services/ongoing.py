@@ -3,7 +3,7 @@
 from errors import ToolError
 from learning_core import agenda, cycles, domain, knowledge, retention
 
-from learning_contracts.ongoing import ROUTES, READ_ONLY, MODEL
+from learning_contracts.ongoing import CARD_FIELDS, ROUTES, READ_ONLY, MODEL
 
 
 def execute(store, route, args):

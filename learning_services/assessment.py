@@ -1,6 +1,6 @@
 """MCP adapters for assessment and artifact handling."""
 
-from coach import Coach
+from learning_core.coach import Coach
 from errors import ToolError
 from learning_core.requirements import need, need_session, require_current_plan
 from learning_policy import checkpoint_requires_record, has_observation

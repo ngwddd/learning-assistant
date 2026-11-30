@@ -9,6 +9,35 @@ from storage.common import now, nid, _json, _load, transaction
 
 
 class PlanRecords:
+    def path_history(self, sid):
+        result = []
+        for row in self.main.execute("SELECT id AS path_id,version,status,created_at,spec FROM path "
+                                      "WHERE session_id=? ORDER BY version DESC", (sid,)):
+            item = dict(row)
+            item["change"] = _load(item.pop("spec"), {}).get("launch", {}).get("replan", {})
+            result.append(item)
+        return result
+
+    def path_waterline_rows(self, sid):
+        tables = ("task", "attempt", "eval", "manual_pass", "review", "research", "goal",
+                  "note", "dig", "artifact", "term", "node", "edge")
+        rows = [[tuple(row) for row in self.main.execute(
+            f"SELECT * FROM {table} WHERE session_id=? ORDER BY rowid", (sid,))] for table in tables]
+        return rows
+
+    def maximum_band_number(self, sid):
+        return self.main.execute(
+            "SELECT MAX(CAST(SUBSTR(json_extract(b.value,'$.code'),2) AS INTEGER)) "
+            "FROM path p, json_each(p.spec,'$.bands') b WHERE p.session_id=?", (sid,)).fetchone()[0] or 0
+
+    def path_version(self, sid, version):
+        return self.main.execute("SELECT id,spec,status FROM path WHERE session_id=? AND version=?",
+                                 (sid, version)).fetchone()
+
+    def path_methods(self, sid, path_id):
+        return self.main.execute("SELECT body FROM eval WHERE session_id=? AND kind='node_method' "
+                                 "AND json_extract(body,'$.path_id')=? ORDER BY rowid", (sid, path_id))
+
     def map_upsert(self, sid: str, nodes, edges) -> dict:
         codes = [n["code"] for n in nodes]
         if len(codes) != len(set(codes)):

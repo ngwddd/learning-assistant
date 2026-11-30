@@ -1,9 +1,9 @@
 """Shared plan publication, preview and resumption."""
 
 from errors import ToolError
-from lessons import lesson_inventory
-from plan_upgrade import path_upgrade_status, upgrade_draft
-from planning_workflow import launch_plan, learning_state
+from learning_core.lessons import lesson_inventory
+from learning_core.plan_upgrade import path_upgrade_status, upgrade_draft
+from learning_core.planning_workflow import launch_plan, learning_state
 from .requirements import need, need_session
 
 

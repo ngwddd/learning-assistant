@@ -1,10 +1,7 @@
 """Private web use cases over the same learning services used by MCP."""
 
-from contextlib import closing, contextmanager
 import json
 from pathlib import Path
-from threading import Lock
-from time import monotonic
 
 from domain_constants import TASK_KINDS
 from errors import ToolError
@@ -18,16 +15,18 @@ from learning_core.requirements import need_session
 from learning_core.teaching import get_lesson
 from storage.common import transaction
 from storage.workspace_lock import workspace_lock
-from store import Store
+from storage.workspace import WorkspaceRepository
+from learning_contracts.workspace import WorkspaceAccess
 from learning_contracts.operations import operation_inputs
 from validate import SchemaError, validate
-from . import course as phase2, ongoing as phase4, library as phase5
-from learning_ai import prompts
+from learning_contracts.validation import check_arguments, input_schema
+from . import course, ongoing, library
+from learning_ai import gateway, prompts
 from storage import model_records as records
 from learning_contracts.results import public_result
 from learning_contracts.generation import INPUTS as _EXTRAS
 
-_TRANSPORT_SCHEMAS = operation_inputs(TASK_KINDS)
+_OPERATION_INPUTS = operation_inputs(TASK_KINDS)
 _SERVICES = {
     "goals/open": ("session_open", open_goal),
     "goals/confirm": ("goal_confirm", confirm_goal),
@@ -35,25 +34,16 @@ _SERVICES = {
     "learning/day": ("day_start", start_day),
     "learning/lesson": ("lesson_get", get_lesson),
 }
-_WRITE = (set(_SERVICES) | set(_EXTRAS) | set(phase2.ROUTES) | set(phase4.ROUTES) | set(phase5.ROUTES)) - (
-    {"learning/state"} | phase2.READ_ONLY | phase4.READ_ONLY | phase5.READ_ONLY)
-_MODEL_ROUTES = {"plans/generate", "learning/evaluate"} | phase2.MODEL | phase4.MODEL
-
-
-def _schema(properties, required):
-    return {"type": "object", "properties": properties, "required": required, "additionalProperties": False}
-
-
-def _check(value, schema):
-    errors = validate(value, schema)
-    if errors:
-        raise SchemaError(errors)
+_WRITE = (set(_SERVICES) | set(_EXTRAS) | set(course.ROUTES) | set(ongoing.ROUTES) | set(library.ROUTES)) - (
+    {"learning/state"} | course.READ_ONLY | ongoing.READ_ONLY | library.READ_ONLY)
+_MODEL_ROUTES = {"plans/generate", "learning/evaluate"} | course.MODEL | ongoing.MODEL
 
 
 class Application:
-    def __init__(self, workspace, provider=None, *, call_limit=25, token_limit=250_000, prices=None):
+    def __init__(self, workspace, provider=None, *, call_limit=25, token_limit=250_000, prices=None,
+                 repository: WorkspaceAccess | None = None):
         self.workspace = Path(workspace)
-        self._store_lock = Lock()
+        self.repository = repository if repository is not None else WorkspaceRepository(self.workspace)
         self.model_lock = self.workspace / "data" / "web" / "model.lock"
         self.model_lock.parent.mkdir(parents=True, exist_ok=True)
         self.provider = provider
@@ -61,24 +51,22 @@ class Application:
         self.token_limit = token_limit
         self.prices = prices
 
-    @contextmanager
     def store(self):
-        with self._store_lock, closing(Store(self.workspace)) as store, store.operation():
-            yield store
+        return self.repository.open()
 
     def execute(self, route, args, key):
         if route in _SERVICES:
             name, function = _SERVICES[route]
-            schema = _schema(*_TRANSPORT_SCHEMAS[name])
-        elif route in phase5.ROUTES:
-            schema = _schema(*phase5.ROUTES[route])
-        elif route in phase4.ROUTES:
-            schema = _schema(*phase4.ROUTES[route])
-        elif route in _EXTRAS or route in phase2.ROUTES:
-            schema = _schema(*(_EXTRAS[route] if route in _EXTRAS else phase2.ROUTES[route]))
+            schema = input_schema(*_OPERATION_INPUTS[name], allow_extensions=False)
+        elif route in library.ROUTES:
+            schema = input_schema(*library.ROUTES[route], allow_extensions=False)
+        elif route in ongoing.ROUTES:
+            schema = input_schema(*ongoing.ROUTES[route], allow_extensions=False)
+        elif route in _EXTRAS or route in course.ROUTES:
+            schema = input_schema(*(_EXTRAS[route] if route in _EXTRAS else course.ROUTES[route]), allow_extensions=False)
         else:
             raise ToolError("E_NOTFOUND", "接口不存在")
-        _check(args, schema)
+        check_arguments(args, schema)
         if route not in _WRITE:
             with self.store() as store:
                 return 200, public_result(route, self._mutate(store, route, args))
@@ -92,10 +80,10 @@ class Application:
                     cached = self._cached(store, route, key, digest)
                     if cached is not None:
                         return cached
-                if route in phase4.MODEL:
-                    finalize = phase4.prepare_model(self, route, args)
-                elif route in phase2.MODEL:
-                    finalize = phase2.prepare_model(self, route, args)
+                if route in ongoing.MODEL:
+                    finalize = ongoing.prepare_model(self, route, args)
+                elif route in course.MODEL:
+                    finalize = course.prepare_model(self, route, args)
                 else:
                     finalize = self.generate(args) if route == "plans/generate" else self.evaluate(args)
                 return self._commit(route, key, digest, finalize)
@@ -118,12 +106,12 @@ class Application:
             return 200, result
 
     def _mutate(self, store, route, args):
-        if route in phase5.ROUTES:
-            return phase5.execute(store, route, args)
-        if route in phase4.ROUTES:
-            return phase4.execute(store, route, args)
-        if route in phase2.ROUTES:
-            value = phase2.execute_local(store, route, args)
+        if route in library.ROUTES:
+            return library.execute(store, route, args)
+        if route in ongoing.ROUTES:
+            return ongoing.execute(store, route, args)
+        if route in course.ROUTES:
+            value = course.execute_local(store, route, args)
             if route == "model/status":
                 value.update(call_limit=self.call_limit, token_limit=self.token_limit)
             return value
@@ -148,37 +136,8 @@ class Application:
         return _SERVICES[route][1](store, args)
 
     def _model(self, task, instructions, context, schema, output_tokens):
-        if self.provider is None or "structured_output" not in self.provider.capabilities:
-            raise ToolError("E_MODEL_CONFIG", "当前工作区未配置支持结构化输出的模型")
-        estimated_input = len(records.encoded([instructions, context, schema]).encode()) + 512
-        tokens = estimated_input + output_tokens
-        with self.store() as store, transaction(store.main, immediate=True):
-            run = records.start_model(store.main, task, self.provider, prompts.VERSION, tokens)
-
-        def reserve():
-            with self.store() as store, transaction(store.main, immediate=True):
-                records.reserve_request(store.main, run, tokens,
-                                        call_limit=self.call_limit, token_limit=self.token_limit)
-
-        start = monotonic()
-        result = None
-        status = "E_MODEL_UPSTREAM"
-        try:
-            result = self.provider.generate(task, instructions, context, schema,
-                                            max_output_tokens=output_tokens, on_request=reserve)
-            if validate(result.value, schema):
-                raise ToolError("E_MODEL_OUTPUT", "模型输出不符合生成契约")
-            status = "ok"
-        except ToolError as error:
-            status = error.code
-            raise
-        finally:
-            with self.store() as store, transaction(store.main, immediate=True):
-                requests = store.main.execute("SELECT requests FROM web_model_run WHERE id=?", (run,)).fetchone()[0]
-                usage = records.measure_usage(run, result, requests, tokens, self.prices)
-                records.settle_model(store.main, run, status, int((monotonic() - start) * 1000),
-                                     result, usage["cost_usd_estimate"])
-        return result.value, usage
+        return gateway.generate(self.store, self.provider, task, instructions, context, schema, output_tokens,
+                                call_limit=self.call_limit, token_limit=self.token_limit, prices=self.prices)
 
     @staticmethod
     def _plan_basis(store, sid, goal, material_ids=None):
@@ -252,7 +211,7 @@ class Application:
             if self._plan_basis(store, sid, goal, material_ids) != context_basis:
                 raise ToolError("E_CONFLICT", "规划引用的资料、能力证据或课程状态已更新，请重新生成草案")
             try:
-                _check(plan, _schema(*_TRANSPORT_SCHEMAS["plan_launch"]))
+                check_arguments(plan, input_schema(*_OPERATION_INPUTS["plan_launch"], allow_extensions=False))
                 if args.get("method_execution"):
                     plan["method_execution"] = True
                 if basis.get("research_id"):

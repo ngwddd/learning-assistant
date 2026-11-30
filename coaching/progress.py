@@ -9,7 +9,7 @@ import learning_clock
 from learning_core.disposition import is_blocked
 from learning_core.method_execution import course_evidence, receipt
 from assessment_policy import assessment_needs_recompile, plan_goal_changed
-from plan_upgrade import path_upgrade_status
+from learning_core.plan_upgrade import path_upgrade_status
 from answer_verification import assurance
 from problem_identity import QuestionSet, changed_context
 

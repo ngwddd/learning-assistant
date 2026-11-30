@@ -1,7 +1,7 @@
 """Application services for planning."""
 
 from errors import ToolError
-from path_compiler import compile_path
+from learning_core.path_compiler import compile_path
 from schema_catalog import SCHEMAS
 from validate import SchemaError, validate
 from learning_core.requirements import need, need_session

@@ -84,3 +84,7 @@ def measure_usage(run, result, requests, reserved_tokens, prices):
     return {"run_id": run, "input_tokens": incoming, "output_tokens": outgoing, "requests": requests,
             "estimated_unobserved_tokens": unobserved, "cost_usd_estimate": str(total) if total is not None else None,
             "final_response_cost_usd_estimate": str(final) if final is not None else None}
+
+
+def request_count(db, run):
+    return db.execute("SELECT requests FROM web_model_run WHERE id=?", (run,)).fetchone()[0]

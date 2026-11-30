@@ -2,7 +2,7 @@
 
 from datetime import date
 
-from coach import Coach
+from learning_core.coach import Coach
 from coaching.practice import _public_task
 from errors import ToolError
 from learning_policy import daily_cap

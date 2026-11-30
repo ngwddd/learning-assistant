@@ -1,8 +1,8 @@
 """Shared task eligibility, submission and evaluator feedback."""
 
-from coach import Coach, hint_ladder_issue
+from learning_core.coach import Coach, hint_ladder_issue
 from domain_constants import TASK_KINDS
-from lessons import lesson_inventory
+from learning_core.lessons import lesson_inventory
 from teaching_policy import lesson_prerequisites, validate_taught_content
 from assessment_policy import check_assessment_tags
 from errors import ToolError

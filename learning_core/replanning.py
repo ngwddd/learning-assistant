@@ -3,11 +3,11 @@
 from copy import deepcopy
 from hashlib import sha256
 
-from coach import Coach
+from learning_core.coach import Coach
 from errors import ToolError
-from path_compiler import compile_path
-from planner import build_plan
-from planning_workflow import _current_assessment_research
+from learning_core.path_compiler import compile_path
+from learning_core.planner import build_plan
+from learning_core.planning_workflow import _current_assessment_research
 from storage.common import _json, _load
 from storage.history import path_versions, reusable_checkpoints, reusable_manual_passes
 from study_schedule import course_timing, planned_minutes
@@ -19,28 +19,19 @@ from .requirements import need_session, require_current_plan
 
 def history(store, sid):
     need_session(store, sid)
-    result = []
-    for row in store.main.execute("SELECT id AS path_id,version,status,created_at,spec FROM path "
-                                  "WHERE session_id=? ORDER BY version DESC", (sid,)):
-        item = dict(row)
-        item["change"] = _load(item.pop("spec"), {}).get("launch", {}).get("replan", {})
-        result.append(item)
-    return result
+    return store.path_history(sid)
 
 
 def compare_history(store, sid, older, newer):
     need_session(store, sid)
     def snapshot(version):
-        row = store.main.execute("SELECT id,spec,status FROM path WHERE session_id=? AND version=?",
-                                 (sid, version)).fetchone()
+        row = store.path_version(sid, version)
         if not row:
             raise ToolError("E_NOTFOUND", "课程版本不存在")
         spec = _load(row["spec"], {})
         overrides, _ = store.lesson_snapshot(sid, row["id"])
         methods = {}
-        for event in store.main.execute(
-                "SELECT body FROM eval WHERE session_id=? AND kind='node_method' "
-                "AND json_extract(body,'$.path_id')=? ORDER BY rowid", (sid, row["id"])):
+        for event in store.path_methods(sid, row["id"]):
             method = _load(event[0], {})
             methods[method["node_code"]] = {"name": method["method"], "case": method.get("case_id")}
         planning = planning_inputs(store.main, sid, row["id"])
@@ -68,10 +59,7 @@ def compare_history(store, sid, older, newer):
 
 
 def waterline(store, sid):
-    tables = ("task", "attempt", "eval", "manual_pass", "review", "research", "goal",
-              "note", "dig", "artifact", "term", "node", "edge")
-    rows = [[tuple(row) for row in store.main.execute(
-        f"SELECT * FROM {table} WHERE session_id=? ORDER BY rowid", (sid,))] for table in tables]
+    rows = store.path_waterline_rows(sid)
     active = store.path_active(sid)
     return sha256(_json([store.get_session(sid), active, rows, current_research(store, sid)]).encode()).hexdigest()
 
@@ -195,9 +183,7 @@ def merge_replacement(store, sid, active, anchor, chosen, segment):
     old_codes = {node["code"] for node in spec["nodes"]}
     version = active["version"] + 1
     prefix = f"r{version}_"
-    maximum = store.main.execute(
-        "SELECT MAX(CAST(SUBSTR(json_extract(b.value,'$.code'),2) AS INTEGER)) "
-        "FROM path p, json_each(p.spec,'$.bands') b WHERE p.session_id=?", (sid,)).fetchone()[0] or 0
+    maximum = store.maximum_band_number(sid)
     band_codes = {row["code"]: f"B{maximum + index}" for index, row in enumerate(replacement["bands"], 1)}
     while any(prefix + node["code"] in old_codes for node in replacement["nodes"]):
         prefix += "_"
@@ -288,9 +274,8 @@ def prepare(store, sid, active, spec, *, reason, historical=False, instruction=N
 
 
 def restore_candidate(store, sid, active, version):
-    row = store.main.execute("SELECT id,spec FROM path WHERE session_id=? AND version=? AND status='archived'",
-                             (sid, version)).fetchone()
-    if not row:
+    row = store.path_version(sid, version)
+    if not row or row["status"] != "archived":
         raise ToolError("E_NOTFOUND", "找不到历史路径版本")
     spec = _load(row["spec"], {})
     require_current_plan(store, sid, spec)
