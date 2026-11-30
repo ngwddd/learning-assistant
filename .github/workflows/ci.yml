@@ -70,9 +70,9 @@ jobs:
           ruff check --select F821 .
           ruff check --select F401,F841 --exit-zero --output-format concise . > unused-candidates.txt
           vulture . --exclude 'build,dist,.git,node_modules' > vulture-candidates.txt || test "$?" = 3
-          coverage run --branch --source learning_ai.gateway,learning_services.planning,storage.workspace,learning_contracts.validation,learning_core.retention,learning_core.replanning,storage.backups -m unittest discover -q
+          coverage run --branch --source learning_ai.gateway,learning_services.planning,storage.workspace,learning_contracts.validation,learning_core.retention,learning_core.replanning,storage.backups,learning_web.backup -m unittest discover -q
           coverage json -o maintenance-coverage.json
-          for module in learning_ai/gateway.py learning_services/planning.py storage/workspace.py learning_contracts/validation.py learning_core/retention.py learning_core/replanning.py storage/backups.py; do
+          for module in learning_ai/gateway.py learning_services/planning.py storage/workspace.py learning_contracts/validation.py learning_core/retention.py learning_core/replanning.py storage/backups.py learning_web/backup.py; do
             coverage report --include="$module" --fail-under=75
           done
       - name: Monthly concurrency benchmark
