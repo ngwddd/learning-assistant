@@ -1,6 +1,8 @@
 """HTTP service for local workspaces and standalone HTTPS hosting."""
 
 import argparse
+from base64 import b64decode
+from binascii import Error as Base64Error
 from decimal import Decimal, InvalidOperation
 import logging
 from hmac import compare_digest
@@ -57,7 +59,7 @@ _ASSETS = {"/": ("index.html", "text/html"), "/app.css": ("app.css", "text/css")
 
 def make_server(address, root, credentials, *, provider=None, origins=(), call_limit=25, token_limit=250_000,
                 prices=None, tls_context=None, requests_per_minute=0,
-                preauth_per_minute=0, max_connections=0, check_storage=False):
+                preauth_per_minute=0, max_connections=0, check_storage=False, private_ui=False):
     if (not isinstance(credentials, dict) or not credentials or
             any(not isinstance(name, str) or not name.isascii() or not name.replace("-", "").isalnum()
                 or not isinstance(token, str) or not token.isascii() or len(token) < 32
@@ -129,6 +131,17 @@ def make_server(address, root, credentials, *, provider=None, origins=(), call_l
                 except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                     pass
 
+        def _allows_page(self):
+            scheme, _, value = self.headers.get("Authorization", "").partition(" ")
+            if scheme.lower() != "basic" or not value:
+                return False
+            try:
+                raw = b64decode(value, validate=True)
+            except (Base64Error, ValueError):
+                return False
+            return any(compare_digest(raw, f"{name}:{token}".encode("ascii"))
+                       for name, token in credentials.items())
+
         def do_GET(self):
             if self.path == "/healthz":
                 return self._response(200, {"ok": True})
@@ -145,6 +158,16 @@ def make_server(address, root, credentials, *, provider=None, origins=(), call_l
             asset = _ASSETS.get(self.path)
             if not asset:
                 return self._response(404, {"code": "E_NOTFOUND"})
+            if private_ui:
+                if not take_request(None, preauth_per_minute):
+                    return self._response(429, {"code": "E_RATE_LIMIT"})
+                if not self._allows_page():
+                    self.send_response(401)
+                    self.send_header("WWW-Authenticate", 'Basic realm="Learning Assistant", charset="UTF-8"')
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
             name, mime = asset
             body = (Path(__file__).resolve().parent / "static" / name).read_bytes()
             self.send_response(200)
@@ -310,7 +333,8 @@ def main(argv=None):
                            requests_per_minute=args.requests_per_minute,
                            preauth_per_minute=int(os.environ.get("STUDY_WEB_PREAUTH_PER_MINUTE", 0)),
                            max_connections=int(os.environ.get("STUDY_WEB_MAX_CONNECTIONS", 0)),
-                           check_storage=os.environ.get("STUDY_WEB_CHECK_STORAGE") == "1")
+                           check_storage=os.environ.get("STUDY_WEB_CHECK_STORAGE") == "1",
+                           private_ui=os.environ.get("STUDY_WEB_PRIVATE_UI") == "1")
     except (ValueError, OSError, sqlite3.Error, ToolError) as error:
         parser.error(str(error))
     def stop(_signum, _frame):
