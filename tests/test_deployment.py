@@ -2,6 +2,8 @@
 
 from base64 import b64encode
 from contextlib import closing
+from hashlib import pbkdf2_hmac
+import json
 from threading import Thread
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
@@ -21,6 +23,56 @@ from tests.test_phase1_http import running
 
 
 class DeploymentTest(TestCase):
+    def test_password_workspace_needs_no_token_and_uses_independent_storage(self):
+        salt = b"unique-test-salt"
+        secret = b"local-example-password"
+        digest = pbkdf2_hmac("sha256", secret, salt, 600_000)
+        with TemporaryDirectory() as folder, make_server(
+            ("127.0.0.1", 0), folder, {"legacy": "a" * 40}, private_ui=True, check_storage=True,
+            password_hashes={"student": salt.hex() + "$" + digest.hex()},
+        ) as server:
+            thread = Thread(target=server.serve_forever)
+            thread.start()
+            try:
+                origin = f"http://127.0.0.1:{server.server_port}"
+                basic = "Basic " + b64encode(b"student:" + secret).decode()
+                headers = {"Authorization": basic, "Origin": origin, "Content-Type": "application/json",
+                           "X-Study-Workspace": "student", "Idempotency-Key": "student-open",
+                           "X-Study-Bootstrap": "1"}
+
+                def call(path, data=None, **overrides):
+                    request = Request(origin + path, headers={**headers, **overrides},
+                                      data=None if data is None else json.dumps(data).encode())
+                    with urlopen(request, timeout=5) as response:
+                        content = response.read()
+                        return json.loads(content) if path.startswith("/v1/") and content else content
+
+                self.assertTrue(call("/"))
+                self.assertEqual(call("/v1/auth/workspace"), {"workspace": "student"})
+                with self.assertRaises(HTTPError) as denied:
+                    call("/", Authorization="Basic " + b64encode(b"student:wrong").decode())
+                with denied.exception as response:
+                    self.assertEqual(response.code, 401)
+                with self.assertRaises(HTTPError) as denied:
+                    call("/v1/learning/state", {}, **{"X-Study-Workspace": "legacy"})
+                with denied.exception as response:
+                    self.assertEqual(response.code, 401)
+                with self.assertRaises(HTTPError) as denied:
+                    call("/v1/learning/state", {}, Origin="https://wrong.example")
+                with denied.exception as response:
+                    self.assertEqual(response.code, 403)
+                session = call("/v1/goals/open", {"raw_goal": "learn geometry"})["session_id"]
+                self.assertEqual(call("/v1/learning/state", {"session_id": session})["session_id"], session)
+                with self.assertRaises(HTTPError) as denied:
+                    call("/v1/learning/state", {"session_id": session}, Authorization="Bearer " + "a" * 40)
+                with denied.exception as response:
+                    self.assertEqual(response.code, 404)
+                for name in ("study.db", "templates.db"):
+                    self.assertTrue((Path(folder) / "student" / "data" / name).is_file())
+            finally:
+                server.shutdown()
+                thread.join()
+
     def test_private_ui_requires_login_for_page_and_assets(self):
         with TemporaryDirectory() as folder, make_server(
             ("127.0.0.1", 0), folder, {"test": "a" * 40}, private_ui=True

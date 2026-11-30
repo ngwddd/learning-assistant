@@ -9,6 +9,8 @@ Pin the deployment to a tested GitHub commit or immutable image. The app serves 
 1. 连接仓库并选择已通过验收的提交。开启部署前 CI 检查，保持单副本。创建服务时暂停部署，先挂载持久卷到 `/data`，再启动。Dockerfile 将工作区根目录设为 `/data/workspaces`。无需额外配置 PORT，平台注入端口后，健康检查使用 `/readyz`。
 2. 生成固定域名后，将完整 HTTPS origin 加入 `STUDY_WEB_ORIGINS`。多个 origin 用空格分隔，值不含路径或尾随斜杠。
 3. 在托管平台配置 `STUDY_WEB_CLIENTS`。值为工作区到独立随机令牌的 JSON 映射，每个令牌至少 32 字符。将 `DEEPSEEK_API_KEY` 与可选 `DEEPSEEK_MODEL` 注入运行环境。用户使用工作区令牌，供应商密钥留在服务端。
+
+私有 HTTPS 部署可通过 `STUDY_WEB_PASSWORDS` 添加浏览器用户名密码账号。值为工作区名到 `salt_hex$digest_hex` 的 JSON 映射。使用随机 16 字节盐，按 UTF-8 密码计算 PBKDF2-HMAC-SHA256（600,000 次、32 字节输出），仅把盐与哈希放入服务端变量。启用 `STUDY_WEB_PRIVATE_UI=1`，用户名应独立于令牌工作区。浏览器登录后自动连接对应工作区。每个工作区的 SQLite 文件分别保存在持久卷的工作区目录内。
 4. 为持久卷设置计划备份，记录保留期。变更应用版本之前，验证独立双库备份可恢复。
 
 Connect the repository, mount a volume at `/data`, keep one replica and deploy the tested commit. Generate a domain and use its HTTPS origin in the allowlist. Add workspace tokens and the provider key in the hosting settings. [Railway networking](https://docs.railway.com/networking/public-networking) · [Railway config](https://docs.railway.com/config-as-code/reference)
