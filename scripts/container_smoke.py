@@ -17,9 +17,9 @@ def docker(*args, **options):
     subprocess.run(["docker", *args], check=True, **options)
 
 
-def request(path, body=None):
+def request(path, body=None, *, key=None):
     headers = {"Authorization": "Bearer " + TOKEN, "Content-Type": "application/json",
-               "Idempotency-Key": "container-smoke-create"}
+               "Idempotency-Key": key or uuid4().hex}
     with urlopen(Request(URL + path, json.dumps(body).encode() if body is not None else None, headers),
                  timeout=10) as response:
         return json.load(response)
@@ -46,7 +46,7 @@ def main():
     try:
         start()
         goal = {"raw_goal": "Learn how to read contour lines"}
-        first = request("/v1/goals/open", goal)
+        first = request("/v1/goals/open", goal, key="container-smoke-create")
         card = request("/v1/memory/save", {"front": "What is a contour line?", "back": "Equal elevation"})
         archive = subprocess.check_output(
             ["docker", "exec", "--user", "10001:10001", NAME, "study-path-backup",
@@ -55,13 +55,13 @@ def main():
         docker("stop", NAME)
         docker("rm", NAME)
         start()
-        assert request("/v1/goals/open", goal) == first
+        assert request("/v1/goals/open", goal, key="container-smoke-create") == first
         sid = first["session_id"]
         assert request("/v1/memory/list", {})["cards"] == [card]
         docker("stop", NAME)
         docker("rm", NAME)
         start("recovered")
-        assert request("/v1/goals/open", goal) == first
+        assert request("/v1/goals/open", goal, key="container-smoke-create") == first
         assert request("/v1/memory/list", {})["cards"] == [card]
         assert request("/v1/learning/state", {"session_id": sid})["session_id"] == sid
     finally:
