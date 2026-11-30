@@ -38,11 +38,11 @@ def infer_intent(question):
         return "answer"
     if re.search(r"记忆卡|闪卡|帮我记|记住|背诵|背下|flashcards?|memorize", question, re.IGNORECASE):
         return "memory"
+    if re.search(r"深入探索|循序探索|逐步探究|explore (?:how|why|the)", question, re.IGNORECASE):
+        return "explore"
     if re.search(r"想学|学会|学习计划|系统学习|课程|训练计划|(?:用|花|在).{1,18}(?:周|个月|天).{0,16}学"
                  r"|learn (?:to |how)|study plan|teach me", question, re.IGNORECASE):
         return "learn"
-    if re.search(r"深入探索|循序探索|逐步探究|explore (?:how|why|the)", question, re.IGNORECASE):
-        return "explore"
     if re.search(r"我希望|准备|目前|一窍不通|不知道从哪|帮我提高|如何入门|I need to|my goal", question, re.I):
         return "ambiguous"
     return "answer"
@@ -194,6 +194,8 @@ def prepare_model(app, route, args):
             raise ToolError("E_SCHEMA", "请先选择关联的知识或记忆")
         relation = relation or ("followup" if parent_id else "explanation" if memory_id else None)
         context = {"question": args["question"]}
+        if args.get("materials"):
+            context["learner_materials"] = args["materials"]
         parent_digest = None
         if relation:
             context["relation"] = relation
@@ -207,7 +209,11 @@ def prepare_model(app, route, args):
             basis = knowledge.memory_basis(store.main, memory_id) if memory_id else None
             if basis:
                 context["memory"] = {**basis, "source_status": "learner_reference"}
-        answer, usage = app._model("knowledge_answer", prompts.KNOWLEDGE, context, prompts.KNOWLEDGE_SCHEMA, 1200)
+        mode = args.get("mode")
+        instructions = {"answer": prompts.DIRECT_ANSWER, "explore": prompts.EXPLORE}.get(mode, prompts.KNOWLEDGE)
+        answer, usage = app._model("knowledge_answer", instructions, context, prompts.KNOWLEDGE_SCHEMA, 1200)
+        if mode == "answer":
+            answer["followups"] = []
 
         def save(store):
             if basis:

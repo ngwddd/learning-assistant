@@ -6,6 +6,7 @@
 <title>学习助手</title>
 <link rel="stylesheet" href="/app.css">
 <script defer src="/requests.js"></script>
+<script defer src="/intake.js"></script>
 <script defer src="/app.js"></script>
 <script defer src="/phase4.js"></script>
 <script defer src="/phase5.js"></script>
@@ -20,17 +21,34 @@
   <section class="hero" aria-labelledby="main-title">
     <h1 id="main-title">今天想学什么？</h1>
     <div class="modes" role="group" aria-label="学习方式">
-      <button type="button" data-mode="auto" aria-pressed="true">自动</button>
-      <button type="button" data-mode="answer" aria-pressed="false">了解</button>
-      <button type="button" data-mode="explore" aria-pressed="false">探索</button>
-      <button type="button" data-mode="learn" aria-pressed="false">学会</button>
-      <button type="button" data-mode="memory" aria-pressed="false">记住</button>
+      <button type="button" data-mode="auto" aria-pressed="true"><strong>自动</strong><span>识别需求</span></button>
+      <button type="button" data-mode="answer" aria-pressed="false"><strong>了解</strong><span>单题解答</span></button>
+      <button type="button" data-mode="explore" aria-pressed="false"><strong>探索</strong><span>主题与分支</span></button>
+      <button type="button" data-mode="learn" aria-pressed="false"><strong>学会</strong><span>课程与练习</span></button>
+      <button type="button" data-mode="memory" aria-pressed="false"><strong>记住</strong><span>卡片与复习</span></button>
     </div>
+    <p id="mode-help" class="line-note">根据输入选择了解、探索、学会或记住。意图不明确时由你决定。</p>
     <form id="entry" class="entry">
       <label class="sr-only" for="question">问题、学习目标或记忆卡片</label>
-      <textarea id="question" rows="3" required placeholder="例如，二细和三细有什么区别？"></textarea>
-      <label id="material-row">学习资料<textarea id="materials" rows="2" maxlength="3000" placeholder="粘贴相关资料片段"></textarea></label>
-      <div class="entry-actions"><button type="submit" id="go">继续</button></div>
+      <textarea id="question" rows="3" maxlength="8000" required aria-describedby="mode-help" placeholder="例如，二细和三细有什么区别？"></textarea>
+      <div class="voice-row">
+        <button type="button" id="voice-input" class="quiet">语音输入</button>
+        <select id="voice-language" aria-label="语音语言"><option value="zh-CN">中文</option><option value="en-US">English</option></select>
+        <span id="voice-status" class="line-note" role="status"></span>
+      </div>
+      <details id="material-row">
+        <summary>学习资料</summary>
+        <label for="materials">粘贴摘录</label><textarea id="materials" rows="2" maxlength="3000" placeholder="输入相关的知识、例题或笔记"></textarea>
+        <div id="material-drop" class="material-drop">
+          <button type="button" id="choose-material" class="quiet">选择文件</button>
+          <span>也可拖入文件</span>
+          <input type="file" id="material-files" accept=".txt,.md,.csv,.tsv,.docx,.pdf" multiple hidden>
+        </div>
+        <p class="line-note">最多 3 份，每份 1 MB。支持文本、表格文本、Word DOCX 和文字 PDF。可预览摘录并保存到资料库。</p>
+        <p id="material-status" class="line-note" role="status"></p>
+        <ul id="material-draft" class="plain-list"></ul>
+      </details>
+      <div class="entry-actions"><span id="route-note" class="line-note" role="status"></span><button type="submit" id="go">识别学习方式</button></div>
     </form>
     <p id="status" class="status" role="status" aria-live="polite"></p>
     <section id="result" aria-label="学习内容" class="result" hidden></section>

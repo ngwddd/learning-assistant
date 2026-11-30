@@ -16,7 +16,7 @@ from storage.workspace import WorkspaceRepository
 from learning_contracts.workspace import WorkspaceAccess
 from learning_contracts.operations import operation_inputs
 from learning_contracts.validation import check_arguments, input_schema
-from . import course, ongoing, library, planning
+from . import course, ongoing, library, planning, intake
 from learning_ai import gateway, prompts
 from storage import model_records as records
 from learning_contracts.results import public_result
@@ -63,6 +63,8 @@ class Application:
         else:
             raise ToolError("E_NOTFOUND", "接口不存在")
         check_arguments(args, schema)
+        if route == "library/extract":
+            return 200, intake.extract(args)
         if route not in _WRITE:
             with self.store() as store:
                 return 200, public_result(route, self._mutate(store, route, args))

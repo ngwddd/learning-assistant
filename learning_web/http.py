@@ -17,7 +17,6 @@ import ssl
 from pathlib import Path
 from time import monotonic
 from threading import BoundedSemaphore, Lock
-from contextlib import closing
 import sqlite3
 from urllib.parse import urlsplit
 import signal
@@ -25,7 +24,9 @@ import signal
 from errors import ToolError
 from validate import SchemaError
 from learning_services.application import Application, error_response
+from learning_services.intake import ENCODED_LIMIT
 from learning_ai.provider import DeepSeekResponses, OpenAIResponses
+from .workspace_layout import ready, workspace_paths
 
 _MAX_BODY = 65536
 _PASSWORD_ROUNDS = 600_000
@@ -58,6 +59,7 @@ class LearningHTTPServer(ThreadingHTTPServer):
     slots = None
 
 _ASSETS = {"/": ("index.html", "text/html"), "/app.css": ("app.css", "text/css"),
+           "/intake.js": ("intake.js", "text/javascript"),
            "/app.js": ("app.js", "text/javascript"), "/requests.js": ("requests.js", "text/javascript"),
            "/phase4.js": ("phase4.js", "text/javascript"), "/phase5.js": ("phase5.js", "text/javascript")}
 
@@ -103,10 +105,7 @@ def make_server(address, root, credentials, *, provider=None, origins=(), call_l
             request_budget[app] = (now, available - int(allowed))
             return allowed
 
-    root = Path(root).resolve()
-    workspaces = {name: (root / name).resolve() for name in (*credentials, *passwords)}
-    if len(set(workspaces.values())) != len(workspaces) or any(path.parent != root for path in workspaces.values()):
-        raise ValueError("工作区必须是根目录下互相独立的目录")
+    workspaces = workspace_paths(root, (*credentials, *passwords))
     if provider and any((path / ISOLATED_MARKER).exists() for path in workspaces.values()):
         raise ValueError("Archive recovery workspaces must run without a model provider")
     applications = {name: Application(path, provider, call_limit=call_limit, token_limit=token_limit, prices=prices)
@@ -209,15 +208,8 @@ def make_server(address, root, credentials, *, provider=None, origins=(), call_l
             if path == "/healthz":
                 return self._response(200, {"ok": True})
             if path == "/readyz":
-                try:
-                    for workspace in workspaces.values():
-                        for name in ("study.db", "templates.db"):
-                            path = workspace / "data" / name
-                            with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, timeout=1)) as db:
-                                db.execute("PRAGMA schema_version").fetchone()
-                except (sqlite3.Error, OSError):
-                    return self._response(503, {"ok": False})
-                return self._response(200, {"ok": True})
+                ok = ready(workspaces.values())
+                return self._response(200 if ok else 503, {"ok": ok})
             asset = _ASSETS.get(path)
             if not asset and path != "/versionz":
                 return self._response(404, {"code": "E_NOTFOUND"})
@@ -301,7 +293,8 @@ def make_server(address, root, credentials, *, provider=None, origins=(), call_l
                 return self._reject_post(415, "E_SCHEMA")
             try:
                 size = int(self.headers.get("Content-Length", 0))
-                if not 1 <= size <= _MAX_BODY or self.headers.get("Transfer-Encoding"):
+                limit = ENCODED_LIMIT + 4096 if path == "/v1/library/extract" else _MAX_BODY
+                if not 1 <= size <= limit or self.headers.get("Transfer-Encoding"):
                     return self._response(413, {"code": "E_SIZE"})
                 raw = self.rfile.read(size)
                 if len(raw) != size:

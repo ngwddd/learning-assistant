@@ -126,22 +126,27 @@ async function memories() {
 }
 
 async function answer(question, context = {}) {
+  if (!question) throw new Error("请输入想了解的问题");
   const data = await api("knowledge/answer", {question, ...context});
-  drawInquiry(question, data.answer, data.knowledge_id, data.followups);
+  drawInquiry(question, data.answer, data.knowledge_id, data.followups, context);
 }
 
-function drawInquiry(question, response, knowledgeId, followups = []) {
+function drawInquiry(question, response, knowledgeId, followups = [], context = {}) {
   show(question);
+  if (context.mode) result.append(node("p", context.mode === "explore" ? "探索 · 主题导览" : "了解 · 单题解答", "line-note"));
   result.append(node("p", response, "answer"), node("p", "模型回答 · 来源未核验", "line-note"));
-  const branch = section("继续探索");
-  const follow = node("input");
-  const label = node("label", "追问");
-  label.append(follow);
-  branch.append(label);
-  const relation = selection("关联类型", branch, Object.entries(relationLabels));
-  actions(branch, ...followups.map(item => button(item, () => answer(item, {parent_id: knowledgeId}))),
-    button("沿此分支追问", () => answer(follow.value.trim(), {parent_id: knowledgeId, relation: relation.value})));
-  result.append(branch);
+  if (context.mode !== "answer") {
+    const branch = section("选择一个方向继续探索");
+    const next = {parent_id: knowledgeId, mode: "explore", ...(context.materials && {materials: context.materials})};
+    const follow = input("也可以提出自己的问题", branch);
+    const relation = selection("关联类型", branch, Object.entries(relationLabels));
+    actions(branch, ...followups.map(item => button(item, () => answer(item, next))),
+      button("沿此分支追问", () => answer(follow.value.trim(), {...next, relation: relation.value})));
+    result.append(branch);
+  } else {
+    actions(result, button("探索相关方向", () => answer(question, {parent_id: knowledgeId, mode: "explore",
+      ...(context.materials && {materials: context.materials})})));
+  }
   actions(result, button("保存为记忆卡", async () => {
     const saved = await api("memory/import", {title: question.slice(0, 80),
       knowledge_id: knowledgeId, cards: [{front: question, back: response}]});
@@ -163,7 +168,7 @@ async function newCourse(goal, knowledgeId) {
   let job = JSON.parse(sessionStorage.getItem(storage) || "null");
   if (job && (job.goal !== goal || job.knowledgeId !== knowledgeId)) throw new Error("请先继续或放弃尚未发布的课程草案");
   if (!job) {
-    job = {id: crypto.randomUUID(), goal, knowledgeId, materials: $("#materials").value.trim(), revision: 0};
+    job = {id: crypto.randomUUID(), goal, knowledgeId, materials: currentMaterials(), revision: 0};
     sessionStorage.setItem(storage, JSON.stringify(job));
   }
   await resumeJob(job, storage);
@@ -257,9 +262,10 @@ function showPendingJob(job, storage) {
 
 async function draftCourse(sid, workflow = null) {
   const {job, storage} = workflow || {};
-  const materials = job ? job.materials : $("#materials").value.trim();
+  const prepared = job ? job.materials : currentMaterials();
+  const materials = Array.isArray(prepared) ? prepared : (prepared ? [prepared] : []);
   const id = job ? job.id + "-generate-" + job.revision : undefined;
-  const draft = await api("plans/generate", {session_id: sid, method_execution: true, ...(materials ? {materials: [materials]} : {}),
+  const draft = await api("plans/generate", {session_id: sid, method_execution: true, ...(materials.length ? {materials} : {}),
     ...(job?.subjects?.length ? {subjects: job.subjects} : {}),
     ...(job?.materialIds?.length ? {material_ids: job.materialIds} : {})}, undefined, id);
   show("课程预览");
@@ -871,19 +877,41 @@ async function openCourse(sid, focusReview) {
 }
 
 const modes = {
-  auto: ["输入一个问题，或说说你想学会什么", "继续"],
-  answer: ["例如，二细和三细有什么区别？", "获取答案"],
-  explore: ["想深入了解什么问题？", "开始探索"],
-  learn: ["例如，我想学会用电子表格记录月度开支", "生成学习路径"],
-  memory: ["说说想记住什么，或粘贴复习资料", "打开记忆工作台"]
+  auto: ["自动", "输入一个问题、学习目标或想记住的内容", "识别学习方式",
+    "根据输入选择了解、探索、学会或记住。意图不明确时由你决定。"],
+  answer: ["了解", "例如，通货膨胀和价格上涨有什么区别？", "获取答案",
+    "直接回答一个具体问题，给出简短解释。"],
+  explore: ["探索", "例如，深入探索城市交通拥堵的原因", "查看探索方向",
+    "先梳理主题和关联，再沿原理、应用或其他方向追问。"],
+  learn: ["学会", "例如，我想学会用电子表格记录月度开支", "设置学习目标",
+    "从已有基础出发，生成分阶段路径，安排练习和验收。"],
+  memory: ["记住", "例如，记住这些英语词汇", "开始制卡",
+    "整理记忆卡，做主动回忆，并复习错项和到期项。"]
 };
 document.querySelectorAll("[data-mode]").forEach(control => control.addEventListener("click", () => {
   state.mode = control.dataset.mode;
   document.querySelectorAll("[data-mode]").forEach(item => item.setAttribute("aria-pressed", String(item === control)));
-  $("#question").placeholder = modes[state.mode][0];
-  $("#go").textContent = modes[state.mode][1];
-  $("#material-row").hidden = !["learn", "auto"].includes(state.mode);
+  const [, placeholder, action, help] = modes[state.mode];
+  $("#question").placeholder = placeholder;
+  $("#go").textContent = action;
+  $("#mode-help").textContent = help;
+  $("#route-note").textContent = "";
 }));
+
+async function runEntry(mode, content) {
+  $("#route-note").textContent = "本次方式 · " + modes[mode][0];
+  if (mode === "learn") return newCourse(content);
+  const materials = currentMaterials();
+  if (mode === "memory") {
+    const seed = [content, ...materials].join("\n\n");
+    if (Array.from(seed).length > 10000) {
+      $("#route-note").textContent += " · 已载入前 10000 字";
+    }
+    return memoryDesk(Array.from(seed).slice(0, 10000).join(""));
+  }
+  return answer(content, {mode, ...(materials.length ? {materials} : {})});
+}
+
 $("#entry").addEventListener("submit", event => {
   event.preventDefault();
   const content = $("#question").value.trim();
@@ -898,14 +926,12 @@ $("#entry").addEventListener("submit", event => {
         if (error.name === "AbortError") throw error;
       }
       show("选择这次学习方式");
-      result.append(node("p", "可直接回答，也可以把它变成一条学习路径。"));
-      actions(result, button("直接回答", () => answer(content), suggestion !== "learn"),
-        button("生成学习路径", () => newCourse(content), suggestion === "learn"));
+      result.append(node("p", "建议方式 · " + modes[suggestion][0]));
+      actions(result, ...["answer", "explore", "learn", "memory"].map(option =>
+        button(modes[option][0] + " · " + modes[option][2], () => runEntry(option, content), option === suggestion)));
       return;
     }
-    if (mode === "learn") return newCourse(content);
-    if (mode === "memory") return memoryDesk(content);
-    return answer(content);
+    await runEntry(mode, content);
   }, $("#go"));
 });
 $("#connect").addEventListener("click", () => $("#access-dialog").showModal());
@@ -923,6 +949,8 @@ function resetWorkspace(token) {
   result.hidden = true;
   for (const id of ["#recent", "#memory-list", "#usage-info", "#status"]) $(id).replaceChildren();
   for (const id of ["#question", "#materials"]) $(id).value = "";
+  $("#route-note").textContent = "";
+  clearIntake();
   for (const id of ["#go", "#refresh", "#cards", "#usage"]) $(id).disabled = false;
 }
 
@@ -944,6 +972,7 @@ $("#usage").addEventListener("click", () => perform(async () => {
 }, $("#usage")));
 async function restoreWorkspace() {
   state.sessionKey = await workspaceKey("session");
+  await restoreMaterials();
   await recent();
   await memories();
   const storage = await workspaceKey("course");
