@@ -4,7 +4,7 @@
 
 Turn a learning goal and optional materials into a path you can adjust as you go. Try “I want to summarize my monthly spending in a spreadsheet. I have 15 minutes per session.” The assistant can plan your first lesson, track which exercises you completed independently, and pick up where you left off.
 
-[0.2.4 首次在线体验 · First Live Preview](https://github.com/ngwddd/learning-assistant/releases/tag/v0.2.4) · [MIT License](LICENSE)
+[0.2.5 学习工作台 · Learning Workbench](https://github.com/ngwddd/learning-assistant/releases/tag/v0.2.5) · [MIT License](LICENSE)
 
 0.2 改善工作区重复打开的开销，并验证与 0.1.9 的双向快照恢复。Version 0.2 reduces repeated workspace initialization and verifies snapshot recovery in both directions with 0.1.9.
 
@@ -12,7 +12,7 @@ Turn a learning goal and optional materials into a path you can adjust as you go
 
 | 功能 | How it works |
 |---|---|
-| **了解与探索** · 从一个问题开始，把有用的解释保存为知识笔记或记忆卡。 | **Ask and explore.** Start with a question and save a useful explanation as a note or memory card. |
+| **自动、了解与探索** · 自动根据需求选入口；了解直接答题；探索提供主题导览和追问分支。 | **Auto, Answer and Explore.** Auto picks an entry point, Answer handles a single question, and Explore opens a topic with follow-up branches. |
 | **系统学习** · 从目标生成分阶段课程，按先修关系学习讲解、做练习、用提示，并在阶段末检查掌握情况。 | **Take a course.** Follow prerequisite-aware lessons and exercises, request hints, and check progress at each milestone. |
 | **调整路径** · 学完前两章后，可以要求「第三章多做项目」。先预览差异，再应用调整；仍适用的学习记录会保留。 | **Replan as you learn.** After two chapters, ask for more projects in chapter three. Preview the changes and carry forward evidence that still applies. |
 | **按领域练习** · 数学节点可以提交推导和反例，编程节点记录实现和边界测试，实践节点记录活动与恢复情况。 | **Practise by domain.** Submit derivations and counterexamples in maths, implementations and boundary tests in programming, or activity and recovery observations in practical training. |
@@ -53,6 +53,8 @@ study-path-http --root ./workspaces
 
 使用原版 UI 和 Python 服务，通过 Railway 或 Render 提供 HTTPS。托管步骤、持久卷、密钥和回滚见部署手册。Host the original UI and Python service on Railway or Render. [部署手册 · Deployment guide](docs/DEPLOYMENT.md)
 
+[打开私有测试站 · Open the private preview](https://learning-assistant-production-1e109be9.up.railway.app/)
+
 ## 验证与适用范围 · Verification and scope
 
 在源码目录运行下列命令，可在临时数据库中验证 MCP、课程流程、恢复和学习示例。0.1.7 基线已通过 241 项自动化测试和 8 套验收，真实 DeepSeek 已验证课程生成与固定题复核。真人学习者的 24 小时及 7 天保持率、真实远端部署的恢复能力仍待实测。音频和图片的内容评价需要相应模型或人工复核。
@@ -63,7 +65,7 @@ Run the command below from the source checkout to check the MCP interface, cours
 python -X utf8 verify_mvp.py
 ```
 
-[代码结构 · Architecture (中文)](docs/COUPLING.md) · [版本说明 · Release notes](docs/0.2.4.md) · [历次发布 · Release history](https://github.com/ngwddd/learning-assistant/releases)
+[代码结构 · Architecture (中文)](docs/COUPLING.md) · [版本说明 · Release notes](docs/0.2.5.md) · [历次发布 · Release history](https://github.com/ngwddd/learning-assistant/releases)
 
 <details>
 <summary>版本文档索引 · Version documentation index (中文)</summary>

@@ -13,16 +13,35 @@ from pathlib import Path
 from io import BytesIO
 import sqlite3
 import tarfile
+from zipfile import ZipFile
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
 from learning_web.backup import ISOLATED_MARKER, backup, restore
+from project_version import SERVER_VERSION
 from store import Store
 from tests.test_phase1_http import running
 
 
 class DeploymentTest(TestCase):
+    def test_file_intake_extracts_docx_and_long_text_without_saving(self):
+        document = BytesIO()
+        with ZipFile(document, "w") as archive:
+            archive.writestr("word/document.xml",
+                             '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+                             '<w:p><w:r><w:t>Contour lines</w:t></w:r></w:p>'
+                             '<w:p><w:r><w:t>Equal elevation</w:t></w:r></w:p></w:document>')
+        with TemporaryDirectory() as folder, running(folder, None) as call:
+            encoded = b64encode(document.getvalue()).decode()
+            status, excerpt = call("library/extract", {"filename": "geography.docx", "data": encoded})
+            self.assertEqual((status, excerpt["content"]), (200, "Contour lines\nEqual elevation"))
+            status, excerpt = call("library/extract", {"filename": "long.txt",
+                                                       "data": b64encode(b"text " * 15000).decode()})
+            self.assertEqual((status, len(excerpt["content"]), excerpt["truncated"]), (200, 3000, True))
+            self.assertEqual(call("library/extract", {"filename": "broken.docx", "data": "dGVzdA=="})[0], 400)
+            self.assertEqual(call("library/list", {})[1]["items"], [])
+
     def test_password_workspace_needs_no_token_and_uses_independent_storage(self):
         salt = b"unique-test-salt"
         secret = b"local-example-password"
@@ -92,7 +111,7 @@ class DeploymentTest(TestCase):
                         self.assertEqual(response.status, 200)
                         self.assertRegex(response.headers["X-Request-ID"], r"^[0-9a-f]{32}$")
                         if path.startswith("/versionz"):
-                            self.assertIn(b"0.2.4", response.read())
+                            self.assertEqual(json.load(response), {"version": SERVER_VERSION})
                 with urlopen(origin + "/healthz?probe=1", timeout=5) as response:
                     self.assertEqual(response.status, 200)
             finally:

@@ -11,6 +11,8 @@ REVISION = {"type": "integer", "minimum": 1}
 ROUTES = {
     "network/open": ({"id": ID}, ["id"]),
     "library/list": ({"include_archived": FLAG, "before_id": ID}, []),
+    "library/extract": ({"filename": TITLE, "data": {"type": "string", "minLength": 1, "maxLength": 1398104}},
+                        ["filename", "data"]),
     "library/detail": ({"id": ID, "revision": REVISION}, ["id"]),
     "library/open": ({"id": ID, "revision": REVISION}, ["id"]),
     "library/versions": ({"id": ID}, ["id"]),
@@ -27,5 +29,5 @@ ROUTES = {
     "network/course": ({"id": ID, "session_id": ID, "goal": {"type": "string", "maxLength": 3000, "pattern": r"\S"}}, ["id"]),
     "profile/abilities": ({"limit": LIMIT, "before_id": ID}, []),
 }
-READ_ONLY = {"network/list", "network/detail", "profile/abilities", "library/list", "library/detail", "library/versions",
+READ_ONLY = {"network/list", "network/detail", "profile/abilities", "library/list", "library/detail", "library/versions", "library/extract",
              "profile/preferences", "learning/diagnostics"}

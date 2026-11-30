@@ -1,4 +1,5 @@
 """Verify the installed image and its persisted workspace across container replacement."""
+from base64 import b64encode
 import json
 import os
 import subprocess
@@ -39,12 +40,34 @@ def start(workspace="ci"):
     raise RuntimeError("Container health check failed")
 
 
+def sample_pdf():
+    text = b"BT /F1 12 Tf 36 100 Td (Contour lines) Tj ET"
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources "
+        b"<< /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        b"<< /Length %d >>\nstream\n%s\nendstream" % (len(text), text),
+    ]
+    pdf, offsets = b"%PDF-1.4\n", []
+    for index, obj in enumerate(objects, 1):
+        offsets.append(len(pdf))
+        pdf += b"%d 0 obj\n%s\nendobj\n" % (index, obj)
+    xref = len(pdf)
+    pdf += b"xref\n0 6\n0000000000 65535 f \n"
+    pdf += b"".join(b"%010d 00000 n \n" % entry for entry in offsets)
+    return pdf + b"trailer\n<< /Root 1 0 R /Size 6 >>\nstartxref\n%d\n%%%%EOF\n" % xref
+
+
 def main():
     rejected = subprocess.run(["docker", "run", "--rm", IMAGE], capture_output=True, text=True)
     assert rejected.returncode and "Mount a persistent volume" in rejected.stderr
     docker("volume", "create", NAME)
     try:
         start()
+        extracted = request("/v1/library/extract", {"filename": "notes.pdf", "data": b64encode(sample_pdf()).decode()})
+        assert extracted["content"] == "Contour lines"
         goal = {"raw_goal": "Learn how to read contour lines"}
         first = request("/v1/goals/open", goal, key="container-smoke-create")
         card = request("/v1/memory/save", {"front": "What is a contour line?", "back": "Equal elevation"})

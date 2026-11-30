@@ -83,6 +83,26 @@ def create(call):
 
 
 class Phase2Test(unittest.TestCase):
+    def test_direct_and_explore_use_different_workflows_and_reference_material(self):
+        class CapturingModel(WebModel):
+            def generate(self, task, instructions, context, schema, **kwargs):
+                self.last_prompt, self.last_context = instructions, context
+                return super().generate(task, instructions, context, schema, **kwargs)
+
+        model = CapturingModel()
+        with TemporaryDirectory() as root, running(root, model) as call:
+            question = "深入探索城市拥堵，我想学一点背景"
+            self.assertEqual(expect(call, "knowledge/intent", {"question": question})["mode"], "explore")
+            direct = expect(call, "knowledge/answer", {"mode": "answer", "question": question})
+            prompt = model.last_prompt
+            self.assertEqual(direct["followups"], [])
+            explore = expect(call, "knowledge/answer", {"mode": "explore", "question": question,
+                             "materials": ["课堂笔记摘录"]})
+            self.assertTrue(explore["followups"])
+            self.assertNotEqual(prompt, model.last_prompt)
+            self.assertEqual(model.last_context["learner_materials"], ["课堂笔记摘录"])
+            self.assertEqual(expect(call, "learning/state", {})["sessions"], [])
+
     def test_replanning_preserves_two_completed_chapters_and_sibling_pending_task(self):
         with TemporaryDirectory() as root, running(root, WebModel()) as call:
             scope, initial = create(call)

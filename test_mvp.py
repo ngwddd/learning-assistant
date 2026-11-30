@@ -12,6 +12,7 @@ import unittest
 import wave
 
 from e2e_mcp import Client, restore_locally
+from project_version import SERVER_VERSION
 from test_tools import build_spec
 
 
@@ -1502,7 +1503,7 @@ class LearningMVPTest(unittest.TestCase):
             self.cli = Client(self.root)
             info = self.cli.rpc("initialize", {"protocolVersion": version})["result"]
             self.assertEqual(info["protocolVersion"], version)
-            self.assertEqual(info["serverInfo"]["version"], "0.2.4")
+            self.assertEqual(info["serverInfo"]["version"], SERVER_VERSION)
         for name, args in [("learning_state", {"session_id": self.sid}), ("day_start", {"minutes": 4})]:
             result = self.cli.rpc("tools/call", {"name": name, "arguments": args})["result"]
             self.assertEqual(result["structuredContent"], json.loads(result["content"][0]["text"]))
