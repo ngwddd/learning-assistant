@@ -1,6 +1,12 @@
 """Deployment HTTP boundaries and backup round-trip."""
 
+from base64 import b64encode
 from contextlib import closing
+from threading import Thread
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+from learning_web.http import make_server
 from pathlib import Path
 from io import BytesIO
 import sqlite3
@@ -14,6 +20,29 @@ from tests.test_phase1_http import running
 
 
 class DeploymentTest(TestCase):
+    def test_private_ui_requires_login_for_page_and_assets(self):
+        with TemporaryDirectory() as folder, make_server(
+            ("127.0.0.1", 0), folder, {"test": "a" * 40}, private_ui=True
+        ) as server:
+            thread = Thread(target=server.serve_forever)
+            thread.start()
+            try:
+                origin = f"http://127.0.0.1:{server.server_port}"
+                for path in ("/", "/app.js"):
+                    with self.assertRaises(HTTPError) as error:
+                        urlopen(origin + path, timeout=5)
+                    with error.exception as response:
+                        self.assertEqual(response.code, 401)
+                        self.assertIn("Basic", response.headers["WWW-Authenticate"])
+                    credential = b64encode(("test:" + "a" * 40).encode()).decode()
+                    with urlopen(Request(origin + path, headers={"Authorization": "Basic " + credential}), timeout=5) as response:
+                        self.assertEqual(response.status, 200)
+                with urlopen(origin + "/healthz", timeout=5) as response:
+                    self.assertEqual(response.status, 200)
+            finally:
+                server.shutdown()
+                thread.join()
+
     def test_authenticated_rate_limit_is_per_workspace_and_origin_checked_first(self):
         with TemporaryDirectory() as folder, running(folder, None, requests_per_minute=1) as call:
             args = {"raw_goal": "learn geography"}
