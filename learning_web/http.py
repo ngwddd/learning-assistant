@@ -1,4 +1,4 @@
-"""Loopback HTTP service. Use an authenticated HTTPS reverse proxy for a private PoC."""
+"""HTTP service for local workspaces and standalone HTTPS hosting."""
 
 import argparse
 from decimal import Decimal, InvalidOperation
@@ -10,6 +10,9 @@ import os
 import ssl
 from pathlib import Path
 from time import monotonic
+from threading import Lock
+from urllib.parse import urlsplit
+import signal
 
 from errors import ToolError
 from validate import SchemaError
@@ -30,13 +33,29 @@ _ASSETS = {"/": ("index.html", "text/html"), "/app.css": ("app.css", "text/css")
 
 
 def make_server(address, root, credentials, *, provider=None, origins=(), call_limit=25, token_limit=250_000,
-                prices=None, tls_context=None):
+                prices=None, tls_context=None, requests_per_minute=0):
     if (not isinstance(credentials, dict) or not credentials or
             any(not isinstance(name, str) or not name.isascii() or not name.replace("-", "").isalnum()
                 or not isinstance(token, str) or not token.isascii() or len(token) < 32
                 or any(ch.isspace() for ch in token) for name, token in credentials.items()) or
             len(set(credentials.values())) != len(credentials)):
         raise ValueError("工作区需要独立的高熵 ASCII 访问令牌和字母数字名称")
+    if requests_per_minute < 0:
+        raise ValueError("请求频率限制不能为负数")
+    limit_lock = Lock()
+    request_budget = {}
+
+    def take_request(app):
+        if not requests_per_minute:
+            return True
+        with limit_lock:
+            now = monotonic()
+            previous, tokens = request_budget.get(app, (now, requests_per_minute))
+            available = min(requests_per_minute, tokens + (now - previous) * requests_per_minute / 60)
+            allowed = available >= 1
+            request_budget[app] = (now, available - int(allowed))
+            return allowed
+
     root = Path(root).resolve()
     workspaces = {name: (root / name).resolve() for name in credentials}
     if len(set(workspaces.values())) != len(workspaces) or any(path.parent != root for path in workspaces.values()):
@@ -67,7 +86,7 @@ def make_server(address, root, credentials, *, provider=None, origins=(), call_l
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Vary", "Origin")
-            if result and result.get("code") == "E_MODEL_BUSY":
+            if result and "retry_after_s" in result:
                 self.send_header("Retry-After", str(result["retry_after_s"]))
             origin = self.headers.get("Origin")
             if origin and self._origin_allowed(origin):
@@ -82,6 +101,8 @@ def make_server(address, root, credentials, *, provider=None, origins=(), call_l
                     pass
 
         def do_GET(self):
+            if self.path == "/healthz":
+                return self._response(200, {"ok": True})
             asset = _ASSETS.get(self.path)
             if not asset:
                 return self._response(404, {"code": "E_NOTFOUND"})
@@ -102,7 +123,7 @@ def make_server(address, root, credentials, *, provider=None, origins=(), call_l
             allowed = self._origin_allowed(self.headers.get("Origin"))
             self._response(204 if allowed else 403)
 
-        def _reject_post(self, status, code):
+        def _reject_post(self, status, code, **details):
             # Windows can reset a closing connection if sent request bytes remain unread.
             # Ignore only a bounded body and never decode it or run unauthorized operations.
             try:
@@ -125,7 +146,7 @@ def make_server(address, root, credentials, *, provider=None, origins=(), call_l
                     pass
                 finally:
                     self.request.settimeout(15)
-            return self._response(status, {"code": code})
+            return self._response(status, {"code": code, **details})
 
         def do_POST(self):
             origin = self.headers.get("Origin")
@@ -137,6 +158,8 @@ def make_server(address, root, credentials, *, provider=None, origins=(), call_l
             app = next((app for token, app in applications if compare_digest(supplied, token)), None)
             if app is None:
                 return self._reject_post(401, "E_AUTH")
+            if not take_request(app):
+                return self._reject_post(429, "E_RATE_LIMIT", retry_after_s=max(1, (60 + requests_per_minute - 1) // requests_per_minute))
             if not self.path.startswith("/v1/"):
                 return self._reject_post(404, "E_NOTFOUND")
             if self.headers.get_content_type() != "application/json":
@@ -175,9 +198,11 @@ def _invalid_constant(_value):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--root", required=True, help="工作区父目录，每个用户独立保存")
-    parser.add_argument("--port", default=8770, type=int)
-    parser.add_argument("--origin", action="append", default=[])
+    parser.add_argument("--root", default=os.environ.get("STUDY_WEB_ROOT"), help="工作区父目录，每个用户独立保存")
+    parser.add_argument("--host", default=os.environ.get("HOST", "127.0.0.1"))
+    parser.add_argument("--port", default=os.environ.get("PORT", "8770"), type=int)
+    parser.add_argument("--origin", action="append", default=None)
+    parser.add_argument("--requests-per-minute", type=int, default=os.environ.get("STUDY_WEB_REQUESTS_PER_MINUTE", "0"))
     parser.add_argument("--provider", choices=("deepseek", "openai", "none"),
                         default=os.environ.get("STUDY_MODEL_PROVIDER", "deepseek"))
     parser.add_argument("--model", help="覆盖所选供应商的模型 ID")
@@ -185,12 +210,26 @@ def main(argv=None):
     parser.add_argument("--review-timeout", type=int, default=45)
     parser.add_argument("--tls-cert", help="本机或私有部署的 PEM 证书及证书链")
     parser.add_argument("--tls-key", help="PEM 私钥路径")
-    parser.add_argument("--call-limit", type=int, default=25)
-    parser.add_argument("--token-limit", type=int, default=250000)
-    parser.add_argument("--budget-usd", help="可选累计费用上限，需配置输入及输出的每百万令牌费率")
-    parser.add_argument("--input-usd-per-million")
-    parser.add_argument("--output-usd-per-million")
+    parser.add_argument("--call-limit", type=int, default=os.environ.get("STUDY_CALL_LIMIT", "25"))
+    parser.add_argument("--token-limit", type=int, default=os.environ.get("STUDY_TOKEN_LIMIT", "250000"))
+    parser.add_argument("--budget-usd", default=os.environ.get("STUDY_BUDGET_USD"), help="可选累计费用上限，需配置输入及输出的每百万令牌费率")
+    parser.add_argument("--input-usd-per-million", default=os.environ.get("STUDY_INPUT_USD_PER_MILLION"))
+    parser.add_argument("--output-usd-per-million", default=os.environ.get("STUDY_OUTPUT_USD_PER_MILLION"))
     args = parser.parse_args(argv)
+    if not args.root:
+        parser.error("需要 --root 或 STUDY_WEB_ROOT")
+    if not 0 <= args.port <= 65535 or args.requests_per_minute < 0:
+        parser.error("端口或请求频率无效")
+    origins = args.origin if args.origin is not None else os.environ.get("STUDY_WEB_ORIGINS", "").split()
+    try:
+        for origin in origins:
+            parsed = urlsplit(origin)
+            if (parsed.scheme not in ("http", "https") or not parsed.hostname
+                    or parsed.username is not None or origin != f"{parsed.scheme}://{parsed.netloc}"):
+                raise ValueError()
+            _ = parsed.port
+    except ValueError:
+        parser.error("来源必须是完整的 HTTP(S) origin，不含路径")
     cost_fields = (args.budget_usd, args.input_usd_per_million, args.output_usd_per_million)
     prices = None
     if any(value is not None for value in cost_fields):
@@ -224,13 +263,19 @@ def main(argv=None):
         if args.tls_cert:
             tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             tls.load_cert_chain(args.tls_cert, args.tls_key)
-        http = make_server(("127.0.0.1", args.port), args.root, clients, provider=provider, origins=args.origin,
-                           call_limit=args.call_limit, token_limit=args.token_limit, prices=prices, tls_context=tls)
+        http = make_server((args.host, args.port), args.root, clients, provider=provider, origins=origins,
+                           call_limit=args.call_limit, token_limit=args.token_limit, prices=prices, tls_context=tls,
+                           requests_per_minute=args.requests_per_minute)
     except (ValueError, OSError) as error:
         parser.error(str(error))
+    def stop(_signum, _frame):
+        raise KeyboardInterrupt
+
+    if os.name != "nt":
+        signal.signal(signal.SIGTERM, stop)
     with http:
         scheme = "https" if args.tls_cert else "http"
-        print(f"Study Path HTTP on {scheme}://127.0.0.1:{http.server_port}", flush=True)
+        print(f"Study Path HTTP on {scheme}://{args.host}:{http.server_port}", flush=True)
         try:
             http.serve_forever()
         except KeyboardInterrupt:

@@ -4,7 +4,7 @@
 
 Turn a learning goal and optional materials into a path you can adjust as you go. Try “I want to summarize my monthly spending in a spreadsheet. I have 15 minutes per session.” The assistant can plan your first lesson, track which exercises you completed independently, and pick up where you left off.
 
-[0.2.0 公开预览 · Public preview](https://github.com/ngwddd/learning-assistant/releases/tag/v0.2.0) · [MIT License](LICENSE)
+[0.2.1 公开预览 · Public preview](https://github.com/ngwddd/learning-assistant/releases/tag/v0.2.1) · [MIT License](LICENSE)
 
 0.2 改善工作区重复打开的开销，并验证与 0.1.9 的双向快照恢复。Version 0.2 reduces repeated workspace initialization and verifies snapshot recovery in both directions with 0.1.9.
 
@@ -48,6 +48,10 @@ study-path-http --root ./workspaces
 
 [打开本地工作台 · Open local workspace](http://127.0.0.1:8770/)
 
+### 独立 Web · Hosted Web
+
+使用原版 UI 和 Python 服务，通过 Railway 或 Render 提供 HTTPS。托管步骤、持久卷、密钥和回滚见部署手册。Host the original UI and Python service on Railway or Render. [部署手册 · Deployment guide](docs/DEPLOYMENT.md)
+
 ## 验证与适用范围 · Verification and scope
 
 在源码目录运行下列命令，可在临时数据库中验证 MCP、课程流程、恢复和学习示例。0.1.7 基线已通过 241 项自动化测试和 8 套验收，真实 DeepSeek 已验证课程生成与固定题复核。真人学习者的 24 小时及 7 天保持率、真实远端部署的恢复能力仍待实测。音频和图片的内容评价需要相应模型或人工复核。
@@ -58,7 +62,7 @@ Run the command below from the source checkout to check the MCP interface, cours
 python -X utf8 verify_mvp.py
 ```
 
-[代码结构 · Architecture (中文)](docs/COUPLING.md) · [版本说明 · Release notes](docs/0.2.0.md) · [历次发布 · Release history](https://github.com/ngwddd/learning-assistant/releases)
+[代码结构 · Architecture (中文)](docs/COUPLING.md) · [版本说明 · Release notes](docs/0.2.1.md) · [历次发布 · Release history](https://github.com/ngwddd/learning-assistant/releases)
 
 <details>
 <summary>版本文档索引 · Version documentation index (中文)</summary>
