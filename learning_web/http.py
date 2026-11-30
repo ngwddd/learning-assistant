@@ -2,7 +2,7 @@
 
 import argparse
 from uuid import uuid4
-from server import SERVER_VERSION
+from project_version import SERVER_VERSION
 from learning_web.backup import ISOLATED_MARKER
 from base64 import b64decode
 from binascii import Error as Base64Error

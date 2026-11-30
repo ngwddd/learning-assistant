@@ -46,6 +46,7 @@ py-modules = [
     "plan_contracts",
     "plan_upgrade",
     "problem_identity",
+    "project_version",
     "planner",
     "planning_workflow",
     "schema_catalog",
