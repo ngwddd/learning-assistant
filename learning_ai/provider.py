@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 import json
+import math
 from queue import Empty, Queue
 from threading import BoundedSemaphore, Lock, Thread
 import socket
@@ -73,7 +74,9 @@ class OpenAIResponses:
                               deadline=self._deadline(task))
 
     def _deadline(self, task):
-        return time.monotonic() + (self.review_timeout if task == "answer_review" else self.plan_timeout)
+        budget = self.review_timeout if task == "answer_review" else self.plan_timeout
+        # Round the absolute deadline inward so subtraction cannot exceed the configured budget.
+        return math.nextafter(time.monotonic() + budget, -math.inf)
 
     def _generate(self, task, instructions, context, schema, max_output_tokens, on_request, *, deadline,
                   json_mode=False, rate_retry=True):
