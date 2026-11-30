@@ -1,9 +1,23 @@
-"""Compatibility names registered by the MCP adapter."""
+"""MCP adapter for research operations."""
 
-from learning_services.research import (
-    evidence_read as t_evidence_read,
-    source_dig as t_source_dig,
-    research_log as t_research_log,
-    research_list as t_research_list,
-    goal_feasibility as t_goal_feasibility,
-)
+from learning_services import research as service
+
+
+def t_evidence_read(st, args):
+    return service.evidence_read(st, args)
+
+
+def t_source_dig(st, args):
+    return service.source_dig(st, args)
+
+
+def t_research_log(st, args):
+    return service.research_log(st, args)
+
+
+def t_research_list(st, args):
+    return service.research_list(st, args)
+
+
+def t_goal_feasibility(st, args):
+    return service.goal_feasibility(st, args)

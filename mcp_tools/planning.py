@@ -1,11 +1,31 @@
-"""Compatibility names registered by the MCP adapter."""
+"""MCP adapter for planning operations."""
 
-from learning_services.planning import (
-    map_upsert as t_map_upsert,
-    map_get as t_map_get,
-    gate_record as t_gate_record,
-    path_compile as t_path_compile,
-    get_learning_state as t_learning_state,
-    preview_legacy_upgrade as t_plan_upgrade_preview,
-    publish_plan as t_plan_launch,
-)
+from learning_services import planning as service
+
+
+def t_map_upsert(st, args):
+    return service.map_upsert(st, args)
+
+
+def t_map_get(st, args):
+    return service.map_get(st, args)
+
+
+def t_gate_record(st, args):
+    return service.gate_record(st, args)
+
+
+def t_path_compile(st, args):
+    return service.path_compile(st, args)
+
+
+def t_learning_state(st, args):
+    return service.get_learning_state(st, args)
+
+
+def t_plan_upgrade_preview(st, args):
+    return service.preview_legacy_upgrade(st, args)
+
+
+def t_plan_launch(st, args):
+    return service.publish_plan(st, args)

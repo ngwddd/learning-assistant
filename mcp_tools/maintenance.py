@@ -1,7 +1,15 @@
-"""Compatibility names registered by the MCP adapter."""
+"""MCP adapter for maintenance operations."""
 
-from learning_services.maintenance import (
-    template_io as t_template_io,
-    backup_io as t_backup_io,
-    template_review as t_template_review,
-)
+from learning_services import maintenance as service
+
+
+def t_template_io(st, args):
+    return service.template_io(st, args)
+
+
+def t_backup_io(st, args):
+    return service.backup_io(st, args)
+
+
+def t_template_review(st, args):
+    return service.template_review(st, args)
