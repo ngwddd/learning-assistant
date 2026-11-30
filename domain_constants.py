@@ -22,3 +22,5 @@ CHECK_KINDS = {
 # fields 里能拆开比的字段。value=数值本身，unit=单位，round=修约位数，
 # verdict=结论，row=定位到哪一行，term=条款/术语，cite=出处，sign=正负号。
 CHECK_FIELDS = ("value", "unit", "round", "verdict", "row", "term", "cite", "sign")
+
+RESEARCH_DEPTH = {"R0": 0, "R1": 1, "R2": 2, "R3": 3}

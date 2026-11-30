@@ -64,9 +64,13 @@ if __name__ == "__main__":
         core = {name for name in graph if name == "learning_core" or name.startswith("learning_core.")}
         if not core:
             parser.exit(1, "Missing shared Core modules\n")
-        forbidden = {"mcp_tools", "server", "learning_web", "tools_registry"}
+        forbidden = {"mcp_tools", "server", "learning_web", "tools_registry", "learning_ai"}
         violations = [(module, target) for module in sorted(core) for target in sorted(reach[module])
                       if target.split(".")[0] in forbidden]
+        for module in graph:
+            if module.split(".")[0] in {"learning_contracts", "learning_services", "learning_ai"}:
+                violations.extend((module, target) for target in sorted(reach[module])
+                                  if target.split(".")[0] in {"server", "learning_web", "mcp_tools", "tools_registry"})
         if cycles or violations:
             parser.exit(1, "Circular imports or Core -> transport dependencies: %s\n" % (violations,))
     for name, imports in sorted(graph.items()):

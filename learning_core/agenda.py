@@ -3,7 +3,7 @@
 from datetime import datetime, timedelta
 from json import loads
 
-from coach import Coach
+from learning_core.coach import Coach
 from errors import ToolError
 from . import cycles, retention
 

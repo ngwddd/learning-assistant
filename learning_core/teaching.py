@@ -1,7 +1,7 @@
 """Shared lesson lookup, completion and spaced term practice."""
 
 from errors import ToolError
-from lessons import lesson_inventory, lesson_view
+from learning_core.lessons import lesson_inventory, lesson_view
 from storage.common import transaction
 from term_reviews import confirm_term_reviews
 from .retention import record_source_contact

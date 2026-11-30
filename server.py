@@ -16,6 +16,7 @@ from domain_constants import TASK_KINDS
 from errors import ToolError
 from schema_catalog import load_schemas
 from store import Store
+from learning_contracts.validation import check_arguments, input_schema
 from validate import SchemaError, validate
 
 # Preserve the historical direct-import API used by scripts and tests.
@@ -30,7 +31,7 @@ def __getattr__(name):
 
 ROOT = Path(__file__).resolve().parent
 SERVER_NAME = "study-path-engine"
-SERVER_VERSION = "0.1.7"
+SERVER_VERSION = "0.1.8"
 MAX_MESSAGE_BYTES = 1_048_576
 MAX_NESTING = 64
 PROTOCOL_VERSION = "2025-11-25"
@@ -48,8 +49,7 @@ for _name, _desc, _fn, _props, _required in TOOLS:
     TOOL_MAP[_name] = {
         "name": _name,
         "description": _desc,
-        "inputSchema": {"type": "object", "properties": _props,
-                        "required": _required, "additionalProperties": True},
+        "inputSchema": input_schema(_props, _required, allow_extensions=True),
         "fn": getattr(mcp_tools, _fn) if isinstance(_fn, str) else _fn,
     }
 
@@ -78,9 +78,7 @@ def call_tool(st, name, arguments):
     try:
         if arguments is None:
             arguments = {}
-        errors = validate(arguments, spec["inputSchema"])
-        if errors:
-            raise SchemaError(errors)
+        check_arguments(arguments, spec["inputSchema"])
         with st.operation():
             data = spec["fn"](st, arguments)
         return False, data

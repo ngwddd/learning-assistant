@@ -6,9 +6,10 @@ from random import SystemRandom
 import unicodedata
 from uuid import uuid4
 
+from storage.memory import _read, due_candidates, pending_recall, schedule, supersede
 from errors import ToolError
 import learning_clock
-from lessons import lesson_inventory
+from learning_core.lessons import lesson_inventory
 from storage.common import content_digest
 from .disposition import is_blocked
 
@@ -67,17 +68,6 @@ def _revision(db, ident, revision, data):
         raise ToolError("E_SCHEMA", "请填写问题、答案及有效的回忆类型")
     db.execute("INSERT INTO memory_content VALUES (?,?,?,?,?,?,?)",
                (ident, revision, front, back, data.get("kind", "front_back"), data.get("tag", ""), data.get("hint", "")))
-
-
-def _read(db, ident):
-    row = db.execute("SELECT i.*, c.front,c.back,c.kind,c.tag,c.hint FROM memory_item i "
-                     "JOIN memory_content c ON c.item_id=i.id AND c.revision=i.revision WHERE i.id=?",
-                     (str(ident),)).fetchone()
-    if row is None:
-        raise ToolError("E_NOTFOUND", "记忆项不存在")
-    result = dict(row)
-    result["source"] = json.loads(result["source"])
-    return result
 
 
 def import_cards(db, cards, title, origin, *, legacy_id=None):
@@ -142,11 +132,6 @@ def change(db, ident, action, args):
     return summary(db, _read(db, ident))
 
 
-def supersede(db, item):
-    db.execute("UPDATE recall_event SET verdict='superseded',status='finished' WHERE item_id=? AND revision=? "
-               "AND (verdict='pending' OR status='open')", (item["id"], item["revision"]))
-
-
 def merge_schedule(db, duplicate, target):
     """Keep event provenance and carry the earlier due date to the surviving card."""
     if duplicate["state"] in ("active", "paused") and target["state"] == "quick":
@@ -161,11 +146,6 @@ def merge_schedule(db, duplicate, target):
                    (target["id"], target["revision"], direction, prior["due_at"],
                     min(prior["level"], existing["level"] if existing else prior["level"]),
                     prior["last_at"], prior["last_event"], ALGORITHM))
-
-
-def schedule(db, item, direction):
-    return db.execute("SELECT * FROM memory_schedule WHERE item_id=? AND revision=? AND direction=?",
-                      (item["id"], item["revision"], direction)).fetchone()
 
 
 def directions(item):
@@ -216,11 +196,6 @@ def round_items(db, batch, mode):
     return candidates
 
 
-def pending_recall(db):
-    return {(row[0], row[1], row[2]) for row in db.execute(
-        "SELECT item_id,revision,direction FROM recall_event WHERE verdict='pending'")}
-
-
 def memory_dispositions(db, current):
     return {row[0] for row in db.execute(
         "SELECT id FROM study_agenda WHERE id LIKE 'memory:%' AND disposition IN ('skip','defer','pause') "
@@ -232,14 +207,8 @@ def due(db, current, *, include_disposition=False):
     result = []
     pending = pending_recall(db)
     dispositions = set() if include_disposition else memory_dispositions(db, current)
-    schedules = {(r["item_id"], r["revision"], r["direction"]): r for r in db.execute("SELECT * FROM memory_schedule")}
-    started = {(r[0], r[1], r[2]) for r in db.execute(
-        "SELECT item_id,revision,direction FROM recall_event WHERE status='open' AND mode='long'")}
-    sql = ("SELECT i.id,i.batch,i.title,i.revision,i.snooze_until,c.kind FROM memory_item i "
-           "JOIN memory_content c ON c.item_id=i.id AND c.revision=i.revision "
-           "WHERE i.state='active' AND (i.hold_until IS NULL OR i.hold_until>?) "
-           "AND (i.snooze_until IS NULL OR i.snooze_until<=?)")
-    for row in db.execute(sql, (time, time)):
+    schedules, started, candidates = due_candidates(db, time)
+    for row in candidates:
         for direction in directions(row):
             key = (row["id"], row["revision"], direction)
             timing = schedules.get(key)

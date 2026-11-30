@@ -4,7 +4,7 @@
 
 Turn a learning goal and optional materials into a path you can adjust as you go. Try “I want to summarize my monthly spending in a spreadsheet. I have 15 minutes per session.” The assistant can plan your first lesson, track which exercises you completed independently, and pick up where you left off.
 
-[0.1.7 公开预览 · Public preview](https://github.com/ngwddd/learning-assistant/releases/tag/v0.1.7) · [MIT License](LICENSE)
+[0.1.8 公开预览 · Public preview](https://github.com/ngwddd/learning-assistant/releases/tag/v0.1.8) · [MIT License](LICENSE)
 
 ## 学习体验 · What you can do
 
@@ -48,15 +48,15 @@ study-path-http --root ./workspaces
 
 ## 验证与适用范围 · Verification and scope
 
-在源码目录运行下列命令，可在临时数据库中验证 MCP、课程流程、恢复和学习示例。0.1.7 已通过 241 项自动化测试和 8 套验收，真实 DeepSeek 已验证课程生成与固定题复核。真人学习者的 24 小时及 7 天保持率、真实远端部署的恢复能力仍待实测。音频和图片的内容评价需要相应模型或人工复核。
+在源码目录运行下列命令，可在临时数据库中验证 MCP、课程流程、恢复和学习示例。0.1.7 基线已通过 241 项自动化测试和 8 套验收，真实 DeepSeek 已验证课程生成与固定题复核。真人学习者的 24 小时及 7 天保持率、真实远端部署的恢复能力仍待实测。音频和图片的内容评价需要相应模型或人工复核。
 
-Run the command below from the source checkout to check the MCP interface, course workflow, recovery and examples against temporary databases. Version 0.1.7 passed 241 automated tests and eight acceptance suites. Live DeepSeek calls covered course generation and review of a fixed exercise. Learner retention at 24 hours and seven days, and recovery on a real remote deployment, still await field testing. Audio and image assessment requires a capable model or human review.
+Run the command below from the source checkout to check the MCP interface, course workflow, recovery and examples against temporary databases. The 0.1.7 baseline passed 241 automated tests and eight acceptance suites. Live DeepSeek calls covered course generation and review of a fixed exercise. Learner retention at 24 hours and seven days, and recovery on a real remote deployment, still await field testing. Audio and image assessment requires a capable model or human review.
 
 ```sh
 python -X utf8 verify_mvp.py
 ```
 
-[代码结构 · Architecture (中文)](docs/COUPLING.md) · [版本说明 · Release notes](docs/0.1.7.md) · [历次发布 · Release history](https://github.com/ngwddd/learning-assistant/releases)
+[代码结构 · Architecture (中文)](docs/COUPLING.md) · [版本说明 · Release notes](docs/0.1.8.md) · [历次发布 · Release history](https://github.com/ngwddd/learning-assistant/releases)
 
 <details>
 <summary>版本文档索引 · Version documentation index (中文)</summary>

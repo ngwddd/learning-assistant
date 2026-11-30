@@ -1,0 +1,39 @@
+"""SQLite reads and mutations for versioned memory items and recall attempts."""
+
+import json
+
+from errors import ToolError
+
+
+def _read(db, ident):
+    row = db.execute("SELECT i.*, c.front,c.back,c.kind,c.tag,c.hint FROM memory_item i "
+                     "JOIN memory_content c ON c.item_id=i.id AND c.revision=i.revision WHERE i.id=?",
+                     (str(ident),)).fetchone()
+    if row is None:
+        raise ToolError("E_NOTFOUND", "记忆项不存在")
+    result = dict(row)
+    result["source"] = json.loads(result["source"])
+    return result
+
+def supersede(db, item):
+    db.execute("UPDATE recall_event SET verdict='superseded',status='finished' WHERE item_id=? AND revision=? "
+               "AND (verdict='pending' OR status='open')", (item["id"], item["revision"]))
+
+def schedule(db, item, direction):
+    return db.execute("SELECT * FROM memory_schedule WHERE item_id=? AND revision=? AND direction=?",
+                      (item["id"], item["revision"], direction)).fetchone()
+
+def pending_recall(db):
+    return {(row[0], row[1], row[2]) for row in db.execute(
+        "SELECT item_id,revision,direction FROM recall_event WHERE verdict='pending'")}
+
+
+def due_candidates(db, time):
+    schedules = {(r["item_id"], r["revision"], r["direction"]): r for r in db.execute("SELECT * FROM memory_schedule")}
+    started = {(r[0], r[1], r[2]) for r in db.execute(
+        "SELECT item_id,revision,direction FROM recall_event WHERE status='open' AND mode='long'")}
+    sql = ("SELECT i.id,i.batch,i.title,i.revision,i.snooze_until,c.kind FROM memory_item i "
+           "JOIN memory_content c ON c.item_id=i.id AND c.revision=i.revision "
+           "WHERE i.state='active' AND (i.hold_until IS NULL OR i.hold_until>?) "
+           "AND (i.snooze_until IS NULL OR i.snooze_until<=?)")
+    return schedules, started, db.execute(sql, (time, time))

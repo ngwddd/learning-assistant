@@ -1,4 +1,4 @@
-"""Build frozen 0.0.5 snapshots in one process and restore with the current engine."""
+"""Build frozen 0.0.5 and 0.1.7 snapshots in one process and restore with the current engine."""
 
 from contextlib import closing
 from io import BytesIO
@@ -32,8 +32,8 @@ print(json.dumps([data, snapshots], ensure_ascii=False))
 """
 
 
-def main():
-    tree = subprocess.check_output(["git", "archive", "--format=zip", OLD_TREE], cwd=ROOT)
+def verify(tree_ref, version, *, same_schema):
+    tree = subprocess.check_output(["git", "archive", "--format=zip", tree_ref], cwd=ROOT)
     with TemporaryDirectory(prefix="study-cross-version-") as temp:
         root = Path(temp)
         source = root / "frozen-source"
@@ -56,19 +56,21 @@ def main():
                         "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
                     assert table_rows(before, tables) == table_rows(after, tables)
                     added = set(store.table_names(scope)) - set(tables)
-                    assert added == ({"web_receipt", "web_draft", "web_model_run", "web_memory", "memory_item", "memory_content", "recall_event",
+                    expected = ({"web_receipt", "web_draft", "web_model_run", "web_memory", "memory_item", "memory_content", "recall_event",
                                       "memory_schedule", "practice_plan", "practice_cycle", "practice_slot",
                                       "practice_observation", "practice_cycle_change", "study_agenda", "study_preferences",
                                       "knowledge_note", "knowledge_course", "memory_contact",
                                       "learner_preference", "learner_material", "learner_material_content", "course_diagnostic"} if scope == "main" else set())
+                    assert added == (set() if same_schema else expected)
                     assert all(not rows for rows in table_rows(after, added).values())
             assert store.judgment_history(completed)[0]["attempt_id"] == attempt_id
             assert store.graduation_history(completed)[0]["basis"]["checkpoints"]["B1"] == checkpoint_id
         with client(destination) as mcp:
             assert mcp.ok("learning_state", {"session_id": active})["path"]["path_id"] == path_id
             assert mcp.ok("learning_state", {"session_id": completed})["graduation_validity"]["status"] == "valid"
-        print("0.0.5 frozen snapshots -> current engine: both databases and MCP state verified")
+        print(f"{version} frozen snapshots -> current engine: both databases and MCP state verified")
 
 
 if __name__ == "__main__":
-    main()
+    verify(OLD_TREE, "0.0.5", same_schema=False)
+    verify("dac8f193038d2febaa99b4095938b4cba2985bd7", "0.1.7", same_schema=True)
