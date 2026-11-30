@@ -503,6 +503,10 @@ function researchResults(record) {
   return block;
 }
 
+function outputsReader(input) {
+  return () => ({outputs: JSON.parse(input.value)});
+}
+
 function proofForm() {
   const form = node("div");
   const fields = {};
@@ -551,7 +555,7 @@ function domainLab(kind, sid) {
     const label = node("label", "把四组输出作为一个 JSON 数组提交");
     label.append(input);
     block.append(label);
-    read = () => ({outputs: JSON.parse(input.value)});
+    read = outputsReader(input);
   }
   const feedback = node("p", "", "line-note");
   actions(block, button("独立核对", async () => {
@@ -598,7 +602,7 @@ function methodSteps(values, sid) {
     const input = node("textarea");
     label.append(input);
     block.append(label);
-    read = () => ({outputs: JSON.parse(input.value)});
+    read = outputsReader(input);
   } else {
     const fields = next.fields.map(field => {
       const label = node("label", field.label);

@@ -5,6 +5,7 @@ from json import loads
 
 from learning_core.coach import Coach
 from errors import ToolError
+from storage import memory
 from . import cycles, retention
 
 
@@ -62,14 +63,11 @@ def today(store, offset):
     local = current + timedelta(minutes=offset)
     begin = local.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(minutes=offset)
     until_today = begin + timedelta(days=1, seconds=-1)
-    memory = retention.due(db, current, include_disposition=True)
-    estimate = db.execute("SELECT AVG((strftime('%s',submitted_at)-strftime('%s',started_at))) FROM "
-                          "(SELECT started_at,submitted_at FROM recall_event WHERE submitted_at IS NOT NULL "
-                          "AND verdict NOT IN ('skipped','superseded') ORDER BY rowid DESC LIMIT 50) "
-                          "WHERE (strftime('%s',submitted_at)-strftime('%s',started_at)) BETWEEN 1 AND 600").fetchone()[0]
+    due_items = retention.due(db, current, include_disposition=True)
+    estimate = memory.recent_recall_seconds(db)
     memory_minutes = max(1, int(((estimate or 60) + 59) // 60))
     tasks = [{"key": row["id"], **row, "id": f"memory:{row['id']}:{row['direction']}", "kind": "memory",
-              "minutes": memory_minutes} for row in memory]
+              "minutes": memory_minutes} for row in due_items]
     tasks.extend({"key": row["id"], **row, "id": "practice:" + row["id"], "kind": "practice"}
                  for row in cycles.due(db, retention.stamp(until_today)))
     course = list(_course_tasks(store, until_today, local.date().isoformat()))
@@ -103,11 +101,7 @@ def today(store, offset):
         "SELECT COALESCE(SUM(CASE WHEN a.elapsed_s>0 THEN (a.elapsed_s+59)/60 ELSE 5 END),0) "
         "FROM attempt a JOIN task t ON t.id=a.task_id WHERE t.kind='review' AND a.created_at>=?",
         (begin.astimezone().replace(tzinfo=None).isoformat(timespec="seconds"),)).fetchone()[0]
-    recorded_recall = db.execute("SELECT COALESCE(SUM(CASE WHEN elapsed BETWEEN 1 AND 600 THEN elapsed ELSE 0 END),0), "
-                                 "SUM(CASE WHEN elapsed NOT BETWEEN 1 AND 600 THEN 1 ELSE 0 END) FROM "
-                                 "(SELECT strftime('%s',submitted_at)-strftime('%s',started_at) elapsed FROM recall_event "
-                                 "WHERE mode='long' AND verdict NOT IN ('skipped','superseded') AND submitted_at>=?)",
-                                 (retention.stamp(begin),)).fetchone()
+    recorded_recall = memory.recorded_recall(db, retention.stamp(begin))
     spent = int((recorded_recall[0]+59)//60) + (recorded_recall[1] or 0) * memory_minutes + practice_minutes + course_minutes
     limit, new_left = max(0, prefs["minutes"] - spent), max(0, prefs["new_cards"] - usage["introduced"])
     selected, remaining = [], []

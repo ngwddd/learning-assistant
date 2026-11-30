@@ -13,6 +13,8 @@ CREATE TABLE IF NOT EXISTS recall_event (
  started_at TEXT NOT NULL, timezone_offset INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'open',
  assistance TEXT NOT NULL DEFAULT 'none', submitted_at TEXT, verdict TEXT, answer TEXT, assurance TEXT, elapsed_s REAL,
  FOREIGN KEY(item_id,revision) REFERENCES memory_content(item_id,revision));
+CREATE INDEX IF NOT EXISTS idx_recall_long_submitted ON recall_event(submitted_at)
+ WHERE mode='long' AND verdict NOT IN ('skipped','superseded');
 CREATE INDEX IF NOT EXISTS idx_recall_item ON recall_event(item_id,revision,direction,mode);
 CREATE TABLE IF NOT EXISTS memory_schedule (
  item_id TEXT NOT NULL, revision INTEGER NOT NULL, direction TEXT NOT NULL, due_at TEXT NOT NULL, level INTEGER NOT NULL,

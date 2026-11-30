@@ -15,6 +15,7 @@ class Inventory(ast.NodeVisitor):
         self.scope = [module]
         self.functions = {}
         self.calls = defaultdict(list)
+        self.sql_expressions = defaultdict(list)
         self.sql = Counter()
         self.bodies = defaultdict(list)
 
@@ -43,13 +44,17 @@ class Inventory(ast.NodeVisitor):
         target = ast.unparse(node.func)
         self.calls[".".join(self.scope)].append(target)
         if isinstance(node.func, ast.Attribute) and node.func.attr in {"execute", "executemany", "executescript"}:
-            self.sql[".".join(self.scope)] += 1
+            owner = ".".join(self.scope)
+            self.sql[owner] += 1
+            if node.args:
+                self.sql_expressions[owner].append(ast.dump(node.args[0]))
         self.generic_visit(node)
 
 
 def collect():
     names = subprocess.check_output(["git", "ls-files", "*.py"], cwd=ROOT, text=True).splitlines()
     functions, calls, sql = {}, {}, {}
+    sql_fingerprints, symbols, imports = {}, {}, {}
     duplicates = defaultdict(list)
     references = Counter()
     for name in names:
@@ -66,13 +71,45 @@ def collect():
             continue
         visitor = Inventory(".".join(path.with_suffix("").parts))
         visitor.visit(tree)
+        module = visitor.scope[0]
+        symbols[module] = list(visitor.functions)
+        aliases = {}
+        for statement in tree.body:
+            if isinstance(statement, ast.ImportFrom):
+                package = module.split(".")[:-statement.level] if statement.level else []
+                prefix = ".".join(package + ([statement.module] if statement.module else []))
+                for alias in statement.names:
+                    aliases[alias.asname or alias.name] = ".".join(filter(None, (prefix, alias.name)))
+            elif isinstance(statement, ast.Import):
+                for alias in statement.names:
+                    base = alias.name.split(".")[0]
+                    aliases[alias.asname or base] = alias.name if alias.asname else base
+        imports[module] = aliases
         functions.update(visitor.functions)
         calls.update({owner: sorted(set(targets)) for owner, targets in visitor.calls.items()})
         for key, values in visitor.bodies.items():
             duplicates[key].extend(values)
         if path.parts[0] == "learning_core":
             sql.update(visitor.sql)
-    return {"function_lines": functions, "call_expressions": calls,
+            for owner, expressions in visitor.sql_expressions.items():
+                sql_fingerprints[owner] = hashlib.sha256(json.dumps(expressions).encode()).hexdigest()
+    edges = {}
+    for module, names in symbols.items():
+        for owner in names:
+            targets = set()
+            for expr in calls.get(owner, ()):
+                base, _, attr = expr.partition(".")
+                if base in ("self", "cls") and attr:
+                    qualified = owner.rpartition(".")[0] + "." + attr
+                elif base in imports[module]:
+                    qualified = imports[module][base] + ("." + attr if attr else "")
+                else:
+                    qualified = module + "." + expr
+                if qualified in functions:
+                    targets.add(qualified)
+            if targets:
+                edges[owner] = sorted(targets)
+    return {"resolved_call_candidates": edges, "core_sql_fingerprints": sql_fingerprints, "function_lines": functions, "call_expressions": calls,
             "unreferenced_name_candidates": sorted(f for f in functions if not references[f.split(".")[-1]]),
             "identical_bodies": [group for group in duplicates.values() if len(group) > 1],
             "core_database_calls": sql}
@@ -89,6 +126,10 @@ def main():
     increased = {key: value for key, value in counts.items() if value > limits.get(key, 0)}
     print(f"{len(result['function_lines'])} functions; {len(result['unreferenced_name_candidates'])} candidates; "
           f"{len(result['identical_bodies'])} duplicate groups; {sum(counts.values())} direct Core DB calls")
+    reviewed = json.loads((ROOT / "docs/architecture/sql-fingerprints.json").read_text(encoding="utf8"))
+    changes = [name for name, digest in result["core_sql_fingerprints"].items() if reviewed.get(name) != digest]
+    if changes:
+        raise SystemExit(f"Review changed SQL expressions and their transaction tests: {changes}")
     if increased:
         raise SystemExit(f"Review new transaction-bound database calls: {increased}")
 

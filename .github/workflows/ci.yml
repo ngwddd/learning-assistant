@@ -51,6 +51,9 @@ jobs:
         run: python -X utf8 scripts/maintenance_audit.py maintenance-inventory.json
       - run: python -X utf8 scripts/verify_cross_version.py
       - run: python -X utf8 verify_mvp.py
+      - name: Check repeated in-flight disconnects on Windows
+        if: runner.os == 'Windows'
+        run: python -X utf8 -c "import unittest; from tests.test_phase2 import Phase2Test; suite=unittest.TestSuite(Phase2Test('test_server_close_waits_for_disconnected_model_handler') for _ in range(10)); raise SystemExit(not unittest.TextTestRunner().run(suite).wasSuccessful())"
       - uses: actions/download-artifact@v8.0.2
         with:
           name: study-path-wheel
@@ -62,12 +65,14 @@ jobs:
         shell: bash
         run: |
           python -m pip install -r scripts/maintenance-requirements.txt
+          npm ci --prefix scripts/web-audit --ignore-scripts
+          node scripts/web-audit/inventory.mjs maintenance-web.json
           ruff check --select F821 .
           ruff check --select F401,F841 --exit-zero --output-format concise . > unused-candidates.txt
-          vulture . --exclude 'build,dist,.git' > vulture-candidates.txt || test "$?" = 3
-          coverage run --branch --source learning_ai.gateway,learning_services.planning,storage.workspace,learning_contracts.validation -m unittest discover -q
+          vulture . --exclude 'build,dist,.git,node_modules' > vulture-candidates.txt || test "$?" = 3
+          coverage run --branch --source learning_ai.gateway,learning_services.planning,storage.workspace,learning_contracts.validation,learning_core.retention,learning_core.replanning,storage.backups -m unittest discover -q
           coverage json -o maintenance-coverage.json
-          for module in learning_ai/gateway.py learning_services/planning.py storage/workspace.py learning_contracts/validation.py; do
+          for module in learning_ai/gateway.py learning_services/planning.py storage/workspace.py learning_contracts/validation.py learning_core/retention.py learning_core/replanning.py storage/backups.py; do
             coverage report --include="$module" --fail-under=75
           done
       - name: Monthly concurrency benchmark
@@ -79,6 +84,7 @@ jobs:
         with:
           name: maintenance-evidence
           path: |
+            maintenance-web.json
             maintenance-inventory.json
             maintenance-coverage.json
             maintenance-performance.txt

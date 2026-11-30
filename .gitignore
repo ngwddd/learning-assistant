@@ -10,3 +10,4 @@ docs/RUN-*.md
 build/
 dist/
 *.egg-info/
+node_modules/

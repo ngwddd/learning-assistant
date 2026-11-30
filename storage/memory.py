@@ -46,3 +46,18 @@ def pending_review(db, ident):
         if item["state"] != "archived" and item["revision"] == event["revision"]:
             return event, item
     raise ToolError("E_CONFLICT", "回忆已复核或记忆内容已更新")
+
+
+def recent_recall_seconds(db):
+    return db.execute("SELECT AVG((strftime('%s',submitted_at)-strftime('%s',started_at))) FROM "
+                          "(SELECT started_at,submitted_at FROM recall_event WHERE submitted_at IS NOT NULL "
+                          "AND verdict NOT IN ('skipped','superseded') ORDER BY rowid DESC LIMIT 50) "
+                          "WHERE (strftime('%s',submitted_at)-strftime('%s',started_at)) BETWEEN 1 AND 600").fetchone()[0]
+
+
+def recorded_recall(db, begin):
+    return db.execute("SELECT COALESCE(SUM(CASE WHEN elapsed BETWEEN 1 AND 600 THEN elapsed ELSE 0 END),0), "
+                                 "SUM(CASE WHEN elapsed NOT BETWEEN 1 AND 600 THEN 1 ELSE 0 END) FROM "
+                                 "(SELECT strftime('%s',submitted_at)-strftime('%s',started_at) elapsed FROM recall_event "
+                                 "WHERE mode='long' AND verdict NOT IN ('skipped','superseded') AND submitted_at>=?)",
+                                 (begin,)).fetchone()

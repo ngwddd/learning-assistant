@@ -8,6 +8,7 @@ from unittest import TestCase
 from errors import ToolError
 from learning_services import planning
 from scripts.baseline_imports import layer_violations
+from storage.workspace import WorkspaceRepository
 from storage.schema import apply_schema
 from store import Store
 from tests.test_store import EDGES, NODES
@@ -22,6 +23,18 @@ class GovernanceTest(TestCase):
             self.assertEqual(db.execute("SELECT name FROM sqlite_master").fetchall(), [])
             apply_schema(db, "CREATE TABLE a(id); CREATE TABLE b(id);")
             self.assertFalse(db.in_transaction)
+
+    def test_warm_workspace_detects_schema_change_and_legacy_cards(self):
+        with TemporaryDirectory() as root:
+            repository = WorkspaceRepository(root)
+            with repository.open() as store, store.main:
+                store.main.execute("INSERT INTO web_memory(front,back) VALUES ('Q','A')")
+            with repository.open() as store:
+                self.assertEqual(store.main.execute("SELECT back FROM memory_content").fetchone()[0], "A")
+                store.main.execute("DROP INDEX idx_recall_long_submitted")
+            with repository.open() as store:
+                self.assertIsNotNone(store.main.execute(
+                    "SELECT 1 FROM sqlite_master WHERE name='idx_recall_long_submitted'").fetchone())
 
     def test_contract_cannot_reach_storage_through_neutral_helper(self):
         graph = {"learning_contracts.course": ["helper"], "helper": ["storage.memory"], "storage.memory": []}
