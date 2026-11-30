@@ -29,7 +29,7 @@ class DeploymentTest(TestCase):
             thread.start()
             try:
                 origin = f"http://127.0.0.1:{server.server_port}"
-                for path in ("/", "/app.js", "/versionz"):
+                for path in ("/", "/?utm_source=test", "/app.js?v=1", "/versionz?probe=1"):
                     with self.assertRaises(HTTPError) as error:
                         urlopen(origin + path, timeout=5)
                     with error.exception as response:
@@ -39,9 +39,9 @@ class DeploymentTest(TestCase):
                     with urlopen(Request(origin + path, headers={"Authorization": "Basic " + credential}), timeout=5) as response:
                         self.assertEqual(response.status, 200)
                         self.assertRegex(response.headers["X-Request-ID"], r"^[0-9a-f]{32}$")
-                        if path == "/versionz":
+                        if path.startswith("/versionz"):
                             self.assertIn(b"0.2.4", response.read())
-                with urlopen(origin + "/healthz", timeout=5) as response:
+                with urlopen(origin + "/healthz?probe=1", timeout=5) as response:
                     self.assertEqual(response.status, 200)
             finally:
                 server.shutdown()
@@ -51,7 +51,7 @@ class DeploymentTest(TestCase):
         with TemporaryDirectory() as folder, running(folder, None, requests_per_minute=1) as call:
             args = {"raw_goal": "learn geography"}
             self.assertEqual(call("goals/open", args, origin="https://wrong.example")[0], 403)
-            self.assertEqual(call("goals/open", args, origin="https://allowed.example")[0], 200)
+            self.assertEqual(call("goals/open?trace=1", args, origin="https://allowed.example")[0], 200)
             status, body = call("goals/open", args)
             self.assertEqual((status, body["code"], body["retry_after_s"]), (429, "E_RATE_LIMIT", 60))
             self.assertEqual(call("goals/open", args, token="beta")[0], 200)

@@ -116,7 +116,7 @@ def make_server(address, root, credentials, *, provider=None, origins=(), call_l
         def log_request(self, code="-", size="-"):
             if not os.environ.get("STUDY_WEB_REQUEST_LOG"):
                 return
-            path = getattr(self, "path", "")
+            path = getattr(self, "path", "").partition("?")[0]
             route = path if path in _ASSETS or path in ("/healthz", "/readyz", "/versionz") else (
                 "/v1/*" if path.startswith("/v1/") else "other")
             print(json.dumps({"event": "http_response", "request_id": self.request_id, "route": route,
@@ -167,9 +167,10 @@ def make_server(address, root, credentials, *, provider=None, origins=(), call_l
                        for name, token in credentials.items())
 
         def do_GET(self):
-            if self.path == "/healthz":
+            path = self.path.partition("?")[0]
+            if path == "/healthz":
                 return self._response(200, {"ok": True})
-            if self.path == "/readyz":
+            if path == "/readyz":
                 try:
                     for workspace in workspaces.values():
                         for name in ("study.db", "templates.db"):
@@ -179,10 +180,10 @@ def make_server(address, root, credentials, *, provider=None, origins=(), call_l
                 except (sqlite3.Error, OSError):
                     return self._response(503, {"ok": False})
                 return self._response(200, {"ok": True})
-            asset = _ASSETS.get(self.path)
-            if not asset and self.path != "/versionz":
+            asset = _ASSETS.get(path)
+            if not asset and path != "/versionz":
                 return self._response(404, {"code": "E_NOTFOUND"})
-            if private_ui or self.path == "/versionz":
+            if private_ui or path == "/versionz":
                 if not take_request(None, preauth_per_minute):
                     return self._response(429, {"code": "E_RATE_LIMIT"})
                 if not self._allows_page():
@@ -192,7 +193,7 @@ def make_server(address, root, credentials, *, provider=None, origins=(), call_l
                     self.send_header("Content-Length", "0")
                     self.end_headers()
                     return
-            if self.path == "/versionz":
+            if path == "/versionz":
                 return self._response(200, {"version": SERVER_VERSION})
             name, mime = asset
             body = (Path(__file__).resolve().parent / "static" / name).read_bytes()
@@ -250,7 +251,8 @@ def make_server(address, root, credentials, *, provider=None, origins=(), call_l
                 return self._reject_post(401, "E_AUTH")
             if not take_request(app, requests_per_minute):
                 return self._reject_post(429, "E_RATE_LIMIT", retry_after_s=max(1, (60 + requests_per_minute - 1) // requests_per_minute))
-            if not self.path.startswith("/v1/"):
+            path = self.path.partition("?")[0]
+            if not path.startswith("/v1/"):
                 return self._reject_post(404, "E_NOTFOUND")
             if self.headers.get_content_type() != "application/json":
                 return self._reject_post(415, "E_SCHEMA")
@@ -262,7 +264,7 @@ def make_server(address, root, credentials, *, provider=None, origins=(), call_l
                 if len(raw) != size:
                     return self._response(400, {"code": "E_SCHEMA"})
                 args = json.loads(raw.decode("utf-8"), parse_constant=_invalid_constant)
-                status, data = app.execute(self.path[4:], args, self.headers.get("Idempotency-Key"))
+                status, data = app.execute(path[4:], args, self.headers.get("Idempotency-Key"))
             except (ValueError, UnicodeError, RecursionError, ToolError, SchemaError) as error:
                 status, data = error_response(error)
             except (OSError, TimeoutError):
