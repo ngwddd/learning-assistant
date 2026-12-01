@@ -44,10 +44,11 @@ def read_draft(db, draft_id):
     return tuple(json.loads(value) for value in row)
 
 
-def start_model(db, task, provider, version, tokens):
+def start_model(db, task, provider, version, tokens, provenance=None):
     run_id = uuid4().hex
     db.execute("INSERT INTO web_model_run (id,task,provider,model,prompt_version,schema_version,status,reserved_tokens) "
                "VALUES (?,?,?,?,?,?,'reserved',?)", (run_id, task, provider.name, provider.model, version, "1", tokens))
+    db.execute("UPDATE web_model_run SET policy_meta=? WHERE id=?", (encoded(provenance or {}), run_id))
     return run_id
 
 
@@ -65,9 +66,9 @@ def reserve_request(db, run, tokens, *, call_limit, token_limit):
 
 def settle_model(db, run_id, status, elapsed, result, cost):
     db.execute("UPDATE web_model_run SET status=?,elapsed_ms=?,request_id=?,input_tokens=?,output_tokens=?,"
-               " cost_usd_estimate=? WHERE id=?",
+               " cost_usd_estimate=?,model_reported=? WHERE id=?",
                (status, elapsed, result.request_id if result else None,
-                result.input_tokens if result else None, result.output_tokens if result else None, cost, run_id))
+                result.input_tokens if result else None, result.output_tokens if result else None, cost, getattr(result, "model_reported", None), run_id))
 
 
 def measure_usage(run, result, requests, reserved_tokens, prices):

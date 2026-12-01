@@ -23,7 +23,7 @@ async function workspaceNamespace(token) {
 }
 
 async function requestKey(path, data, token, logicalId) {
-  if (readOnlyRoutes.has(path)) return {key: "", completed() {}};
+  if (readOnlyRoutes.has(path) || (path === "learning/lesson" && data.activity?.action === "view")) return {key: "", completed() {}};
   if (logicalId) return {key: logicalId, completed() {}};
   const scope = await workspaceNamespace(token);
   const fingerprint = await requestHash([path, data]);

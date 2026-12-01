@@ -1,0 +1,32 @@
+{
+  "release": "v0.2.5",
+  "commit": "9fe7857834ad811294363d9280e5f221df565823",
+  "main": "661dced124bd97f68ed0d784121584f8440354e6",
+  "tree": "e89f7a4fff79e7d0fc3e75b47e28381db7945942",
+  "ci": 46488947766,
+  "local_suites_passed": 8,
+  "modules": 131,
+  "static_imports": 432,
+  "cycles": 0,
+  "platform": "Windows",
+  "synthetic_cards": 5000,
+  "repetitions": 12,
+  "latency_ms_p50_p95": {
+    "due_queue": [
+      9.5,
+      11.7
+    ],
+    "agenda": [
+      26.3,
+      29.3
+    ],
+    "statistics": [
+      47.3,
+      49.6
+    ],
+    "commit": [
+      2.4,
+      2.7
+    ]
+  }
+}

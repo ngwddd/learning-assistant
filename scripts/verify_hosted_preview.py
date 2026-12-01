@@ -1,6 +1,8 @@
 """Check a deployed private Learning Assistant over verified HTTPS."""
 import argparse
 from base64 import b64encode
+from html.parser import HTMLParser
+from pathlib import Path
 from hashlib import sha256
 import json
 import os
@@ -13,6 +15,21 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
+
+
+class PageAssets(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.paths = []
+
+    def handle_starttag(self, tag, attrs):
+        values = dict(attrs)
+        attr = "src" if tag == "script" else "href" if tag == "link" and values.get("rel") == "stylesheet" else None
+        if attr and values.get(attr):
+            path = values[attr]
+            if not path.startswith("/") or path.startswith("//") or not path.endswith((".css", ".js")):
+                raise ValueError("Unexpected external or non-static asset")
+            self.paths.append(path)
 
 
 def verify(origin, version, workspace, token):
@@ -43,7 +60,9 @@ def verify(origin, version, workspace, token):
         body, _ = get(path, 200)
         if json.loads(body) != {"ok": True}:
             raise ValueError(f"Unexpected health response at {path}")
-    assets = ("/app.css", "/requests.js", "/app.js", "/phase4.js", "/phase5.js")
+    manifest = PageAssets()
+    manifest.feed((Path(__file__).resolve().parents[1] / "learning_web/static/index.html").read_text(encoding="utf8"))
+    assets = set(manifest.paths)
     for path in ("/", "/versionz", *assets):
         _, headers = get(path, 401)
         if not headers.get("WWW-Authenticate", "").startswith("Basic "):
@@ -54,7 +73,9 @@ def verify(origin, version, workspace, token):
     if json.loads(body) != {"version": version}:
         raise ValueError("Deployed version does not match the expected version")
     body, headers = get("/", 200, basic)
-    if headers.get_content_type() != "text/html" or not all(path.encode() in body for path in assets):
+    published = PageAssets()
+    published.feed(body.decode("utf8"))
+    if headers.get_content_type() != "text/html" or set(published.paths) != assets:
         raise ValueError("Unexpected application HTML")
     for path in assets:
         body, headers = get(path, 200, basic)

@@ -21,6 +21,7 @@ class Generation:
     request_id: str
     input_tokens: int | None
     output_tokens: int | None
+    model_reported: str | None = None
 
 
 class ModelProvider(Protocol):
@@ -97,7 +98,7 @@ class OpenAIResponses:
         except (ValueError, AttributeError, KeyError, TypeError):
             raise ToolError("E_MODEL_OUTPUT", "模型未返回可校验的 JSON") from None
         tokens = [count if type(count) is int and count >= 0 else None for count in token_counts]
-        return Generation(value, request_id or reply.get("id", ""), *tokens)
+        return Generation(value, request_id or reply.get("id", ""), *tokens, model_reported=reply.get("model"))
 
     def _request(self, request, deadline, on_request, *, rate_retry=True):
         opener = build_opener(_NoRedirect())

@@ -4,9 +4,11 @@
 
 Turn a learning goal and optional materials into a path you can adjust as you go. Try “I want to summarize my monthly spending in a spreadsheet. I have 15 minutes per session.” The assistant can plan your first lesson, track which exercises you completed independently, and pick up where you left off.
 
-[0.2.5 学习工作台 · Learning Workbench](https://github.com/ngwddd/learning-assistant/releases/tag/v0.2.5) · [MIT License](LICENSE)
+[0.2.6 节点训练 · Guided node activities](https://github.com/ngwddd/learning-assistant/releases/tag/v0.2.6) · [MIT License](LICENSE)
 
 0.2 改善工作区重复打开的开销，并验证与 0.1.9 的双向快照恢复。Version 0.2 reduces repeated workspace initialization and verifies snapshot recovery in both directions with 0.1.9.
+
+在课程中选择「开始或继续节点训练」，可先读讲解、闭卷回忆，或直接用新题独立尝试。Open a course and select the node training action to study a worked example, recall the idea, or try a fresh exercise independently.
 
 ## 学习体验 · What you can do
 
@@ -65,7 +67,7 @@ Run the command below from the source checkout to check the MCP interface, cours
 python -X utf8 verify_mvp.py
 ```
 
-[代码结构 · Architecture (中文)](docs/COUPLING.md) · [版本说明 · Release notes](docs/0.2.5.md) · [历次发布 · Release history](https://github.com/ngwddd/learning-assistant/releases)
+[代码结构 · Architecture (中文)](docs/COUPLING.md) · [版本说明 · Release notes](docs/0.2.6.md) · [历次发布 · Release history](https://github.com/ngwddd/learning-assistant/releases)
 
 <details>
 <summary>版本文档索引 · Version documentation index (中文)</summary>

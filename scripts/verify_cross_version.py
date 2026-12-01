@@ -99,6 +99,7 @@ with client(dest) as mcp:
 
 
 if __name__ == "__main__":
+    verify("v0.2.5", "0.2.5", same_schema=True)
     verify("v0.1.9", "0.1.9", same_schema=True)
     verify("v0.1.8", "0.1.8", same_schema=True)
     verify(OLD_TREE, "0.0.5", same_schema=False)

@@ -65,7 +65,8 @@ class Application:
         check_arguments(args, schema)
         if route == "library/extract":
             return 200, intake.extract(args)
-        if route not in _WRITE:
+        activity_view = route == "learning/lesson" and args.get("activity", {}).get("action") == "view"
+        if route not in _WRITE or activity_view:
             with self.store() as store:
                 return 200, public_result(route, self._mutate(store, route, args))
         if not key or not 1 <= len(key) <= 128:
@@ -111,7 +112,8 @@ class Application:
         if route in course.ROUTES:
             value = course.execute_local(store, route, args)
             if route == "model/status":
-                value.update(call_limit=self.call_limit, token_limit=self.token_limit)
+                value.update(call_limit=self.call_limit, token_limit=self.token_limit,
+                             model_configured=self.provider is not None)
             return value
         if route == "plans/publish":
             plan, bound_goal = records.read_draft(store.main, args["draft_id"])

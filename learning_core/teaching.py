@@ -4,6 +4,7 @@ from errors import ToolError
 from learning_core.lessons import lesson_inventory, lesson_view
 from storage.common import transaction
 from term_reviews import confirm_term_reviews
+from . import activities
 from .retention import record_source_contact
 from .requirements import need, need_session, require_current_plan
 
@@ -19,6 +20,18 @@ def _active_node(st, args):
 
 
 def get_lesson(st, args):
+    if "activity" in args:
+        if args.get("completed") or args.get("review_terms"):
+            raise ToolError("E_SCHEMA", "请分别提交活动与讲解完成记录")
+        with st.activity_transaction():
+            sid, code, path = _active_node(st, args)
+            inventory, _ = lesson_inventory(st, path)
+            lesson = lesson_view(path["spec"], code, inventory.get(code))
+            if not lesson:
+                raise ToolError("E_NOTFOUND", "此节点还没有讲解")
+            if path["spec"].get("launch", {}).get("assessment_profile"):
+                raise ToolError("E_CONFLICT", "正式考核期间不提供节点辅导")
+            return {"ok": True, "activity": activities.advance(st, sid, code, path, lesson, args["activity"])}
     sid, code, path = _active_node(st, args)
     inventory, completed = lesson_inventory(st, path)
     lesson = lesson_view(path["spec"], code, inventory.get(code))

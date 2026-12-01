@@ -68,6 +68,7 @@ def backup(workspace, destination):
                                and not name.startswith(".") and parent / name != workspace / "data" / "backups"]
                     if parent == workspace / "data" / "web":
                         # A detached legacy ledger and runtime model locks are not restore inputs.
+                        dirs.clear()
                         continue
                     for name in files:
                         path = parent / name
