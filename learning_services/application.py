@@ -16,7 +16,7 @@ from storage.workspace import WorkspaceRepository
 from learning_contracts.workspace import WorkspaceAccess
 from learning_contracts.operations import operation_inputs
 from learning_contracts.validation import check_arguments, input_schema
-from . import course, ongoing, library, planning, intake
+from . import course, ongoing, library, planning, intake, studio
 from learning_ai import gateway, prompts
 from storage import model_records as records
 from learning_contracts.results import public_result
@@ -30,8 +30,8 @@ _SERVICES = {
     "learning/day": ("day_start", start_day),
     "learning/lesson": ("lesson_get", get_lesson),
 }
-_WRITE = (set(_SERVICES) | set(_EXTRAS) | set(course.ROUTES) | set(ongoing.ROUTES) | set(library.ROUTES)) - (
-    {"learning/state"} | course.READ_ONLY | ongoing.READ_ONLY | library.READ_ONLY)
+_WRITE = (set(_SERVICES) | set(_EXTRAS) | set(course.ROUTES) | set(ongoing.ROUTES) | set(library.ROUTES) | set(studio.ROUTES)) - (
+    {"learning/state"} | course.READ_ONLY | ongoing.READ_ONLY | library.READ_ONLY | studio.READ_ONLY)
 _MODEL_ROUTES = {"plans/generate", "learning/evaluate"} | course.MODEL | ongoing.MODEL
 
 
@@ -54,6 +54,8 @@ class Application:
         if route in _SERVICES:
             name, function = _SERVICES[route]
             schema = input_schema(*_OPERATION_INPUTS[name], allow_extensions=False)
+        elif route in studio.ROUTES:
+            schema = input_schema(*studio.ROUTES[route], allow_extensions=False)
         elif route in library.ROUTES:
             schema = input_schema(*library.ROUTES[route], allow_extensions=False)
         elif route in ongoing.ROUTES:
@@ -68,10 +70,19 @@ class Application:
         activity_view = route == "learning/lesson" and args.get("activity", {}).get("action") == "view"
         if route not in _WRITE or activity_view:
             with self.store() as store:
+                studio.guard(store, route)
                 return 200, public_result(route, self._mutate(store, route, args))
         if not key or not 1 <= len(key) <= 128:
             raise ToolError("E_SCHEMA", "写入请求需要 Idempotency-Key")
         digest = records.request_digest(route, args)
+        if route == 'media/check':
+            with self.store() as store:
+                cached = self._cached(store, route, key, digest)
+                if cached is not None:
+                    return cached
+                studio.media(store, 'media/list', args)
+            checked = studio.video.inspect_resource(args['resource_id'])
+            return self._commit(route, key, digest, lambda store: studio.media(store, route, args, checked))
         if route in _MODEL_ROUTES:
             # The operation lock spans inference. The learning database lock does not.
             with workspace_lock(self.model_lock, timeout=0, model=True):
@@ -90,9 +101,12 @@ class Application:
 
     @staticmethod
     def _cached(store, route, key, digest):
+        studio.guard(store, route)
         cached = records.receipt(store.main, key, digest)
         if cached is not None:
             code, result = cached
+            if route.startswith('exam/') and code == 200 and result.get('paper'):
+                result = studio.exam(store, 'exam/state', {'paper_id': result['paper']['id']})
             return code, public_result(route, result) if code == 200 else result
 
     def _commit(self, route, key, digest, finalize):
@@ -105,6 +119,8 @@ class Application:
             return 200, result
 
     def _mutate(self, store, route, args):
+        if route in studio.ROUTES:
+            return studio.execute(store, route, args)
         if route in library.ROUTES:
             return library.execute(store, route, args)
         if route in ongoing.ROUTES:

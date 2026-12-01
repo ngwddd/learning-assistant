@@ -1,0 +1,52 @@
+"""Private workspace-scoped exam storage. Callers hold the workspace transaction."""
+import json
+from errors import ToolError
+
+DDL = """
+CREATE TABLE IF NOT EXISTS exam_paper (
+ id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES session(id), path_id TEXT NOT NULL REFERENCES path(id),
+ node_code TEXT NOT NULL, track TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('prepared','active','scored','aborted')),
+ revision INTEGER NOT NULL, created_at TEXT NOT NULL, started_at TEXT, ended_at TEXT,
+ items TEXT NOT NULL, answers TEXT NOT NULL DEFAULT '{}', independent INTEGER, reviews TEXT NOT NULL DEFAULT '[]');
+CREATE UNIQUE INDEX IF NOT EXISTS idx_exam_open ON exam_paper((1)) WHERE status IN ('prepared','active');
+"""
+
+
+def paper(db, ident):
+    row = db.execute("SELECT * FROM exam_paper WHERE id=?", (ident,)).fetchone()
+    if not row:
+        raise ToolError("E_NOTFOUND", "找不到这份试卷")
+    result = dict(row)
+    for key in ("items", "answers", "reviews"):
+        result[key] = json.loads(result[key])
+    return result
+
+
+def latest(db, sid=None):
+    row = db.execute("SELECT id FROM exam_paper WHERE status IN ('prepared','active') LIMIT 1").fetchone()
+    if not row and sid:
+        row = db.execute("SELECT id FROM exam_paper WHERE session_id=? ORDER BY rowid DESC LIMIT 1", (sid,)).fetchone()
+    return paper(db, row[0]) if row else None
+
+
+def guard(db, allowed):
+    if not allowed and db.execute("SELECT 1 FROM exam_paper WHERE status='active' LIMIT 1").fetchone():
+        raise ToolError("E_CONFLICT", "独立测评进行中。请交卷，或中止试卷后继续辅导。")
+
+
+def exposure(db, track):
+    used = set()
+    for row in db.execute("SELECT items FROM exam_paper WHERE track=? AND started_at IS NOT NULL", (track,)):
+        used.update(item["family"] for item in json.loads(row[0]))
+    return used, [r[0] for r in db.execute("SELECT DISTINCT prompt FROM task")]
+
+
+def insert(db, record):
+    db.execute("INSERT INTO exam_paper(id,session_id,path_id,node_code,track,status,revision,created_at,items) "
+               "VALUES(?,?,?,?,?,'prepared',1,?,?)", (*record[:-1], json.dumps(record[-1], ensure_ascii=False)))
+
+
+def update(db, p):
+    db.execute("UPDATE exam_paper SET status=?, revision=revision+1, started_at=?,ended_at=?,answers=?,independent=?,"
+               "reviews=? WHERE id=?", (p["status"], p["started_at"], p["ended_at"], json.dumps(p["answers"]),
+               p["independent"], json.dumps(p["reviews"], ensure_ascii=False), p["id"]))

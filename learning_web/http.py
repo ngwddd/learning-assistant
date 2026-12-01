@@ -60,7 +60,7 @@ class LearningHTTPServer(ThreadingHTTPServer):
 
 _ASSETS = {"/": ("index.html", "text/html"), "/app.css": ("app.css", "text/css"),
            "/intake.js": ("intake.js", "text/javascript"),
-           "/app.js": ("app.js", "text/javascript"), "/requests.js": ("requests.js", "text/javascript"),
+           "/studio.js": ("studio.js", "text/javascript"), "/app.js": ("app.js", "text/javascript"), "/requests.js": ("requests.js", "text/javascript"),
            "/phase4.js": ("phase4.js", "text/javascript"), "/phase5.js": ("phase5.js", "text/javascript")}
 
 
