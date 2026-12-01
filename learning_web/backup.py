@@ -43,6 +43,23 @@ def _reserved_windows_name(part):
     return PureWindowsPath(part).is_reserved()
 
 
+def portable_parts(name, seen):
+    parts = PurePosixPath(name).parts
+    if name != "/".join(parts) or not parts or any(
+            part.startswith(".") or part == "/" or any(
+                ord(char) < 32 or char in '\\:<>|?*"' for char in part) or
+            part.endswith((" ", ".")) or _reserved_windows_name(part)
+            for part in parts):
+        raise ValueError("Invalid workspace archive entry")
+    portable_name = name.casefold()
+    if portable_name.startswith(("data/study.db-", "data/templates.db-", "data/web/")):
+        raise ValueError("Workspace archive contains runtime database files")
+    if portable_name in seen:
+        raise ValueError("Duplicate workspace archive entry")
+    seen.add(portable_name)
+    return parts
+
+
 def backup(workspace, destination):
     workspace = Path(workspace).resolve(strict=True)
     destination = Path(destination).resolve()
@@ -61,13 +78,12 @@ def backup(workspace, destination):
                         db.backup(snapshot)
             with tarfile.open(temp / archive_name, "w:gz") as archive:
                 total = count = 0
+                seen = set()
 
                 def add_file(path, name):
                     nonlocal total, count
                     member = archive.gettarinfo(path, arcname=name)
-                    parts = PurePosixPath(name).parts
-                    if any(_reserved_windows_name(part) or ":" in part or chr(92) in part for part in parts):
-                        raise ValueError("Workspace contains a filename incompatible with portable restore")
+                    portable_parts(name, seen)
                     total += member.size
                     count += 1
                     if total > MAX_ARCHIVE_BYTES or count > MAX_ARCHIVE_FILES:
@@ -121,19 +137,9 @@ def restore(archive_path, destination):
                 total_bytes += member.size
                 if index > MAX_ARCHIVE_FILES or member.size < 0 or total_bytes > MAX_ARCHIVE_BYTES:
                     raise ValueError("Workspace archive exceeds the extraction limits")
-                parts = PurePosixPath(member.name).parts
-                if not member.isfile() or member.name != "/".join(parts) or not parts or any(
-                        part.startswith(".") or part == "/" or any(
-                            ord(char) < 32 or char in '\\:<>|?*"' for char in part) or
-                        part.endswith((" ", ".")) or _reserved_windows_name(part)
-                        for part in parts):
+                if not member.isfile():
                     raise ValueError("Invalid workspace archive entry")
-                portable_name = member.name.casefold()
-                if portable_name.startswith(("data/study.db-", "data/templates.db-", "data/web/")):
-                    raise ValueError("Workspace archive contains runtime database files")
-                if portable_name in seen:
-                    raise ValueError("Duplicate workspace archive entry")
-                seen.add(portable_name)
+                parts = portable_parts(member.name, seen)
                 target = staging.joinpath(*parts)
                 target.parent.mkdir(parents=True, exist_ok=True)
                 with archive.extractfile(member) as source, target.open("xb") as output:
@@ -141,7 +147,14 @@ def restore(archive_path, destination):
                     shutil.copyfileobj(source, output)
         for name, scope in zip(DATABASES, ("main", "tpl")):
             path = staging / "data" / name
-            with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+            with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True)) as db:
+                if scope == "main":
+                    columns = {r[1] for r in db.execute("PRAGMA table_info(web_model_run)")}
+                    if columns:
+                        for column in ("policy_meta", "model_reported"):
+                            if column not in columns:
+                                db.execute(f"ALTER TABLE web_model_run ADD COLUMN {column} TEXT")
+                        db.commit()
                 validate_workspace_snapshot(db, scope)
         (staging / ISOLATED_MARKER).touch(mode=0o600)
         with workspace_lock(destination.parent / ".restore.lock"):

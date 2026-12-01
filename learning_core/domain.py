@@ -10,6 +10,9 @@ from storage.history import node_identity
 DOMAIN_PATTERNS = {
     "mathematics": r"数学|极限|数列|导数|积分|微分|定理|代数|几何|概率|statistics|calculus|\bmath\b",
     "programming": r"编程|程序|代码|调试|算法|\b(python|javascript|sql|coding|programming)\b",
+    "science": r"物理|力学|化学|生物|physics|chemistry|biology",
+    "language": r"英语|词汇|语法|口语|english|grammar|vocabulary",
+    "writing": r"写作|作文|议论文|writing|essay",
     "running": r"跑步|跑者|马拉松|配速|耐力训练|\b(running|marathon|runner)\b",
 }
 NODE_PATTERNS = {
@@ -27,6 +30,9 @@ NODE_PATTERNS = {
 DEFAULTS = {
     "mathematics": {"exam": "drill", "research": "proof", "foundations": "example"},
     "programming": {"exam": "error", "research": "literature", "foundations": "code"},
+    "science": {"exam": "drill", "research": "literature", "foundations": "visual"},
+    "language": {"exam": "error", "research": "literature", "foundations": "recall"},
+    "writing": {"exam": "example", "research": "literature", "foundations": "error"},
     "running": {"exam": "case", "research": "literature", "foundations": "training"},
     "general": {"exam": "example", "research": "literature", "foundations": "concept"},
 }

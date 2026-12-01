@@ -122,6 +122,7 @@ class StudioTest(TestCase):
         chain = {"name": "链式法则"}
         items = exam_bank.freeze("math", [], [], exposed, node=chain)
         self.assertEqual({i["family"] for i in items}, {"chain"})
+        self.assertEqual(len({i["fingerprint"] for i in items}), 3)
         self.assertEqual(len(exam_bank.freeze("math", [], [], size=6)), 6)
         self.assertEqual(exam_bank.eligible_tracks({"name": "英语写作"}), [])
 

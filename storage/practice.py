@@ -281,7 +281,7 @@ class PracticeRecords:
     def attempts(self, sid: str):
         """带上所属节点和题目口径，支持归因与当前考试进度判定。"""
         rows = self.main.execute(
-            "SELECT a.*, t.node_code, t.prompt AS task_prompt, t.assessment AS task_assessment, t.practice_role AS task_practice_role,"
+            "SELECT a.*, t.node_code, t.task_kind, t.prompt AS task_prompt, t.assessment AS task_assessment, t.practice_role AS task_practice_role,"
             " t.problem_context AS task_problem_context"
             " FROM attempt a LEFT JOIN task t ON t.id = a.task_id"
             " WHERE a.session_id=? ORDER BY a.created_at, a.rowid", (sid,)

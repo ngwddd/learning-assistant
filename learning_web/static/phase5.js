@@ -61,7 +61,18 @@ async function abilityProfile(beforeId) {
       const label = labels[ability.status] || ability.status;
       const evidence = proof ? " · 专业复核 " + new Date(proof.verified_at).toLocaleDateString() :
         ability.independent_tasks ? " · 独立作答 " + ability.independent_tasks + " 道" : "";
-      list.append(node("li", ability.title + " · " + label + evidence));
+      const row = node("li", ability.title + " · " + label + evidence);
+      const dimensions = {R: "主动回忆", U: "概念理解", I: "独立应用", T: "迁移", D: "延迟保持"};
+      row.append(node("p", Object.entries(dimensions).map(([key, name]) => {
+        const value = ability.evidence_vector?.[key];
+        return name + "：" + (value === true ? "有证据" : value === false ? "最近复测需补练" : "待验证");
+      }).join(" · "), "line-note"));
+      if (ability.latest_node_exam) {
+        const exam = ability.latest_node_exam;
+        row.append(node("p", "最近节点测评 " + exam.correct + "/" + exam.possible +
+          (exam.self_reported_independent ? " · 自报独立" : " · 使用过帮助"), "line-note"));
+      }
+      list.append(row);
     }
     group.append(list);
     actions(group, button("返回该课程", () => openCourse(course.session_id)));

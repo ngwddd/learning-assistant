@@ -36,8 +36,10 @@ def project(p):
         out["items"] = [{"id": i["id"], "prompt": i["prompt"], "answer": p["answers"].get(i["id"], "")}
                         for i in p["items"]]
     if p["status"] == "scored":
-        out["reviews"] = p["reviews"]
-        void = {r["item_id"] for r in p["reviews"] if r["action"] == "void"}
+        out["reviews"] = p["reviews"] + [
+            {"item_id": item["id"], "action": "void", "source": "release_review", "reason": reason}
+            for item in p["items"] if (reason := exam_bank.retirement(item))]
+        void = {r["item_id"] for r in out["reviews"] if r["action"] == "void"}
         out["score"] = exam_bank.grade(p["items"], p["answers"], void)
     return out
 
@@ -72,13 +74,13 @@ def exam(store, route, args):
             active, _, _ = _method_target(store, p["session_id"], p["node_code"])
             if active["id"] != p["path_id"]:
                 raise ToolError("E_CONFLICT", "学习路径已修改，请中止旧卷并重新组卷")
-            p.update(status="active", started_at=now())
+            p.update(status="active", started_at=datetime.now().astimezone().isoformat(timespec="seconds"))
         elif route in ("exam/save", "exam/submit") and p["status"] == "active":
             answers = {a["id"]: a["answer"] for a in args["answers"]}
             if len(answers) != len(args["answers"]) or not set(answers) <= ids:
                 raise ToolError("E_SCHEMA", "答案必须对应本卷唯一题号")
             cutoff = deadline(p)
-            if cutoff and datetime.fromisoformat(now()).replace(tzinfo=cutoff.tzinfo) >= cutoff:
+            if cutoff and datetime.now(cutoff.tzinfo) >= cutoff:
                 if route == "exam/save":
                     raise ToolError("E_CONFLICT", "测评时间已到，请交卷以核对最后一次保存的答案")
             else:
@@ -99,7 +101,7 @@ def exam(store, route, args):
     return {"paper": project(p), "tracks": exam_bank.TRACKS, "node_tracks": node_tracks}
 
 
-def media(store, route, args, checked=None):
+def media(store, route, args, checked=None, advance=None):
     sid, code = args["session_id"], args["node_code"]
     path, node, _ = _method_target(store, sid, code)
     entries = video.catalog()
@@ -132,8 +134,11 @@ def media(store, route, args, checked=None):
             step = get_lesson(store, {**target, "activity": {"action": "view"}})["activity"]
             if step["kind"] != "text_lesson" or not video.matches(entries[args["resource_id"]], node):
                 raise ToolError("E_CONFLICT", "当前教学步骤或视频目标已变化")
-            get_lesson(store, {**target, "activity": {"action": "recall", "answer": args["answer"],
-                                                      "revision": args["activity_revision"]}})
+            if advance:
+                advance(store)
+            else:
+                get_lesson(store, {**target, "activity": {"action": "recall", "answer": args["answer"],
+                                                          "revision": args["activity_revision"]}})
         body = {k: v for k, v in args.items() if k not in ("session_id", "activity_revision")}
         body["at"] = now()
         store._insert_eval(sid, "video_activity", body)

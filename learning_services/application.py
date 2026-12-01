@@ -94,14 +94,21 @@ class Application:
                     raise ToolError("E_MODEL_BUSY", "模型请求仍在结束，请稍后开始测评")
                 return self._commit(route, key, digest, lambda store: self._mutate(store, route, args))
         recall = route == "learning/lesson" and args.get("activity", {}).get("action") == "recall"
-        if route in _MODEL_ROUTES or recall and self.provider is not None:
+        linked_media = route == "media/record" and args.get("action") == "recall" and args.get("activity_revision")
+        if route in _MODEL_ROUTES or (recall or linked_media) and self.provider is not None:
             # The operation lock spans inference. The learning database lock does not.
             with workspace_lock(self.model_lock, timeout=0, model=True):
                 with self.store() as store:
                     cached = self._cached(store, route, key, digest)
                     if cached is not None:
                         return cached
-                if recall:
+                if linked_media:
+                    lesson_args = {field: args[field] for field in ("session_id", "node_code")}
+                    lesson_args["activity"] = {"action": "recall", "revision": args["activity_revision"],
+                                               "answer": args.get("answer", "")}
+                    review = self._guided_recall(lesson_args)
+                    finalize = lambda store: studio.media(store, route, args, advance=review)
+                elif recall:
                     finalize = self._guided_recall(args)
                 elif route in ongoing.MODEL:
                     finalize = ongoing.prepare_model(self, route, args)
@@ -116,6 +123,8 @@ class Application:
         command = args["activity"]
         with self.store() as store:
             current = get_lesson(store, {**args, "activity": {"action": "view"}})["activity"]
+            lesson = get_lesson(store, {field: args[field] for field in ("session_id", "node_code")}).get("lesson", {})
+            reference = {field: lesson.get(field) for field in ("terms", "explanation", "example")}
             if current["revision"] != command["revision"] or "recall" not in current["allowed_actions"]:
                 raise ToolError("E_CONFLICT", "请重新打开当前学习步骤")
         answer = command.get("answer", "").strip()
@@ -128,13 +137,13 @@ class Application:
             try:
                 value, _ = self._model("guided_recall",
                                     "仅判断回忆缺漏。quote 只能逐字引用学生的一段话。禁止输出答案、解题步骤和命令。",
-                                    {"objective": current["objective"], "student_recall": answer}, schema, 180)
+                                    {"objective": current["objective"], "lesson_reference": reference, "prerequisites": current["prerequisite_ids"], "student_recall": answer}, schema, 180)
                 if value["category"] != "ready":
                     quote = value["quote"].strip()
                     diagnosis = {"category": value["category"], "quote": quote if quote in answer else ""}
             except ToolError as error:
                 if error.code not in ("E_MODEL_OUTPUT", "E_MODEL_CONFIG", "E_MODEL_TIMEOUT", "E_MODEL_BUDGET",
-                                       "E_BUDGET", "E_MODEL_UPSTREAM"):
+                                       "E_BUDGET", "E_MODEL_UPSTREAM", "E_MODEL_RATE", "E_MODEL_QUOTA", "E_MODEL_AUTH", "E_MODEL_BUSY"):
                     raise
         return lambda store: get_lesson(store, args, diagnosis=diagnosis)
 

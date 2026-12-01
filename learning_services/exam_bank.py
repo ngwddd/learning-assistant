@@ -74,6 +74,15 @@ VARIANT_REFERENCE = {
 }
 
 
+# Release-maintained retirement decisions apply to every workspace, including frozen papers.
+# Keys are (prompt fingerprint, frozen item revision), values are the published review reasons.
+RETIRED = {}
+
+
+def retirement(item):
+    return RETIRED.get((item["fingerprint"], item["revision"]))
+
+
 def bank(track, *, generated=False):
     if track not in TRACKS:
         raise ToolError("E_SCHEMA", "未知测评专项")
@@ -103,7 +112,25 @@ def bank(track, *, generated=False):
             add(family, objective, template.format(a=a,b=b), expected, "numeric", objective + "；按题干指定单位判定数值。")
     if track == "language":
         for family, objective, choices, examples in ENGLISH:
-            for sentence, answer in examples:
+            variants = list(examples)
+            if generated and family in ("copula", "article", "count", "duration"):
+                if family == "copula":
+                    for singular, plural in (("window","windows"), ("ticket","tickets"), ("flower","flowers"),
+                                             ("pencil","pencils"), ("chair","chairs"), ("lamp","lamps")):
+                        variants.extend([(f"The {singular} ___ red.", "is"), (f"The {plural} ___ red.", "are")])
+                elif family == "article":
+                    for noun, key in (("apple","an"), ("egg","an"), ("orange","an"), ("book","a"),
+                                      ("pencil","a"), ("uniform","a"), ("hour","an"), ("European map","a")):
+                        variants.append((f"I need ___ {noun}.", key))
+                elif family == "count":
+                    for noun, key in (("apples","fewer"), ("coins","fewer"), ("tickets","fewer"),
+                                      ("rice","less"), ("sand","less"), ("milk","less")):
+                        variants.append((f"We bought ___ {noun} this time.", key))
+                else:
+                    for number in range(2, 22):
+                        variants.extend([(f"I have worked here ___ {number} months.", "for"),
+                                         (f"I have lived here ___ {1990+number}.", "since")])
+            for sentence, answer in variants:
                 if choices.split(" / ").count(answer) != 1 or sentence.count("___") != 1:
                     raise ValueError("Invalid constrained language item: " + family)
                 add(family, objective, f"Choose {choices}. {sentence} 只填所选单词。", answer, "exact", objective + "；按句中语境选择，忽略大小写。")
@@ -136,7 +163,7 @@ def freeze(track, recent_families, past_prompts, fingerprints=(), node=None, siz
     seen = set(fingerprints) | {fingerprint(prompt) for prompt in past_prompts}
     groups = {}
     for item in bank(track, generated=True):
-        if item["fingerprint"] in seen or any(same_problem(item["prompt"], p) for p in past_prompts):
+        if retirement(item) or item["fingerprint"] in seen or any(same_problem(item["prompt"], p) for p in past_prompts):
             continue
         if node is not None and not objective_matches(node, item["objective"], OBJECTIVE_ALIASES.get(item["family"], ())):
             continue
@@ -146,7 +173,16 @@ def freeze(track, recent_families, past_prompts, fingerprints=(), node=None, siz
     families = list(groups)
     random.shuffle(families)
     families.sort(key=lambda family: recent[family])
-    count = min(size, len(families)) if node is not None else size
+    if node is not None:
+        pool = {family: random.sample(groups[family], len(groups[family])) for family in families}
+        selected = []
+        while len(selected) < size:
+            layer = [pool[family].pop() for family in families if pool[family]]
+            if not layer:
+                raise ToolError("E_CONFLICT", "当前目标的未曝光试题不足，请继续节点练习")
+            selected.extend(layer[:size-len(selected)])
+        return [{**item, "id": uuid4().hex} for item in selected]
+    count = size
     for selection in combinations(families, count):
         if not selection:
             continue
