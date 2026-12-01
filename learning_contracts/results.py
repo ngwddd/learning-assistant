@@ -106,6 +106,8 @@ def public_result(route, value):
     if route == "learning/day":
         return _day(value)
     if route == "learning/lesson":
+        if "activity" in value:
+            return {"ok": True, "activity": value["activity"]}
         result = _pick(value, "ok found node_code completed next_action lesson_minutes elapsed_s")
         if value.get("lesson"):
             result["lesson"] = lesson(value["lesson"])
@@ -145,7 +147,7 @@ def _usage(value):
 def _phase2(route, value):
     info = _pick(value, "ok stage path_id version status complete draft_id base_version expires cancelled "
                         "task_id hint text label exhausted level answer source_status revision_id assessment_origin mode "
-                        "requests metered_tokens estimated_cost_usd active past_deadline capacity call_limit token_limit knowledge_id")
+                        "model_configured requests metered_tokens estimated_cost_usd active past_deadline capacity call_limit token_limit knowledge_id")
     for key in ("usage", "alignment_usage"):
         if key in value:
             info[key] = _usage(value[key])

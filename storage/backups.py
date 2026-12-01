@@ -85,7 +85,7 @@ class BackupRecords:
         rows = self.main.execute("SELECT * FROM web_model_run").fetchall()
         fields = ("id", "task", "provider", "model", "prompt_version", "schema_version", "status",
                   "reserved_tokens", "request_id", "elapsed_ms", "input_tokens", "output_tokens", "requests",
-                  "cost_usd_estimate")
+                  "cost_usd_estimate", "policy_meta", "model_reported")
         columns = ",".join(fields)
         placeholders = ",".join("?" for _ in fields)
         with candidate:

@@ -5,6 +5,18 @@ from plan_contracts import ASSESSMENT_PROFILE, ASSESSMENT_TAGS, CHECKPOINT_RESUL
 from plan_contracts import LESSON, MEASUREMENT_DATA, REQUIRED_CRITERIA
 
 
+ACTIVITY = {
+    "type": "object", "additionalProperties": False,
+    "properties": {
+        "action": {"enum": ["view", "teach", "try", "recall", "hint", "explain", "skip", "check"]},
+        "revision": {"type": "string", "minLength": 1, "maxLength": 128},
+        "answer": {"type": "string", "maxLength": 3000},
+        "difficulty": {"enum": ["concept", "method", "calculation", "condition", "expression",
+                                "prerequisite", "insufficient_evidence", "item_defect"]},
+    }, "required": ["action"],
+}
+
+
 def operation_inputs(task_kinds):
     daily_params = {'session_id': {'type': 'string'}, 'minutes': {'type': 'integer', 'minimum': 1},
                     'extension_minutes': {'type': 'integer', 'minimum': 0}, 'lesson_only': {'type': 'boolean'}}
@@ -39,7 +51,7 @@ def operation_inputs(task_kinds):
         'template_io': ({'action': {'type': 'string', 'enum': ['save', 'review', 'list', 'load']}, 'key': {'type': 'string'}, 'body': {'type': 'object'}, 'notes': {'type': 'string'}, 'verdict': {'type': 'string', 'enum': ['approved', 'rejected']}, 'reason': {'type': 'string'}}, ['action']),
         'backup_io': ({'action': {'type': 'string', 'enum': ['snapshot', 'list', 'restore']}, 'scope': {'type': 'string', 'enum': ['main', 'tpl']}, 'snapshot': {'type': 'string'}, 'confirm': {'type': 'boolean'}}, ['action']),
         'day_start': (daily_params, ['session_id']),
-        'lesson_get': ({'session_id': {'type': 'string'}, 'node_code': {'type': 'string'}, 'completed': {'type': 'boolean'},
+        'lesson_get': ({'session_id': {'type': 'string'}, 'node_code': {'type': 'string'}, 'completed': {'type': 'boolean'}, 'activity': ACTIVITY,
           'content_digest': {'type': 'string', 'pattern': '^[a-f0-9]{64}$'},
           'review_terms': {'type': 'array', 'minItems': 1, 'maxItems': 4,
                            'items': {'type': 'string', 'minLength': 1}},

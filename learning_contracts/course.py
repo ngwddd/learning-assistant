@@ -42,7 +42,7 @@ ROUTES = {
                           "materials": {"type": "array", "maxItems": 4,
                                         "items": {"type": "string", "maxLength": 3000}},
                           "relation": {"enum": list(RELATIONS)}}, ["question"]),
-    "learning/next_exercise": ({**SID, "node_code": ID, "review": {"type": "boolean"},
+    "learning/next_exercise": ({**SID, "node_code": ID, "review": {"type": "boolean"}, "activity_revision": ID,
                                 "diagnostic": {"type": "object", "properties": {"course_id": ID, "node_code": ID},
                                                "required": ["course_id", "node_code"], "additionalProperties": False}},
                                ["session_id", "node_code"]),

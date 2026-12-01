@@ -282,6 +282,10 @@ def migrate_main(conn):
     conn.commit()
     _migrate_manual_passes(conn)
     apply_schema(conn, WEB_DDL + PHASE4_DDL)
+    model_columns = {row[1] for row in conn.execute("PRAGMA table_info(web_model_run)")}
+    for name in ("policy_meta", "model_reported"):
+        if name not in model_columns:
+            conn.execute(f"ALTER TABLE web_model_run ADD COLUMN {name} TEXT")
     with conn:
         conn.execute("CREATE INDEX IF NOT EXISTS idx_item_knowledge ON memory_item(json_extract(source,'$.knowledge_id'))")
         for table, column in (("memory_contact", "channel"), ("learner_material_content", "title"),

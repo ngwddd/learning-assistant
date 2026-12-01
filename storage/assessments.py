@@ -7,6 +7,36 @@ from storage.common import now, nid, _json, _load, transaction
 
 
 class AssessmentRecords:
+    def activity_transaction(self):
+        return transaction(self.main, immediate=True)
+
+    def activity_snapshot(self, sid, path_id, code, digest):
+        row = self.main.execute(
+            "SELECT body FROM eval WHERE session_id=? AND kind='node_activity' "
+            "AND json_extract(body,'$.path_id')=? AND json_extract(body,'$.node_code')=? "
+            "AND json_extract(body,'$.content_digest')=? ORDER BY rowid DESC LIMIT 1",
+            (sid, path_id, code, digest)).fetchone()
+        return _load(row[0]) if row else None
+
+    def task_watermark(self, sid):
+        return self.main.execute("SELECT COALESCE(MAX(rowid),0) FROM task WHERE session_id=?", (sid,)).fetchone()[0]
+
+    def previous_prompts(self, sid, code, sequence):
+        return [row[0] for row in self.main.execute(
+            "SELECT prompt FROM task WHERE session_id=? AND node_code=? AND rowid<?",
+            (sid, code, sequence))]
+
+    def activity_pending(self, sid, code, watermark):
+        return [dict(row) for row in self.main.execute(
+            "SELECT id,prompt FROM task WHERE session_id=? AND node_code=? AND rowid>? AND state='pending' "
+            "ORDER BY rowid", (sid, code, watermark))]
+
+    def activity_attempts(self, sid, code, watermark):
+        return [dict(row) for row in self.main.execute(
+            "SELECT a.*,t.prompt,t.rowid AS task_seq FROM attempt a JOIN task t ON t.id=a.task_id "
+            "WHERE a.session_id=? AND t.session_id=? AND t.node_code=? AND t.rowid>? ORDER BY a.rowid",
+            (sid, sid, code, watermark))]
+
     def method_events(self, sid, node_code):
         return self.main.execute(
             "SELECT id,kind,body,created_at FROM eval WHERE session_id=? AND kind IN ('node_method','method_step','method_review') "

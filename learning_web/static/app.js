@@ -306,6 +306,50 @@ async function draftCourse(sid, workflow = null) {
   }));
 }
 
+async function nodeActivity(sid, code, command = {action: "view"}) {
+  const scope = {session_id: sid, node_code: code};
+  const response = await api("learning/lesson", {...scope, activity: command});
+  if (!response.activity) throw new Error("此节点还没有讲解，请先在课程中补充。");
+  const step = response.activity;
+  show(step.objective);
+  result.append(node("p", step.instruction, "answer"),
+    node("p", "约 " + step.estimated_minutes + " 分钟 · 辅助 L" + step.assistance, "line-note"));
+  const input = node("textarea");
+  if (step.allowed_actions.includes("recall")) {
+    const label = node("label", "合上资料后，你能想起什么？");
+    label.append(input);
+    result.append(label);
+  }
+  const difficulty = node("select");
+  if (step.kind === "remediation") {
+    const options = {method: "方法", concept: "概念", prerequisite: "前置知识", calculation: "计算",
+      condition: "题目条件", expression: "表达", insufficient_evidence: "过程不完整", item_defect: "题目有问题"};
+    for (const [key, text] of Object.entries(options)) difficulty.add(new Option(text, key));
+    difficulty.value = step.error || "method";
+    const label = node("label", "你想优先补哪一项？");
+    label.append(difficulty);
+    result.append(label);
+  }
+  const labels = {teach: "先看讲解", try: "独立尝试", recall: "记录我的回忆",
+    skip: "跳过讲解去练习", hint: "再给一点提示", explain: "看完整讲解", check: "核对最新作答"};
+  for (const action of step.allowed_actions) {
+    actions(result, button(labels[action], () => nodeActivity(sid, code, {
+      action, revision: step.revision, ...(action === "recall" && {answer: input.value.trim()}),
+      ...(action === "teach" && step.kind === "remediation" && {difficulty: difficulty.value})
+    })));
+  }
+  if (step.kind === "independent_test") {
+    for (const task of step.tasks || []) {
+      result.append(taskBlock(task, sid, () => nodeActivity(sid, code), false));
+    }
+    if (!step.tasks?.length) actions(result, button("生成本次新题", async () => {
+      await api("learning/next_exercise", {...scope, activity_revision: step.revision}, undefined, "activity-exercise:" + step.revision);
+      await nodeActivity(sid, code);
+    }));
+  }
+  actions(result, button("返回课程", () => openCourse(sid)));
+}
+
 function lessonBlock(lesson, sid) {
   const block = section(lesson.name || lesson.node_code);
   block.append(node("p", lesson.explanation, "answer"));
@@ -318,7 +362,7 @@ function lessonBlock(lesson, sid) {
   return block;
 }
 
-function taskBlock(task, sid) {
+function taskBlock(task, sid, resume = () => openCourse(sid), allowHints = true) {
   const block = section("练习");
   block.append(node("p", task.prompt, "answer"));
   const label = node("label", "你的答案");
@@ -333,13 +377,13 @@ function taskBlock(task, sid) {
       const content = input.value.trim();
       if (!content) throw new Error("请先填写答案");
       const data = await api("learning/submit", {session_id: sid, task_id: task.id, answer: content});
-      await openCourse(sid);
+      await resume();
       status.textContent = data.verdict || data.result;
     }, true),
-    button("获取提示", async () => {
+    ...(allowHints ? [button("获取提示", async () => {
       const data = await api("learning/hint", {session_id: sid, task_id: task.id});
       hint.textContent = data.text || "没有更多提示。";
-    }));
+    })] : []));
   return block;
 }
 
@@ -816,7 +860,8 @@ async function openCourse(sid, focusReview) {
   if (current) {
     const anchor = {session_id: sid, node_code: current};
     const unit = course.nodes.find(item => item.code === current);
-    actions(result, button("将当前节点加入记忆", () => memoryDesk(unit?.name || "", anchor)),
+    actions(result, button("开始或继续节点训练", () => nodeActivity(sid, current)),
+      button("将当前节点加入记忆", () => memoryDesk(unit?.name || "", anchor)),
       button("为当前节点安排实践", () => practiceDesk(anchor)));
   }
   actions(result, button("跨课程诊断", () => diagnosticDesk(sid,

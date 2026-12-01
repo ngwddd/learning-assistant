@@ -3,6 +3,7 @@
 from base64 import b64decode
 from binascii import Error as Base64Error
 from io import BytesIO
+from threading import BoundedSemaphore
 from pathlib import PurePath
 from subprocess import DEVNULL, PIPE, TimeoutExpired, run
 from xml.etree import ElementTree
@@ -10,6 +11,7 @@ from zipfile import BadZipFile, ZipFile
 
 from errors import ToolError
 
+_PDF_SLOTS = BoundedSemaphore(2)
 FILE_LIMIT = 1024 * 1024
 ENCODED_LIMIT = 4 * ((FILE_LIMIT + 2) // 3)
 EXCERPT_LIMIT = 3000
@@ -54,7 +56,12 @@ def extract(args):
         if suffix == ".docx":
             text = _word_text(data)
         elif suffix == ".pdf":
-            text = _pdf_text(data)
+            if not _PDF_SLOTS.acquire(blocking=False):
+                raise ToolError("E_MODEL_BUSY", "文档读取正忙，请稍后重试")
+            try:
+                text = _pdf_text(data)
+            finally:
+                _PDF_SLOTS.release()
         else:
             encoding = "utf-16" if data.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig"
             text = data.decode(encoding)

@@ -6,6 +6,7 @@ from time import time
 from learning_core.coach import Coach
 from errors import ToolError
 from learning_policy import verified_attempt
+from learning_core.teaching import get_lesson
 from learning_core import domain, domain_checks, knowledge, method_execution, replanning, retention
 from learning_core.assessment import band_gate, graduation, record_checkpoint
 from learning_core.practice import add_task, check_task_session, next_hint, require_current_task_plan, week_report
@@ -18,6 +19,14 @@ from storage import model_records as records
 from learning_ai.provider import network_status
 
 from learning_contracts.course import ROUTES, READ_ONLY, MODEL
+
+
+def _require_activity(store, args):
+    if "activity_revision" in args:
+        current = get_lesson(store, {"session_id": args["session_id"], "node_code": args["node_code"],
+                                     "activity": {"action": "view"}})["activity"]
+        if current["revision"] != args["activity_revision"] or current["kind"] != "independent_test":
+            raise ToolError("E_CONFLICT", "节点活动已变化，请刷新后出题")
 
 
 def _draft(store, result):
@@ -287,6 +296,7 @@ def prepare_model(app, route, args):
             chosen = replanning.replacement_scope(store, sid, active, anchor, args.get("band_codes"))
             context = replanning.model_context(store, sid, active, anchor, chosen, args["instruction"])
         elif route == "learning/next_exercise":
+            _require_activity(store, args)
             node = next((node for node in active["spec"]["nodes"] if node["code"] == args["node_code"]), None)
             kind = "review" if args.get("review", False) else "new"
             eligible = "review_nodes" if kind == "review" else "ready_nodes"
@@ -367,6 +377,7 @@ def prepare_model(app, route, args):
                 "reuse_basis": {"anchor": anchor, "chosen": chosen, "instruction": args["instruction"],
                                 **{key: basis[key] for key in tracked}}})
         elif route == "learning/next_exercise":
+            _require_activity(store, args)
             exercise = prompts.exercise_args(answer)
             if context["node_strategy"]["method"] in ("proof", "code", "training"):
                 exercise.pop("verification", None)

@@ -9,7 +9,7 @@ from binascii import Error as Base64Error
 from decimal import Decimal, InvalidOperation
 import logging
 from hashlib import pbkdf2_hmac
-from hmac import compare_digest
+from hmac import compare_digest, digest as hmac_digest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -93,6 +93,8 @@ def make_server(address, root, credentials, *, provider=None, origins=(), call_l
         raise ValueError("请求频率限制不能为负数")
     limit_lock = Lock()
     request_budget = {}
+    verified_logins = {}
+    cache_key = os.urandom(32)
 
     def take_request(app, rate):
         if not rate:
@@ -106,9 +108,10 @@ def make_server(address, root, credentials, *, provider=None, origins=(), call_l
             return allowed
 
     workspaces = workspace_paths(root, (*credentials, *passwords))
-    if provider and any((path / ISOLATED_MARKER).exists() for path in workspaces.values()):
+    isolated = {name for name, path in workspaces.items() if (path / ISOLATED_MARKER).exists()}
+    if provider and len(isolated) == len(workspaces):
         raise ValueError("Archive recovery workspaces must run without a model provider")
-    applications = {name: Application(path, provider, call_limit=call_limit, token_limit=token_limit, prices=prices)
+    applications = {name: Application(path, None if name in isolated else provider, call_limit=call_limit, token_limit=token_limit, prices=prices)
                     for name, path in workspaces.items()}
 
     if check_storage:
@@ -183,9 +186,18 @@ def make_server(address, root, credentials, *, provider=None, origins=(), call_l
                 return None
             if not secret:
                 return None
-            if name in passwords and take_request(("password", name), 40):
+            if name in passwords:
+                fingerprint = hmac_digest(cache_key, name_bytes + b":" + secret, "sha256")
+                with limit_lock:
+                    cached, expiry = verified_logins.get(name, (b"", 0))
+                    if monotonic() < expiry and compare_digest(cached, fingerprint):
+                        return name
+                if not take_request(("password", name), 40):
+                    return None
                 salt, digest = passwords[name]
                 if compare_digest(pbkdf2_hmac("sha256", secret, salt, _PASSWORD_ROUNDS), digest):
+                    with limit_lock:
+                        verified_logins[name] = fingerprint, monotonic() + 120
                     return name
             if name in credentials and compare_digest(secret, credentials[name].encode("ascii")):
                 return name
