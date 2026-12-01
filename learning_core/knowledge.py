@@ -76,6 +76,8 @@ def profile(store, limit, before=None):
             memory = {"verified": True, "counterevidence": False}.get((recall or {}).get("state"))
             item["evidence_vector"] = {**dict.fromkeys("RUITD"), **evidence.get("evidence_vector", {}), "R": memory}
             item["evidence_details"] = {**evidence.get("evidence_details", {}), "R": recall}
+            for key in ("current_mastery", "historical_mastery", "evidence_freshness", "revalidation_required"):
+                item[key] = evidence.get(key)
             item["assistance_observed"] = evidence.get("assistance_observed", False)
             item["next_steps"] = evidence_next_steps(item["evidence_vector"], item["evidence_details"],
                                                     evidence.get("delay_due_at"))

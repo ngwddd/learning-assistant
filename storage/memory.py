@@ -3,7 +3,7 @@
 import json
 
 from errors import ToolError
-from storage.common import _load
+from storage.common import _json, _load, nid, now
 
 
 def _read(db, ident):
@@ -104,3 +104,13 @@ def aligned_recall_rows(db, sid, path_id):
         if binding and key not in seen:
             seen.add(key)
             yield dict(row), binding
+
+def record_course_contact(db, ident, revision, channel):
+    row = db.execute("SELECT source FROM memory_item WHERE id=?", (ident,)).fetchone()
+    source = _load(row[0], {}) if row else {}
+    if not all(source.get(field) for field in ("session_id", "path_id", "node_code")):
+        return
+    body = {"path_id": source["path_id"], "node_code": source["node_code"],
+            "card_id": ident, "card_revision": revision, "channel": channel}
+    db.execute("INSERT INTO eval(id,session_id,kind,body,created_at) VALUES(?,?,'knowledge_contact',?,?)",
+               (nid("e"), source["session_id"], _json(body), now()))

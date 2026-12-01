@@ -130,8 +130,8 @@ class Application:
     def _guided_recall(self, args):
         command = args["activity"]
         with self.store() as store:
-            current = get_lesson(store, {**args, "activity": {"action": "view"}})["activity"]
-            lesson = get_lesson(store, {field: args[field] for field in ("session_id", "node_code")}).get("lesson", {})
+            current = get_lesson(store, {**args, "activity": {"action": "view"}}, record_view=False)["activity"]
+            lesson = get_lesson(store, {field: args[field] for field in ("session_id", "node_code")}, record_view=False).get("lesson", {})
             reference = {field: lesson.get(field) for field in ("terms", "explanation", "example")}
             sid, code = args["session_id"], args["node_code"]
             _, ability, goal = course._method_target(store, sid, code)

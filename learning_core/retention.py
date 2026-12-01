@@ -7,7 +7,7 @@ import unicodedata
 from uuid import uuid4
 
 from storage.memory import (_read, aligned_recall_rows, complete_course_deck, due_candidates, pending_review,
-                            pending_recall, schedule, supersede)
+                            pending_recall, record_course_contact, schedule, supersede)
 from problem_identity import objective_digest
 from teaching_policy import term_key
 from learning_contracts.vocabulary import KINDS
@@ -407,6 +407,7 @@ def review(db, ident, verdict, reference="self_review"):
 
 
 def record_contact(db, ident, revision, channel):
+    record_course_contact(db, ident, revision, channel)
     db.execute(
         "INSERT INTO memory_contact (item_id,revision,exposed_at,channel) VALUES (?,?,?,?) "
         "ON CONFLICT(item_id,revision) DO UPDATE SET exposed_at=excluded.exposed_at,channel=excluded.channel "

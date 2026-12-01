@@ -297,6 +297,10 @@ async function mediaDesk(sid, code, loaded, activityRevision) {
       link.href = e.url;
       link.target = "_blank";
       link.rel = "noopener noreferrer";
+      link.addEventListener("click", () => {
+        api("media/record", {...target, path_id: data.path_id, resource_id: e.id, action: "opened"})
+          .catch(error => { status.textContent = error.message; });
+      });
       box.append(link);
       actions(box, button("记录我已观看", () => record("watched")));
     } else {
@@ -319,7 +323,7 @@ async function mediaDesk(sid, code, loaded, activityRevision) {
         await nodeActivity(sid, code);
       }));
     for (const a of data.activities.filter(a => a.resource_id === e.id)) {
-      box.append(node("p", a.action === "recall" ? "我的回忆：" + a.answer : a.action === "watched" ? "已自报观看" : "已跳过"));
+      box.append(node("p", a.action === "recall" ? "我的回忆：" + a.answer : a.action === "watched" ? "已自报观看" : a.action === "opened" ? "已打开链接" : "已跳过"));
     }
     result.append(box);
   }

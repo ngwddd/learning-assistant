@@ -8,6 +8,7 @@ import json
 
 import learning_clock
 from learning_core.disposition import is_blocked
+from learning_core.domain import profile
 from learning_core.method_execution import course_evidence, receipt
 from assessment_policy import assessment_needs_recompile, plan_goal_changed
 from learning_core.plan_upgrade import path_upgrade_status
@@ -21,6 +22,17 @@ from measurement import checkpoint_requires_recheck
 
 
 PASS_INTERVAL_DAYS = 3
+
+
+APPLICATION_TASKS = {
+    "mathematics": {"solve", "judge", "build"},
+    "science": {"solve", "judge", "build"},
+    "programming": {"build", "debug"},
+    "writing": {"build"},
+    "language": {"build", "solve"},
+    "running": set(),
+    "general": {"solve", "build", "debug", "judge"},
+}
 
 
 def application_basis(attempts):
@@ -197,6 +209,8 @@ class LearningProgress:
         objectives = {node["code"]: objective_digest(node) for node in spec["nodes"]}
         objective_history = self.st.path_objective_history(sid)
         contacts = self.st.mastery_contacts(sid)
+        goal = self.st.goal_get(sid) or {}
+        course_domain = profile(goal)["domain"] if goal.get("terminal") else "general"
         cutoff = learning_clock.current().astimezone(timezone.utc) - timedelta(days=EVIDENCE_FRESH_DAYS)
         for attempt, grade in (self._guided_assessments(sid, launch) if evaluated is None else evaluated):
             node = attempt["node_code"]
@@ -239,7 +253,11 @@ class LearningProgress:
         result = {}
         for node in spec["nodes"]:
             code = node["code"]
-            attempts = observed.get(code, [])
+            domain = profile({"terminal": node["name"]})["domain"]
+            if domain == "general":
+                domain = course_domain
+            successes = observed.get(code, [])
+            attempts = [a for a in successes if a.get("task_kind") in APPLICATION_TASKS[domain]]
             independent, structures, families = application_basis(attempts)
             status = "independent" if independent else "initial" if code in observed else "unassessed"
             delayed = False
@@ -288,13 +306,17 @@ class LearningProgress:
             evidence = professional.get(code, {})
             verified_at = evidence.get("verified_at")
             professional_state = None
-            if verified_at:
+            if verified_at and (domain != "running" or evidence.get("method") == "training"):
                 baseline = datetime.fromisoformat(verified_at) + timedelta(days=1)
+                professional_contacts = sorted(contacts.get(code, []))
                 delay = min(baseline, delay) if delay else baseline
                 family = "professional_review:" + evidence["review_id"]
                 repeated, transferred, setback = None, None, None
                 for record, grade in profession_attempts.get((code, family), []):
                     when = datetime.fromisoformat(record["created_at"])
+                    seen = bisect_right(professional_contacts, when.astimezone(timezone.utc))
+                    if seen and when.astimezone(timezone.utc) - professional_contacts[seen - 1] < timedelta(hours=24):
+                        continue
                     if when < baseline or record.get("evidence") not in ("judged", "human_review", "coach_judged"):
                         continue
                     if grade != "ok":
@@ -342,7 +364,7 @@ class LearningProgress:
                 "D": True if status in ("delayed", "transfer") else False if failed and latest[code][0].get("task_queue_kind") == "review" else None,
             }
             latest_row = latest.get(code, ({}, None))[0]
-            basis = {"U": explanation.get(code, ({}, None))[0], "I": latest_row,
+            basis = {"U": explanation.get(code, ({}, None))[0], "I": attempts[-1] if attempts else latest_row,
                      "T": transfer_record or latest_row, "D": delay_record or latest_row}
             detail = {}
             for key, row in basis.items():
@@ -362,12 +384,33 @@ class LearningProgress:
             detail["I"].update(structures=structures, declared_families=families,
                                sample_count=len(attempts), scope="unassisted_workspace", threshold=2,
                                attempt_ids=[attempt["id"] for attempt in attempts[-20:] if attempt.get("id")])
-            if not independent and attempts:
+            if not independent and attempts and detail["I"]["state"] == "unmeasured":
                 detail["I"]["state"] = "partial"
             detail["D"].update(interval_seconds=delay_interval,
                                last_known_exposure=known_contact.isoformat(timespec="seconds") if known_contact else None,
                                scope="recorded_contacts_only")
-            result[code] = {"status": status, "assessment_outcome": outcome, "evidence_vector": vector,
+            historical_status = status
+            stale = any(item["state"] == "stale" for item in detail.values())
+            recent_initial = any(learning_clock.parse_iso(a["created_at"]).astimezone(timezone.utc) >= cutoff
+                                 for a in successes)
+            fresh_professional = bool(professional_state and
+                learning_clock.parse_iso(verified_at).astimezone(timezone.utc) >= cutoff)
+            if stale or professional_state and not fresh_professional:
+                status = ("transfer" if vector["T"] is True and (vector["I"] is True or fresh_professional)
+                          and vector["D"] is True else
+                          "delayed" if vector["D"] is True and (vector["I"] is True or fresh_professional) else
+                          "independent" if vector["I"] is True else
+                          "initial" if recent_initial or fresh_professional else "unassessed")
+                if historical_status != status:
+                    outcome = "needs_practice"
+            elif status == "initial" and not recent_initial and not fresh_professional and code in latest:
+                if learning_clock.parse_iso(latest_row["created_at"]).astimezone(timezone.utc) < cutoff:
+                    status, outcome, stale = "unassessed", "needs_practice", True
+            result[code] = {"status": status, "current_mastery": status, "historical_mastery": historical_status,
+                            "evidence_freshness": "stale" if stale or professional_state and not fresh_professional else
+                            "unmeasured" if status == "unassessed" else "current",
+                            "revalidation_required": status != historical_status,
+                            "assessment_outcome": outcome, "evidence_vector": vector,
                             "evidence_details": detail,
                             "assistance_observed": code in helped,
                             "professional_evidence": professional_state,
@@ -381,9 +424,9 @@ class LearningProgress:
         result = {}
         for code, item in mastery.items():
             evidence = item["professional_evidence"]
-            if not evidence or evidence["transfer_attempt_id"]:
+            if not evidence or evidence["transfer_attempt_id"] and item["status"] == "transfer":
                 continue
-            transfer = bool(evidence["retest_attempt_id"])
+            transfer = bool(evidence["retest_attempt_id"] and item["evidence_vector"]["D"] is True)
             due = current if transfer else datetime.fromisoformat(evidence["retest_at"])
             result[code] = {"available": due <= current, "available_at": due.isoformat(timespec="seconds"),
                             "current": item["status"], "required": "transfer" if transfer else "delayed",

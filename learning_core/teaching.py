@@ -19,7 +19,7 @@ def _active_node(st, args):
     return sid, code, path
 
 
-def get_lesson(st, args, *, diagnosis=None, guidance_source="local"):
+def get_lesson(st, args, *, diagnosis=None, guidance_source="local", record_view=True):
     if "activity" in args:
         if args.get("completed") or args.get("review_terms"):
             raise ToolError("E_SCHEMA", "请分别提交活动与讲解完成记录")
@@ -31,7 +31,11 @@ def get_lesson(st, args, *, diagnosis=None, guidance_source="local"):
                 raise ToolError("E_NOTFOUND", "此节点还没有讲解")
             if path["spec"].get("launch", {}).get("assessment_profile"):
                 raise ToolError("E_CONFLICT", "正式考核期间不提供节点辅导")
-            return {"ok": True, "activity": activities.advance(st, sid, code, path, lesson, args["activity"], diagnosis=diagnosis, guidance_source=guidance_source)}
+            step = activities.advance(st, sid, code, path, lesson, args["activity"], diagnosis=diagnosis,
+                                      guidance_source=guidance_source)
+            if record_view and args["activity"]["action"] == "view" and step["kind"] in ("text_lesson", "worked_example", "guided_question"):
+                st.eval_save(sid, "lesson_view", {"path_id": path["id"], "node_code": code})
+            return {"ok": True, "activity": step}
     sid, code, path = _active_node(st, args)
     inventory, completed = lesson_inventory(st, path)
     lesson = lesson_view(path["spec"], code, inventory.get(code))
@@ -49,6 +53,8 @@ def get_lesson(st, args, *, diagnosis=None, guidance_source="local"):
             record_source_contact(st.main, "lesson", path_id=path["id"], node_code=code,
                                   lesson_version=(lesson["content_digest"], code not in overrides))
         response["completed"] = True
+    if record_view and not args.get("completed"):
+        st.eval_save(sid, "lesson_view", {"path_id": path["id"], "node_code": code})
     if args.get("review_terms"):
         response.update(confirm_term_reviews(st, path, code, args["review_terms"]))
     return response

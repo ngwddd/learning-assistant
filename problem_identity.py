@@ -88,7 +88,14 @@ def _compare(left, right):
 def structure_fingerprint(prompt):
     """Conservative signature for detecting plain numeric substitutions."""
     item = question_identity(prompt)
-    template = re.sub(r"\d+(?:[.,]\d+)?", "#", item.text)
+    template = item.text
+    if item.kind == "prose":
+        template = re.sub(r"^(?:请)?(?:求(?:出)?|计算|确定|求解)\s*", "", template)
+        template = re.sub(r"(?:瞬时变化率|导数值)", "导数", template)
+        template = re.sub(r"^(?:find|calculate|compute|determine)\s+", "", template)
+        template = re.sub(r"instantaneous rate of change|derivative value", "derivative", template)
+        template = re.sub(r"^(.+)的导数$", r"导数:\1", template)
+    template = re.sub(r"\d+(?:[.,]\d+)?", "#", template)
     return item.kind, template
 
 

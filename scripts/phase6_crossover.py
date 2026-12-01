@@ -155,7 +155,14 @@ def report(plan, records, expected, as_of, *, sealed=None):
             if not all(type(n) is int for n in (earned, maximum)) or not 0 <= earned <= maximum or maximum <= 0:
                 raise ValueError("Invalid scored measurement")
         cells[cell] = {k: 100 * row[k][0] / row[k][1] for k in ("retention", "transfer")}
-        cells[cell].update(minutes=row["minutes"], cost_usd=row["cost_usd"])
+        mastery_seconds = None
+        if pilot and row.get("mastered_at") is not None:
+            mastered_at = timestamp(row["mastered_at"])
+            if not started <= mastered_at <= finished or not SHA256.fullmatch(row.get("mastery_event_digest", "")):
+                raise ValueError("Mastery time must reference an observed in-session event")
+            mastery_seconds = (mastered_at - started).total_seconds()
+        cells[cell].update(minutes=row["minutes"], cost_usd=row["cost_usd"],
+                           time_to_mastery_seconds=mastery_seconds)
         status[cell] = "measured"
     for pair, design_row in design.items():
         if (pair, "baseline") in start_times and (pair, "adaptive") in start_times:
@@ -170,12 +177,21 @@ def report(plan, records, expected, as_of, *, sealed=None):
             baseline, adaptive = (cells.get((pair, arm, window)) for arm in ARMS)
             if baseline is None or adaptive is None:
                 continue
-            delta = {key: adaptive[key]-baseline[key] for key in baseline}
+            delta = {key: adaptive[key]-baseline[key] if None not in (adaptive[key], baseline[key]) else None
+                     for key in baseline}
             if pilot and not all(row["retention"] >= plan["mastery_min_pct"] for row in (baseline, adaptive)):
                 delta["minutes"] = None
-            comparisons.append({"pair": pair, **delta})
+                delta["time_to_mastery_seconds"] = None
+            diagnostic = pairs[pair].get("diagnostic", {})
+            mapping = design[pair]["arms"]
+            baseline_gap = (diagnostic[mapping["adaptive"]] - diagnostic[mapping["baseline"]]
+                            if all(topic in diagnostic for topic in mapping.values()) else None)
+            retention_gain = delta["retention"] - baseline_gap if baseline_gap is not None else None
+            comparisons.append({"pair": pair, **delta, "baseline_retention_gap_pp": baseline_gap,
+                                "adjusted_retention_gain_pp": retention_gain})
         means, ranges = {}, {}
-        for metric in ("retention", "transfer", "minutes", "cost_usd"):
+        for metric in ("retention", "transfer", "minutes", "cost_usd",
+                       "baseline_retention_gap_pp", "adjusted_retention_gain_pp", "time_to_mastery_seconds"):
             values = [r[metric] for r in comparisons if r[metric] is not None]
             means[metric] = sum(values)/len(values) if values else None
             ranges[metric] = [min(values), max(values)] if values else None

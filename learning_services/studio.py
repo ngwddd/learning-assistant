@@ -161,13 +161,13 @@ def media(store, route, args, checked=None, advance=None):
             raise ToolError("E_CONFLICT", "学习路径已变化，请重新打开资源")
         if args["action"] == "recall" and not args.get("answer", "").strip():
             raise ToolError("E_SCHEMA", "请先写下自己的回忆")
-        if args["action"] == "watched":
+        if args["action"] in ("opened", "watched"):
             entry = entries[args["resource_id"]]
             if not video.public_entry(entry, checks.get(entry["id"], entry["check"]))["url"]:
                 raise ToolError("E_CONFLICT", "请先核验视频链接")
         if args["action"] == "recall" and args.get("activity_revision"):
             target = {"session_id": sid, "node_code": code}
-            step = get_lesson(store, {**target, "activity": {"action": "view"}})["activity"]
+            step = get_lesson(store, {**target, "activity": {"action": "view"}}, record_view=False)["activity"]
             if step["kind"] != "text_lesson" or not video.matches(entries[args["resource_id"]], node):
                 raise ToolError("E_CONFLICT", "当前教学步骤或视频目标已变化")
             if advance:

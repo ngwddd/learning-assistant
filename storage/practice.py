@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import learning_clock
 from datetime import datetime, timedelta
 from answer_verification import assurance, check_answer, validate_key
 from problem_identity import check_problem_context
@@ -314,12 +315,23 @@ class PracticeRecords:
         contacts = {}
         for row in self.main.execute(
             "SELECT kind,body,created_at FROM eval WHERE session_id=? "
-            "AND kind IN ('lesson_completed','node_activity','term_review')", (sid,)):
+            "AND kind IN ('lesson_completed','node_activity','term_review','lesson_view','video_activity','knowledge_contact')", (sid,)):
             body = _load(row["body"], {})
             if row["kind"] == "node_activity" and not body.get("exposure_event"):
                 continue
+            if row["kind"] == "video_activity" and body.get("action") == "skip":
+                continue
             if code := body.get("node_code"):
-                contacts.setdefault(code, []).append(datetime.fromisoformat(row["created_at"]).astimezone())
+                contacts.setdefault(code, []).append(learning_clock.parse_iso(row["created_at"]).astimezone())
+        for row in self.main.execute(
+            "SELECT json_extract(i.source,'$.node_code') AS code, r.exposed_at AS at "
+            "FROM memory_item i JOIN recall_event r ON r.item_id=i.id "
+            "WHERE json_extract(i.source,'$.session_id')=? AND r.exposed_at IS NOT NULL "
+            "UNION ALL SELECT json_extract(i.source,'$.node_code'), c.exposed_at "
+            "FROM memory_item i JOIN memory_contact c ON c.item_id=i.id "
+            "WHERE json_extract(i.source,'$.session_id')=?", (sid, sid)):
+            if row["code"]:
+                contacts.setdefault(row["code"], []).append(learning_clock.parse_iso(row["at"]).astimezone())
         return contacts
 
     def review_due(self, sid: str):
