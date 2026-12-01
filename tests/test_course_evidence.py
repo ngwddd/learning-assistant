@@ -103,6 +103,8 @@ class IndependentEvidenceTest(TestCase):
         class Fixture:
             def path_active(self, _sid):
                 return None
+            def path_objective_history(self, _sid):
+                return {"x": {objective}}
             def mastery_contacts(self, _sid):
                 return {"x": [datetime(2026, 1, 2, 8).astimezone()]}
 
@@ -113,8 +115,7 @@ class IndependentEvidenceTest(TestCase):
                     "task_practice_role": "practice", "task_problem_context": {
                         "problem_family": family, "objective_digest": digest}}
 
-        with patch("coaching.progress.path_versions", return_value=[{"spec": spec}]), patch(
-                "learning_clock.current", return_value=datetime(2026, 1, 4, 10).astimezone()):
+        with patch("learning_clock.current", return_value=datetime(2026, 1, 4, 10).astimezone()):
             subject = LearningProgress()
             subject.st = Fixture()
             first = row("a", "计算 3 秒和 2 米下的速度")

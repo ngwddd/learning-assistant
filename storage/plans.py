@@ -4,11 +4,19 @@ from __future__ import annotations
 
 from errors import ToolError
 from domain_graph import check_dependencies
+from problem_identity import objective_digest
 from storage.history import path_versions, reusable_checkpoints, reusable_manual_passes
 from storage.common import now, nid, _json, _load, transaction
 
 
 class PlanRecords:
+    def path_objective_history(self, sid):
+        history = {}
+        for version in path_versions(self, sid):
+            for node in version["spec"].get("nodes", []):
+                history.setdefault(node["code"], set()).add(objective_digest(node))
+        return history
+
     def path_history(self, sid):
         result = []
         for row in self.main.execute("SELECT id AS path_id,version,status,created_at,spec FROM path "

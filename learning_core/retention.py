@@ -6,9 +6,9 @@ from random import SystemRandom
 import unicodedata
 from uuid import uuid4
 
-from storage.memory import _read, complete_course_deck, due_candidates, pending_review, pending_recall, schedule, supersede
-from storage.history import node_identity
-from storage.knowledge import aligned_recall_rows
+from storage.memory import (_read, aligned_recall_rows, complete_course_deck, due_candidates, pending_review,
+                            pending_recall, schedule, supersede)
+from problem_identity import objective_digest
 from teaching_policy import term_key
 from learning_contracts.vocabulary import KINDS
 from learning_policy import EVIDENCE_FRESH_DAYS
@@ -69,7 +69,7 @@ def source(store, session, node, *, pin_lesson=False):
 def recall_targets(path, lessons):
     """Canonical recall targets recorded in the published course lesson."""
     return {node["code"]: {
-        "objective_digest": content_digest(node_identity(node)),
+        "objective_digest": objective_digest(node),
         "lesson_digest": content_digest(lesson),
         "terms": {term_key(card["term"]): card for card in lesson.get("cards", [])},
     } for node in path["spec"]["nodes"] if (lesson := lessons.get(node["code"]))}

@@ -5,11 +5,21 @@ from difflib import SequenceMatcher
 from functools import lru_cache
 from hashlib import sha256
 from typing import NamedTuple
+import json
 import re
 from unicodedata import normalize
 
 from errors import ToolError
 from learning_policy import has_observation
+
+
+def node_identity(node):
+    return node["code"], node["name"], node.get("desc", ""), tuple(sorted(node.get("requires", [])))
+
+
+def objective_digest(node):
+    encoded = json.dumps(node_identity(node), ensure_ascii=False, sort_keys=True)
+    return sha256(encoded.encode()).hexdigest()
 
 
 def _key(value):

@@ -12,9 +12,7 @@ from learning_core.method_execution import course_evidence, receipt
 from assessment_policy import assessment_needs_recompile, plan_goal_changed
 from learning_core.plan_upgrade import path_upgrade_status
 from answer_verification import assurance
-from problem_identity import QuestionSet, changed_context, structure_fingerprint
-from storage.common import content_digest
-from storage.history import node_identity, path_versions
+from problem_identity import QuestionSet, changed_context, objective_digest, structure_fingerprint
 
 from learning_policy import (
     EVIDENCE_FRESH_DAYS, PASS_HINT_MAX, assessment_tag_issue, checkpoint_requires_record, has_answer, has_observation, verified_attempt,
@@ -196,12 +194,8 @@ class LearningProgress:
             return {}
         observed, identities, disputed, profession_attempts = {}, {}, {}, {}
         latest, explanation, helped = {}, {}, set()
-        objectives = {node["code"]: content_digest(node_identity(node)) for node in spec["nodes"]}
-        versions = path_versions(self.st, sid)
-        objective_history = {}
-        for version in versions:
-            for node in version["spec"].get("nodes", []):
-                objective_history.setdefault(node["code"], set()).add(content_digest(node_identity(node)))
+        objectives = {node["code"]: objective_digest(node) for node in spec["nodes"]}
+        objective_history = self.st.path_objective_history(sid)
         contacts = self.st.mastery_contacts(sid)
         cutoff = learning_clock.current().astimezone(timezone.utc) - timedelta(days=EVIDENCE_FRESH_DAYS)
         for attempt, grade in (self._guided_assessments(sid, launch) if evaluated is None else evaluated):

@@ -8,8 +8,8 @@ from problem_identity import check_problem_context
 from errors import ToolError
 from learning_policy import PENDING_PER_NODE, budget_seconds, has_answer, has_observation, verified_attempt
 from domain_constants import TASK_KINDS
-from storage.common import content_digest, now, nid, _json, _load, transaction
-from storage.history import node_identity
+from storage.common import now, nid, _json, _load, transaction
+from problem_identity import objective_digest
 
 
 class PracticeRecords:
@@ -46,7 +46,7 @@ class PracticeRecords:
                 objective = (active["id"], node)
         if objective:
             path_id, node = objective
-            context.update(objective_digest=content_digest(node_identity(node)), path_id=path_id)
+            context.update(objective_digest=objective_digest(node), path_id=path_id)
         if task_kind not in TASK_KINDS:
             raise ValueError("task_kind 只能是 %s 之一" % " / ".join(TASK_KINDS))
         if isinstance(samples, bool) or not isinstance(samples, int) or samples < 1:
