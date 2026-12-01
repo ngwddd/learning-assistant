@@ -81,6 +81,8 @@ def call_tool(st, name, arguments):
             arguments = {}
         check_arguments(arguments, spec["inputSchema"])
         with st.operation():
+            from storage.exam_records import guard
+            guard(st.main, name == 'learning_state')
             data = spec["fn"](st, arguments)
         return False, data
     except ToolError as exc:

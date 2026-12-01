@@ -1,0 +1,105 @@
+"""Versioned objective item blueprints with independent, precomputed acceptance keys."""
+from fractions import Fraction
+from itertools import combinations
+from random import SystemRandom
+from uuid import uuid4
+
+from answer_verification import check_answer, validate_key
+from errors import ToolError
+from problem_identity import fingerprint, same_problem
+
+TRACKS = {"math": "数学 · 微积分基础", "science": "物理 · 力学基础", "language": "英语 · 基础语法"}
+KINDS = ("diagnostic", "recall", "consolidation", "variation", "transfer", "mixed", "mock")
+
+# For each template the author-supplied test vectors include an independent reference result.
+NUMERIC = {
+    "math": (
+        ("power", "幂法则", "f(x)=x^{a}。求 f′({b}) 的数值。", lambda a,b:a*b**(a-1), [(3,2,12),(4,3,108)]),
+        ("sum", "线性组合求导", "f(x)={a}x²+{b}x，求 x=2 处的斜率。", lambda a,b:4*a+b, [(2,1,9),(3,2,14)]),
+        ("integral", "定积分", "计算从 0 到 {b} 的定积分 ∫{a}x dx。", lambda a,b:Fraction(a*b*b,2), [(3,2,6),(2,5,25)]),
+        ("secant", "平均变化率", "f(x)=x²。从 x={a} 到 x={b}，平均变化率是多少？", lambda a,b:Fraction(b*b-a*a,b-a), [(1,4,5),(2,6,8)]),
+        ("chain", "复合求导", "f(x)=({a}x+1)²，在 x={b} 处的导数是多少？", lambda a,b:2*a*(a*b+1), [(2,3,28),(3,1,24)]),
+        ("two_rates", "比较瞬时与平均变化率", "s(t)={a}t²。在 t={b} 时的瞬时速度减去从零到该时刻的平均速度，差为多少？只填数值。", lambda a,b:a*b, [(3,4,12),(5,3,15)]),
+        ("tank", "用变化率解释储量", "水箱前 t 分钟累计流出 {a}t² 升水，且无进水。在第 {b} 分钟末，储水量变化率是多少升/分钟？保留正负号。", lambda a,b:-2*a*b, [(2,3,-12),(4,2,-16)]),
+        ("motion", "导数的物理意义", "位置 s(t)={a}t² 米。求 t={b} 秒时的瞬时速度（m/s，只填数值）。", lambda a,b:2*a*b, [(5,3,30),(4,2,16)]),
+    ),
+    "science": (
+        ("force", "牛顿第二定律", "物体质量 {a} kg，加速度 {b} m/s²。合力大小是多少 N？只填数值。", lambda a,b:a*b, [(3,4,12),(5,2,10)]),
+        ("speed", "平均速率", "行程 {a} m，共耗时 {b} s。平均速率是多少 m/s？只填数值。", lambda a,b:Fraction(a,b), [(60,5,12),(45,9,5)]),
+        ("work", "恒力做功", "恒力 {a} N 与位移同向，位移 {b} m。该力做功多少 J？只填数值。", lambda a,b:a*b, [(8,3,24),(7,4,28)]),
+        ("energy", "平动动能", "质量 {a} kg 的小车速率 {b} m/s。平动动能是多少 J？只填数值。", lambda a,b:Fraction(a*b*b,2), [(2,4,16),(4,3,18)]),
+        ("momentum", "动量大小", "质量 {a} kg 的球速率 {b} m/s。动量大小是多少 kg·m/s？只填数值。", lambda a,b:a*b, [(3,7,21),(6,2,12)]),
+        ("net", "合力与方向", "取向右为正，同时受向右 {a} N 和向左 {b} N 两个力。合力是多少 N？只填带符号数值。", lambda a,b:a-b, [(8,3,5),(3,7,-4)]),
+    ),
+}
+# Closed choices keep the grading contract explicit; free writing requires a different rubric.
+ENGLISH = (
+    ("count", "可数名词", "fewer / less", [("There are ___ chairs today.", "fewer"), ("There is ___ water today.", "less")]),
+    ("past", "一般过去时", "go / went", [("Yesterday I ___ home early.", "went"), ("On Fridays I usually ___ by bus.", "go")]),
+    ("copula", "主谓一致", "is / are", [("These boxes ___ empty.", "are"), ("The music ___ loud.", "is")]),
+    ("article", "不定冠词", "a / an", [("She bought ___ umbrella.", "an"), ("He is ___ university student.", "a")]),
+    ("pronoun", "宾格代词", "she / her", [("Please call ___ tomorrow.", "her"), ("Yesterday ___ called me.", "she")]),
+    ("duration", "时间介词", "for / since", [("They have lived here ___ 2018.", "since"), ("I have waited ___ two hours.", "for")]),
+)
+
+
+# Roles describe the cognitive demand of each authored family.
+ROLES = {
+    "power": "diagnostic", "sum": "consolidation", "integral": "mock", "secant": "recall",
+    "chain": "variation", "motion": "transfer", "two_rates": "mixed", "tank": "transfer",
+    "force": "diagnostic", "speed": "recall", "work": "consolidation", "energy": "mock",
+    "momentum": "variation", "net": "mixed", "count": "diagnostic", "past": "variation",
+    "copula": "recall", "article": "consolidation", "pronoun": "mock", "duration": "variation",
+}
+
+
+def bank(track):
+    if track not in TRACKS:
+        raise ToolError("E_SCHEMA", "未知测评专项")
+    rows = []
+    def add(family, objective, prompt, key, kind, reference):
+        rows.append({"bank_id": f"{track}.{family}.{len(rows)%2+1}", "revision": 1,
+                     "family": family, "objective": objective, "kind": ROLES[family],
+                     "difficulty": "基础" if len(rows) % 2 == 0 else "应用",
+                     "prompt": prompt, "key": {"type": kind, "expected": str(key)},
+                     "rubric": reference, "level": "V2", "validator": "objective-bank.v1",
+                     "fingerprint": fingerprint(prompt)})
+    for family, objective, template, solve, vectors in NUMERIC.get(track, ()):
+        for a, b, expected in vectors:
+            if solve(a,b) != expected:
+                raise ValueError("Template disagrees with independent reference: " + family)
+            add(family, objective, template.format(a=a,b=b), expected, "numeric", objective + "；按题干指定单位判定数值。")
+    if track == "language":
+        for family, objective, choices, examples in ENGLISH:
+            for sentence, answer in examples:
+                if choices.split(" / ").count(answer) != 1 or sentence.count("___") != 1:
+                    raise ValueError("Invalid constrained language item: " + family)
+                add(family, objective, f"Choose {choices}. {sentence} 只填所选单词。", answer, "exact", objective + "；按句中语境选择，忽略大小写。")
+    if len({row["fingerprint"] for row in rows}) != len(rows):
+        raise ValueError("Duplicate item prompt")
+    for row in rows:
+        validate_key(row["key"])
+    return rows
+
+
+def freeze(track, used, past_prompts):
+    items = bank(track)
+    candidates = [i for i in items if i["family"] not in used and
+                  not any(same_problem(i["prompt"], prompt) for prompt in past_prompts)]
+    papers = [group for group in combinations(candidates, 3)
+              if len({i["family"] for i in group}) == 3 and len({i["kind"] for i in group}) >= 2
+              and len({i["difficulty"] for i in group}) == 2]
+    if papers:
+        return [{**i, "id": uuid4().hex} for i in SystemRandom().choice(papers)]
+    raise ToolError("E_CONFLICT", "此专项剩余的未曝光题族不足三类，请选择其他专项")
+
+
+def grade(items, answers, voided):
+    marks = []
+    for item in items:
+        answer = answers.get(item["id"], "")
+        mark = "void" if item["id"] in voided else check_answer(item["key"], answer)[0]
+        marks.append({"id": item["id"], "prompt": item["prompt"], "answer": answer, "mark": mark,
+                      "reference": item["key"]["expected"], "rubric": item["rubric"], "objective": item["objective"]})
+    return {"correct": sum(m["mark"] == "ok" for m in marks), "possible": sum(m["mark"] != "void" for m in marks),
+            "items": marks}

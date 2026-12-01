@@ -4,6 +4,7 @@ from contextlib import closing
 import json
 import sqlite3
 
+from storage.exam_records import DDL as EXAM_DDL
 from storage.common import transaction
 from storage.phase4_schema import DDL as PHASE4_DDL
 
@@ -281,7 +282,7 @@ def migrate_main(conn):
         conn.execute("ALTER TABLE research ADD COLUMN dig_id TEXT")
     conn.commit()
     _migrate_manual_passes(conn)
-    apply_schema(conn, WEB_DDL + PHASE4_DDL)
+    apply_schema(conn, WEB_DDL + PHASE4_DDL + EXAM_DDL)
     model_columns = {row[1] for row in conn.execute("PRAGMA table_info(web_model_run)")}
     for name in ("policy_meta", "model_reported"):
         if name not in model_columns:

@@ -86,7 +86,7 @@ def _state(value):
 
 
 def public_result(route, value):
-    if route in ("plans/compare", "learning/diagnostics") or route.startswith(("network/", "profile/", "library/")):
+    if route in ("plans/compare", "learning/diagnostics") or route.startswith(("network/", "profile/", "library/", "exam/", "media/")):
         return value
     if route == "learning/review_tasks":
         return {"tasks": [_pick(task, "id node_code prompt task_kind due_at") for task in value["tasks"]]}

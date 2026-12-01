@@ -142,7 +142,10 @@ def validate_workspace_snapshot(conn, scope):
     with closing(sqlite3.connect(":memory:")) as reference:
         reference.executescript(ddl)
         migrate(reference)
-        _check_database(conn, _tables(reference), reference)
+        required = _tables(reference)
+        if scope == "main" and "exam_paper" not in _tables(conn):
+            required.discard("exam_paper")  # Portable archives predating 0.2.7.
+        _check_database(conn, required, reference)
 
 
 def _has_material_revision(conn, ident, revision, digest):

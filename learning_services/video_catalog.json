@@ -1,0 +1,182 @@
+[
+  {
+    "id": "math-1",
+    "subject": "math",
+    "objective": "导数定义",
+    "keywords": "derivative",
+    "title_match": "Definition of Derivative",
+    "url": "https://ocw.mit.edu/courses/18-01sc-single-variable-calculus-fall-2010/resources/definition-of-derivative/",
+    "publisher": "MIT OpenCourseWare",
+    "language": "en",
+    "check": {
+      "verified_at": "2026-12-01T09:50:42+00:00",
+      "level": "link_verified",
+      "title": "Definition of Derivative | Single Variable Calculus | Mathematics | MIT OpenCourseWare"
+    }
+  },
+  {
+    "id": "math-2",
+    "subject": "math",
+    "objective": "乘积求导",
+    "keywords": "product rule",
+    "title_match": "Product Rule",
+    "url": "https://ocw.mit.edu/courses/18-01sc-single-variable-calculus-fall-2010/resources/product-rule/",
+    "publisher": "MIT OpenCourseWare",
+    "language": "en",
+    "check": {
+      "verified_at": "2026-12-01T09:50:42+00:00",
+      "level": "link_verified",
+      "title": "Product Rule | Single Variable Calculus | Mathematics | MIT OpenCourseWare"
+    }
+  },
+  {
+    "id": "math-3",
+    "subject": "math",
+    "objective": "复合求导",
+    "keywords": "chain rule",
+    "title_match": "Chain Rule",
+    "url": "https://ocw.mit.edu/courses/18-01sc-single-variable-calculus-fall-2010/resources/chain-rule/",
+    "publisher": "MIT OpenCourseWare",
+    "language": "en",
+    "check": {
+      "verified_at": "2026-12-01T09:50:42+00:00",
+      "level": "link_verified",
+      "title": "Chain Rule | Single Variable Calculus | Mathematics | MIT OpenCourseWare"
+    }
+  },
+  {
+    "id": "math-4",
+    "subject": "math",
+    "objective": "商法则",
+    "keywords": "quotient rule",
+    "title_match": "Quotient Rule",
+    "url": "https://ocw.mit.edu/courses/18-01sc-single-variable-calculus-fall-2010/resources/quotient-rule/",
+    "publisher": "MIT OpenCourseWare",
+    "language": "en",
+    "check": {
+      "verified_at": "2026-12-01T09:50:42+00:00",
+      "level": "link_verified",
+      "title": "Quotient Rule | Single Variable Calculus | Mathematics | MIT OpenCourseWare"
+    }
+  },
+  {
+    "id": "science-1",
+    "subject": "science",
+    "objective": "轨道周期",
+    "keywords": "orbital period",
+    "title_match": "Period",
+    "url": "https://ocw.mit.edu/courses/8-01sc-classical-mechanics-fall-2016/resources/orbital-circular-motion-2013-period/",
+    "publisher": "MIT OpenCourseWare",
+    "language": "en",
+    "check": {
+      "verified_at": "2026-12-01T09:50:43+00:00",
+      "level": "link_verified",
+      "title": "Orbital Circular Motion – Period | Classical Mechanics | Physics | MIT OpenCourseWare"
+    }
+  },
+  {
+    "id": "science-2",
+    "subject": "science",
+    "objective": "轨道速度",
+    "keywords": "orbital velocity",
+    "title_match": "Velocity",
+    "url": "https://ocw.mit.edu/courses/8-01sc-classical-mechanics-fall-2016/resources/orbital-circular-motion-2013-velocity/",
+    "publisher": "MIT OpenCourseWare",
+    "language": "en",
+    "check": {
+      "verified_at": "2026-12-01T09:50:43+00:00",
+      "level": "link_verified",
+      "title": "Orbital Circular Motion – Velocity | Classical Mechanics | Physics | MIT OpenCourseWare"
+    }
+  },
+  {
+    "id": "science-3",
+    "subject": "science",
+    "objective": "微分方程",
+    "keywords": "differential equation",
+    "title_match": "Differential Equation",
+    "url": "https://ocw.mit.edu/courses/8-01sc-classical-mechanics-fall-2016/resources/rocket-sled-differential-equation/",
+    "publisher": "MIT OpenCourseWare",
+    "language": "en",
+    "check": {
+      "verified_at": "2026-12-01T09:50:43+00:00",
+      "level": "link_verified",
+      "title": "Rocket Sled - Differential Equation | Classical Mechanics | Physics | MIT OpenCourseWare"
+    }
+  },
+  {
+    "id": "science-4",
+    "subject": "science",
+    "objective": "受力图",
+    "keywords": "free body diagrams",
+    "title_match": "Free Body Diagrams",
+    "url": "https://ocw.mit.edu/courses/8-01sc-classical-mechanics-fall-2016/resources/window-washer-free-body-diagrams/",
+    "publisher": "MIT OpenCourseWare",
+    "language": "en",
+    "check": {
+      "verified_at": "2026-12-01T09:50:43+00:00",
+      "level": "link_verified",
+      "title": "Window Washer Free Body Diagrams | Classical Mechanics | Physics | MIT OpenCourseWare"
+    }
+  },
+  {
+    "id": "language-1",
+    "subject": "language",
+    "objective": "英语问候",
+    "keywords": "greetings",
+    "title_match": "Welcome",
+    "url": "https://learningenglish.voanews.com/a/lets-learn-english-lesson-one/3111026.html",
+    "publisher": "VOA Learning English",
+    "language": "en",
+    "check": {
+      "verified_at": "2026-12-01T09:50:43+00:00",
+      "level": "link_verified",
+      "title": "Lesson 1: Welcome!"
+    }
+  },
+  {
+    "id": "language-2",
+    "subject": "language",
+    "objective": "自我介绍",
+    "keywords": "introductions",
+    "title_match": "Hello",
+    "url": "https://learningenglish.voanews.com/a/lets-learn-english-lesson-2-hello/3113733.html",
+    "publisher": "VOA Learning English",
+    "language": "en",
+    "check": {
+      "verified_at": "2026-12-01T09:50:43+00:00",
+      "level": "link_verified",
+      "title": "Lesson 2: Hello, I'm Anna!"
+    }
+  },
+  {
+    "id": "language-3",
+    "subject": "language",
+    "objective": "电话英语",
+    "keywords": "phone",
+    "title_match": "Here",
+    "url": "https://learningenglish.voanews.com/a/lets-learn-english-lesson-3-i-am-here/3126527.html",
+    "publisher": "VOA Learning English",
+    "language": "en",
+    "check": {
+      "verified_at": "2026-12-01T09:50:43+00:00",
+      "level": "link_verified",
+      "title": "Lesson 3: I'm Here!"
+    }
+  },
+  {
+    "id": "language-4",
+    "subject": "language",
+    "objective": "英语物品",
+    "keywords": "everyday objects",
+    "title_match": "What Is It",
+    "url": "https://learningenglish.voanews.com/a/lets-learn-english-lesson-4/3168920.html",
+    "publisher": "VOA Learning English",
+    "language": "en",
+    "check": {
+      "verified_at": "2026-12-01T09:50:43+00:00",
+      "level": "link_verified",
+      "title": "Lesson 4: What Is It?"
+    }
+  }
+]

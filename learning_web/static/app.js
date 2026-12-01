@@ -824,6 +824,8 @@ async function openCourse(sid, focusReview) {
     }, true));
     return;
   }
+  const exam = await api("exam/state", {session_id: sid});
+  if (exam.paper?.status === "active" || exam.paper?.status === "prepared") return examDesk(sid, exam.paper.node_code, exam);
   const course = data.path.spec;
   if (focusReview && data.practice?.review_nodes?.includes(focusReview)) {
     const pending = (data.pending_judgments || []).filter(record => record.node_code === focusReview);
@@ -859,6 +861,8 @@ async function openCourse(sid, focusReview) {
   result.append(list);
   if (current) {
     const anchor = {session_id: sid, node_code: current};
+    actions(result, button("独立专项测评", () => examDesk(sid, current, exam)),
+      button("视频与主动回忆", () => mediaDesk(sid, current)));
     const unit = course.nodes.find(item => item.code === current);
     actions(result, button("开始或继续节点训练", () => nodeActivity(sid, current)),
       button("将当前节点加入记忆", () => memoryDesk(unit?.name || "", anchor)),
