@@ -68,7 +68,7 @@ class V03Tests(TestCase):
         from learning_services.video_resources import public_entry, catalog
 
         entry = catalog()["math-1"]
-        fresh = datetime.now(timezone.utc).isoformat()
+        fresh = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
         link = {"verified_at": fresh, "level": "link_verified", "content_verified_at": fresh}
         self.assertEqual(public_entry(entry, link)["content_level"], "content_verified")
         link["content_verified_at"] = None

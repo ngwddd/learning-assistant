@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 import json
 
 from errors import ToolError
+from learning_clock import parse_iso
 from learning_core.teaching import get_lesson
 from learning_contracts.studio import ROUTES, READ_ONLY
 from storage import exam_records as records
@@ -23,7 +24,7 @@ def deadline(p):
     minutes = p["items"][0].get("duration_minutes", 0)
     if minutes and p["started_at"]:
         # Releases before 0.3 also wrote local wall timestamps without an offset.
-        return datetime.fromisoformat(p["started_at"]).astimezone(timezone.utc) + timedelta(minutes=minutes)
+        return parse_iso(p["started_at"]).astimezone(timezone.utc) + timedelta(minutes=minutes)
     return None
 
 

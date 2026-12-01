@@ -1,6 +1,6 @@
 """Validate restored records against frozen course, assessment and ledger semantics."""
 
-from datetime import datetime
+from learning_clock import parse_iso
 from decimal import Decimal, InvalidOperation
 import json
 
@@ -30,7 +30,7 @@ def _counter(value, minimum=0, maximum=None):
 
 def _timestamp(raw):
     try:
-        return datetime.fromisoformat(raw) if raw is not None else None
+        return parse_iso(raw) if raw is not None else None
     except (TypeError, ValueError) as exc:
         raise ValueError("快照记录的时间无效") from exc
 

@@ -12,6 +12,7 @@ from urllib.error import URLError
 from http.client import HTTPException
 
 from errors import ToolError
+from learning_clock import parse_iso
 from project_version import SERVER_VERSION
 
 HOSTS = {"ocw.mit.edu", "learningenglish.voanews.com"}
@@ -95,7 +96,13 @@ def current(record, field="verified_at", max_days=7):
     stamp = record.get(field)
     if not stamp:
         return False
-    age = datetime.now(timezone.utc) - datetime.fromisoformat(stamp)
+    try:
+        parsed = parse_iso(stamp)
+    except ValueError:
+        return False
+    if parsed.utcoffset() is None:
+        return False
+    age = datetime.now(timezone.utc) - parsed
     return timedelta(0) <= age < timedelta(days=max_days)
 
 
