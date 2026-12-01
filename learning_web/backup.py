@@ -4,6 +4,9 @@ import argparse
 from contextlib import closing
 from datetime import datetime, timezone
 import gzip
+from hashlib import sha256
+from io import BytesIO
+import json
 import ntpath
 import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -11,14 +14,19 @@ import shutil
 import sqlite3
 import tarfile
 from tempfile import TemporaryDirectory
+from unicodedata import normalize
 from uuid import uuid4
 
+from project_version import SERVER_VERSION
 from storage.backups import validate_workspace_snapshot
 from storage.workspace_lock import workspace_lock
 
 
 DATABASES = ("study.db", "templates.db")
 ISOLATED_MARKER = ".model-disabled-restore"
+MANIFEST = ".workspace-manifest.json"
+MANIFEST_VERSION = 1
+MAX_MANIFEST_BYTES = 8 * 1024**2
 MAX_ARCHIVE_BYTES = 4 * 1024**3
 MAX_ARCHIVE_FILES = 20_000
 MAX_TAR_METADATA_BYTES = 64 * 1024**2
@@ -51,13 +59,48 @@ def portable_parts(name, seen):
             part.endswith((" ", ".")) or _reserved_windows_name(part)
             for part in parts):
         raise ValueError("Invalid workspace archive entry")
-    portable_name = name.casefold()
-    if portable_name.startswith(("data/study.db-", "data/templates.db-", "data/web/")):
+    portable_name = normalize("NFC", name).casefold()
+    if (portable_name in {"data/web", "data/backups"}
+            or portable_name.startswith(("data/study.db-", "data/templates.db-", "data/web/", "data/backups/"))):
         raise ValueError("Workspace archive contains runtime database files")
-    if portable_name in seen:
-        raise ValueError("Duplicate workspace archive entry")
-    seen.add(portable_name)
+    for length in range(1, len(parts) + 1):
+        prefix = "/".join(parts[:length])
+        key = normalize("NFC", prefix).casefold()
+        file = length == len(parts)
+        previous = seen.get(key)
+        if previous is not None and (file or previous != (prefix, False)):
+            raise ValueError("Conflicting workspace archive paths")
+        seen[key] = (prefix, file)
     return parts
+
+
+class DigestReader:
+    """Hash exactly the bytes written to or restored from the archive."""
+
+    def __init__(self, source):
+        self.source = source
+        self.digest = sha256()
+        self.size = 0
+
+    def read(self, size):
+        chunk = self.source.read(size)
+        self.digest.update(chunk)
+        self.size += len(chunk)
+        return chunk
+
+    def metadata(self):
+        return {"size": self.size, "sha256": self.digest.hexdigest()}
+
+
+def _check_manifest(raw, inventory):
+    try:
+        manifest = json.loads(raw)
+    except (ValueError, RecursionError) as exc:
+        raise ValueError("Invalid workspace manifest") from exc
+    if (not isinstance(manifest, dict) or type(manifest.get("format")) is not int
+            or manifest["format"] != MANIFEST_VERSION or not isinstance(manifest.get("producer"), str)
+            or not manifest["producer"] or manifest.get("files") != inventory):
+        raise ValueError("Workspace manifest does not match format or file digests")
 
 
 def backup(workspace, destination):
@@ -78,20 +121,29 @@ def backup(workspace, destination):
                         db.backup(snapshot)
             with tarfile.open(temp / archive_name, "w:gz") as archive:
                 total = count = 0
-                seen = set()
+                seen = {}
+                inventory = {}
 
-                def add_file(path, name):
+                def write_member(name, size, source):
                     nonlocal total, count
-                    member = archive.gettarinfo(path, arcname=name)
-                    portable_parts(name, seen)
-                    total += member.size
+                    total += size
                     count += 1
                     if total > MAX_ARCHIVE_BYTES or count > MAX_ARCHIVE_FILES:
                         raise ValueError("Workspace exceeds the portable restore limits")
-                    with path.open("rb") as source:
-                        archive.addfile(member, source)
+                    member = tarfile.TarInfo(name)
+                    member.size = size
+                    member.mode = 0o600
+                    archive.addfile(member, source)
                     if archive.offset - total > MAX_TAR_METADATA_BYTES - tarfile.RECORDSIZE:
                         raise ValueError("Workspace tar metadata exceeds the portable restore limit")
+
+                def add_file(path, name):
+                    portable_parts(name, seen)
+                    # A regular hardlinked file is copied by value. The archive never carries link records.
+                    with path.open("rb") as source:
+                        reader = DigestReader(source)
+                        write_member(name, os.fstat(source.fileno()).st_size, reader)
+                        inventory[name] = reader.metadata()
 
                 for name in DATABASES:
                     add_file(temp / name, f"data/{name}")
@@ -111,6 +163,11 @@ def backup(workspace, destination):
                                 name == db or name.startswith(db + "-") for db in DATABASES):
                             continue
                         add_file(path, path.relative_to(workspace).as_posix())
+                manifest = json.dumps({"format": MANIFEST_VERSION, "producer": SERVER_VERSION, "files": inventory},
+                                      ensure_ascii=False, sort_keys=True).encode("utf-8")
+                if len(manifest) > MAX_MANIFEST_BYTES:
+                    raise ValueError("Workspace manifest exceeds the size limit")
+                write_member(MANIFEST, len(manifest), BytesIO(manifest))
         if (temp / archive_name).stat().st_size > MAX_ARCHIVE_BYTES:
             raise ValueError("Compressed workspace archive exceeds the size limit")
         result = destination / archive_name
@@ -130,7 +187,9 @@ def restore(archive_path, destination):
         staging = Path(temp) / "workspace"
         staging.mkdir(mode=0o700)
         total_bytes = 0
-        seen = set()
+        seen = {}
+        manifest = None
+        inventory = {}
         with gzip.open(archive_path, "rb") as compressed, tarfile.open(
                 fileobj=BoundedTarStream(compressed), mode="r|") as archive:
             for index, member in enumerate(archive, 1):
@@ -139,14 +198,26 @@ def restore(archive_path, destination):
                     raise ValueError("Workspace archive exceeds the extraction limits")
                 if not member.isfile():
                     raise ValueError("Invalid workspace archive entry")
+                if member.name == MANIFEST:
+                    if manifest is not None or member.size > MAX_MANIFEST_BYTES:
+                        raise ValueError("Duplicate or oversized workspace manifest")
+                    with archive.extractfile(member) as source:
+                        manifest = source.read()
+                    continue
                 parts = portable_parts(member.name, seen)
                 target = staging.joinpath(*parts)
                 target.parent.mkdir(parents=True, exist_ok=True)
                 with archive.extractfile(member) as source, target.open("xb") as output:
                     target.chmod(0o600)
-                    shutil.copyfileobj(source, output)
+                    reader = DigestReader(source)
+                    shutil.copyfileobj(reader, output)
+                    inventory[member.name] = reader.metadata()
+        if manifest is not None:
+            _check_manifest(manifest, inventory)
         for name, scope in zip(DATABASES, ("main", "tpl")):
             path = staging / "data" / name
+            if f"data/{name}" not in inventory:
+                raise ValueError("Workspace archive is missing " + name)
             with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True)) as db:
                 if scope == "main":
                     columns = {r[1] for r in db.execute("PRAGMA table_info(web_model_run)")}

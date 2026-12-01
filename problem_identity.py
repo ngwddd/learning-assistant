@@ -5,11 +5,21 @@ from difflib import SequenceMatcher
 from functools import lru_cache
 from hashlib import sha256
 from typing import NamedTuple
+import json
 import re
 from unicodedata import normalize
 
 from errors import ToolError
 from learning_policy import has_observation
+
+
+def node_identity(node):
+    return node["code"], node["name"], node.get("desc", ""), tuple(sorted(node.get("requires", [])))
+
+
+def objective_digest(node):
+    encoded = json.dumps(node_identity(node), ensure_ascii=False, sort_keys=True)
+    return sha256(encoded.encode()).hexdigest()
 
 
 def _key(value):
@@ -73,6 +83,13 @@ def _compare(left, right):
         return "distinct"
     similarity = SequenceMatcher(None, left.text, right.text, autojunk=False).ratio()
     return "review" if similarity >= 0.94 else "distinct"
+
+
+def structure_fingerprint(prompt):
+    """Conservative signature for detecting plain numeric substitutions."""
+    item = question_identity(prompt)
+    template = re.sub(r"\d+(?:[.,]\d+)?", "#", item.text)
+    return item.kind, template
 
 
 def same_problem(left, right):

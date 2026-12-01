@@ -51,6 +51,7 @@ async function abilityProfile(beforeId) {
   actions(result, button("设置学习偏好", learningPreferences));
   const labels = {unassessed: "未评估", initial: "初步证据", independent: "可独立作答",
     delayed: "延迟复测通过", transfer: "新情境迁移通过"};
+  const evidenceLabels = {verified: "有证据", counterevidence: "有反证", partial: "部分覆盖", stale: "证据已过期", unmeasured: "待验证"};
   for (const course of data.courses) {
     const group = section(course.title);
     if (course.self_report.subjects.length) group.append(node("p", "自述学习方向 · " + course.self_report.subjects.join("、")));
@@ -60,13 +61,44 @@ async function abilityProfile(beforeId) {
       const proof = ability.professional_evidence;
       const label = labels[ability.status] || ability.status;
       const evidence = proof ? " · 专业复核 " + new Date(proof.verified_at).toLocaleDateString() :
-        ability.independent_tasks ? " · 独立作答 " + ability.independent_tasks + " 道" : "";
+        ability.independent_tasks ? " · 无提示作答 " + ability.independent_tasks + " 道" : "";
       const row = node("li", ability.title + " · " + label + evidence);
       const dimensions = {R: "主动回忆", U: "概念理解", I: "独立应用", T: "迁移", D: "延迟保持"};
       row.append(node("p", Object.entries(dimensions).map(([key, name]) => {
-        const value = ability.evidence_vector?.[key];
-        return name + "：" + (value === true ? "有证据" : value === false ? "最近复测需补练" : "待验证");
+        const detail = ability.evidence_details?.[key];
+        const coverage = key === "R" && detail ? " " + detail.covered + "/" + detail.required : "";
+        return name + "：" + (evidenceLabels[detail?.state] || "待验证") + coverage;
       }).join(" · "), "line-note"));
+      const delayed = ability.evidence_details?.D;
+      if (delayed?.interval_seconds !== null && delayed?.interval_seconds !== undefined) {
+        row.append(node("p", "延迟作答间隔约 " + Math.floor(delayed.interval_seconds / 3600) +
+          " 小时，按系统留存的接触记录计算。", "line-note"));
+      }
+      if (ability.assistance_observed) row.append(node("p", "有辅助作答记录。", "line-note"));
+      if (ability.next_steps?.length) {
+        const details = node("details");
+        details.append(node("summary", "查看证据与补练建议"));
+        for (const item of ability.next_steps) {
+          const summary = ability.evidence_details?.[item.dimension];
+          details.append(node("p", dimensions[item.dimension] + " · " + item.reason +
+            (summary?.last_at ? " 最近记录 " + new Date(summary.last_at).toLocaleString() + "。" : "") +
+            (item.available_at && new Date(item.available_at) > new Date() ?
+              " 下次复测 " + new Date(item.available_at).toLocaleString() + " 后可进行。" : "")));
+          if (item.action === "recall") {
+            actions(details, button("用课程术语卡回忆", async () => {
+              const deck = await api("memory/from_lesson", {session_id: course.session_id, node_code: ability.code});
+              const round = await api("memory/round", {batch: deck.batch, mode: "quick"});
+              await recallCard(round.queue, "quick", deck.batch);
+            }));
+          } else if (item.action === "explain" || item.action === "independent") {
+            actions(details, button(item.action === "explain" ? "打开节点讲解" : "打开节点练习",
+              () => nodeActivity(course.session_id, ability.code)));
+          } else {
+            actions(details, button("查看课程复测", () => openCourse(course.session_id, ability.code)));
+          }
+        }
+        row.append(details);
+      }
       if (ability.latest_node_exam) {
         const exam = ability.latest_node_exam;
         row.append(node("p", "最近节点测评 " + exam.correct + "/" + exam.possible +

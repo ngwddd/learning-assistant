@@ -33,6 +33,11 @@ class SubjectModel(WebModel):
         result = super().generate(task, instructions, context, schema, **kwargs)
         title, objective, explanation, first, first_key, new, new_key, key_type = self.sample
         if task == "course_plan":
+            if self.sample in SUBJECTS:
+                from learning_contracts.vocabulary import TEACHING_FOCUS
+                expected = ("mathematics", "science", "language")[SUBJECTS.index(self.sample)]
+                if TEACHING_FOCUS[expected] not in instructions:
+                    raise AssertionError(f"Expected teaching strategy {expected}")
             result.value["bands"] = result.value["bands"][:1]
             band = result.value["bands"][0]
             band.update(name=title, checkpoint={"task": objective, "criteria": [objective]})

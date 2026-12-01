@@ -1,6 +1,10 @@
 """Versioned objective item blueprints with independent, precomputed acceptance keys."""
 from fractions import Fraction
 from decimal import Decimal
+from datetime import datetime
+from functools import lru_cache
+from importlib.resources import files
+import json
 from itertools import combinations
 from collections import Counter
 import re
@@ -9,7 +13,7 @@ from uuid import uuid4
 
 from answer_verification import check_answer, validate_key
 from errors import ToolError
-from problem_identity import fingerprint, same_problem
+from problem_identity import fingerprint
 
 TRACKS = {"math": "数学 · 微积分基础", "science": "物理 · 力学基础", "language": "英语 · 基础语法"}
 KINDS = ("diagnostic", "recall", "consolidation", "variation", "transfer", "mixed", "mock")
@@ -67,6 +71,7 @@ VARIANT_REFERENCE = {
     "two_rates": lambda a, b: a*((b+1)**2 - (b-1)**2)//2 - a*b,
     "tank": lambda a, b: a*((b-1)**2 - (b+1)**2)//2,
     "force": lambda a, b: sum([b]*a),
+    "speed": lambda distance, seconds: len(range(seconds, distance+1, seconds)),
     "work": lambda a, b: sum([a]*b),
     "energy": lambda a, b: Fraction(sum([b*b]*a), 2),
     "momentum": lambda a, b: sum([b]*a),
@@ -74,23 +79,50 @@ VARIANT_REFERENCE = {
 }
 
 
-# Release-maintained retirement decisions apply to every workspace, including frozen papers.
-# Keys are (prompt fingerprint, frozen item revision), values are the published review reasons.
-RETIRED = {}
+@lru_cache(maxsize=1)
+def retirement_log():
+    """Load shipped, append-only decisions. An empty list is a valid release."""
+    path = files(__package__).joinpath("exam_retirements.json")
+    data = json.loads(path.read_text(encoding="utf8"))
+    if data["schema"] != 1:
+        raise ValueError("Unknown exam retirement schema")
+    index = {}
+    for entry in data["decisions"]:
+        key = (entry["fingerprint"], entry["revision"])
+        if (key in index or not re.fullmatch(r"[0-9a-f]{64}", key[0]) or type(key[1]) is not int or key[1] < 1
+                or any(not entry[k].strip() for k in ("approved_by", "reason", "policy_version"))
+                or datetime.fromisoformat(entry["effective_at"]).utcoffset() is None):
+            raise ValueError("Invalid or duplicate exam retirement decision")
+        index[key] = entry
+    return index
 
 
 def retirement(item):
-    return RETIRED.get((item["fingerprint"], item["revision"]))
+    entry = retirement_log().get((item["fingerprint"], item["revision"]))
+    if entry and datetime.fromisoformat(entry["effective_at"]) <= datetime.now().astimezone():
+        return entry
+    return None
+
+
+@lru_cache(maxsize=12)
+def _templates(track, generated):
+    return tuple(_build_bank(track, generated=generated))
 
 
 def bank(track, *, generated=False):
+    # Callers may annotate a frozen paper or an exported sample, never the cached bank.
+    return [{**item, "key": dict(item["key"])} for item in _templates(track, generated)]
+
+
+def _build_bank(track, *, generated=False):
     if track not in TRACKS:
         raise ToolError("E_SCHEMA", "未知测评专项")
     rows = []
-    def add(family, objective, prompt, key, kind, reference):
+    def add(family, objective, prompt, key, kind, reference, variation):
         rows.append({"bank_id": f"{track}.{family}.{fingerprint(prompt)[:16]}", "revision": 1,
                      "family": family, "objective": objective, "kind": ROLES[family],
-                     "difficulty": "基础" if len(rows) % 2 == 0 else "应用",
+                     "difficulty": "应用" if ROLES[family] in ("transfer", "mixed") else "基础",
+                     "difficulty_basis": "estimated", "variation_mode": variation,
                      "prompt": prompt, "key": {"type": kind, "expected": str(key)},
                      "rubric": reference, "level": "V2", "validator": "objective-bank.v1",
                      "fingerprint": fingerprint(prompt)})
@@ -99,8 +131,10 @@ def bank(track, *, generated=False):
         if generated:
             known = {(a, b) for a, b, _ in vectors}
             pairs = ((a, b) for a in range(2, 10) for b in range(a + 1, a + 8))
+            if family == "speed":
+                pairs = ((speed * seconds, seconds) for speed in range(2, 10) for seconds in range(3, 9))
             for a, b in pairs:
-                if (a, b) in known or family == "speed":
+                if (a, b) in known:
                     continue
                 expected = VARIANT_REFERENCE[family](a, b)
                 if isinstance(expected, Fraction) and expected.denominator != 1:
@@ -109,11 +143,12 @@ def bank(track, *, generated=False):
         for a, b, expected in variants:
             if Fraction(solve(a, b)) != Fraction(expected):
                 raise ValueError("Template disagrees with independent reference: " + family)
-            add(family, objective, template.format(a=a,b=b), expected, "numeric", objective + "；按题干指定单位判定数值。")
+            add(family, objective, template.format(a=a, b=b), expected, "numeric",
+                objective + "；按题干指定单位判定数值。", "parameter")
     if track == "language":
         for family, objective, choices, examples in ENGLISH:
             variants = list(examples)
-            if generated and family in ("copula", "article", "count", "duration"):
+            if generated:
                 if family == "copula":
                     for singular, plural in (("window","windows"), ("ticket","tickets"), ("flower","flowers"),
                                              ("pencil","pencils"), ("chair","chairs"), ("lamp","lamps")):
@@ -126,6 +161,14 @@ def bank(track, *, generated=False):
                     for noun, key in (("apples","fewer"), ("coins","fewer"), ("tickets","fewer"),
                                       ("rice","less"), ("sand","less"), ("milk","less")):
                         variants.append((f"We bought ___ {noun} this time.", key))
+                elif family == "past":
+                    for action in ("to the library", "to school", "to class", "to the park", "to work", "to the shops"):
+                        variants.extend([(f"Yesterday I ___ {action}.", "went"),
+                                         (f"Every Monday I ___ {action}.", "go")])
+                elif family == "pronoun":
+                    for position in ("the captain", "the coach", "the host", "the guide", "the nurse", "the teacher"):
+                        variants.extend([(f"As {position}, ___ spoke first.", "she"),
+                                         (f"I know {position}. I thanked ___ today.", "her")])
                 else:
                     for number in range(2, 22):
                         variants.extend([(f"I have worked here ___ {number} months.", "for"),
@@ -133,7 +176,7 @@ def bank(track, *, generated=False):
             for sentence, answer in variants:
                 if choices.split(" / ").count(answer) != 1 or sentence.count("___") != 1:
                     raise ValueError("Invalid constrained language item: " + family)
-                add(family, objective, f"Choose {choices}. {sentence} 只填所选单词。", answer, "exact", objective + "；按句中语境选择，忽略大小写。")
+                add(family, objective, f"Choose {choices}. {sentence} 只填所选单词。", answer, "exact", objective + "；按句中语境选择，忽略大小写。", "lexical")
     if len({row["fingerprint"] for row in rows}) != len(rows):
         raise ValueError("Duplicate item prompt")
     for row in rows:
@@ -159,15 +202,31 @@ def eligible_tracks(node):
                                              for item in bank(track))]
 
 
-def freeze(track, recent_families, past_prompts, fingerprints=(), node=None, size=3):
+def candidate_groups(track, past_prompts, fingerprints=(), node=None, retired=()):
+    retired = set(retired)
     seen = set(fingerprints) | {fingerprint(prompt) for prompt in past_prompts}
     groups = {}
     for item in bank(track, generated=True):
-        if retirement(item) or item["fingerprint"] in seen or any(same_problem(item["prompt"], p) for p in past_prompts):
+        if (retirement(item) or (item["fingerprint"], item["revision"]) in retired
+                or item["fingerprint"] in seen):
             continue
         if node is not None and not objective_matches(node, item["objective"], OBJECTIVE_ALIASES.get(item["family"], ())):
             continue
         groups.setdefault(item["family"], []).append(item)
+    return groups
+
+
+def available_sizes(groups, *, bound=False):
+    if bound:
+        capacity = sum(map(len, groups.values()))
+    else:
+        capacity = len(groups) if len({ROLES[family] for family in groups}) > 1 else 0
+    return [size for size in (3, 6) if size <= capacity]
+
+
+def freeze(track, recent_families, past_prompts, fingerprints=(), node=None, size=3, retired=()):
+    groups = candidate_groups(track, past_prompts, fingerprints, node, retired)
+
     random = SystemRandom()
     recent = Counter(recent_families)
     families = list(groups)

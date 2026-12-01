@@ -195,11 +195,3 @@ def diagnostic_attempts(db, sid):
         row["attempts"] = attempts[row["task_id"]]
         row["revisions"] = histories.get(row["attempt_id"], [])
     return rows
-
-def recall_by_node(db, path_id):
-    rows = db.execute("SELECT json_extract(i.source,'$.node_code'), e.verdict "
-                      "FROM recall_event e JOIN memory_item i ON i.id=e.item_id AND i.revision=e.revision "
-                      "WHERE json_extract(i.source,'$.path_id')=? AND e.status='finished' AND e.assistance='none' "
-                      "AND e.assurance NOT IN ('self_review','recorded') AND e.verdict IN ('correct','miss') "
-                      "ORDER BY e.submitted_at,e.rowid", (path_id,))
-    return {node: verdict == "correct" for node, verdict in rows}

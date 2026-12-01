@@ -257,6 +257,8 @@ class Phase2Test(unittest.TestCase):
             with closing(Store(Path(root) / "alpha")) as store:
                 with store.main:
                     store.main.execute("UPDATE attempt SET created_at=datetime(created_at, '-2 days') WHERE session_id=?", (sid,))
+                    store.main.execute("UPDATE eval SET created_at=datetime(created_at, '-2 days') "
+                                       "WHERE session_id=? AND kind='lesson_completed'", (sid,))
             exercise = {**scope, "node_code": "n01", "review": True}
             self.assertEqual(expect(call, "learning/day", scope)["next_task"]["kind"], "review")
             delayed = expect(call, "learning/next_exercise", exercise)["task_id"]

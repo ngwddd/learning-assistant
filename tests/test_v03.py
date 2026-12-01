@@ -46,3 +46,71 @@ class V03Tests(TestCase):
         self.assertEqual(report(plan,[row,other],digest,now)["adaptive_minus_baseline"]["retention"],50)
         other["tested_at"]="2026-01-08T00:00:00Z"
         self.assertEqual(report(plan,[row,other],digest,now)["complete_pairs"],0)
+
+    def test_busy_model_uses_idempotent_local_recall(self):
+        from storage.workspace_lock import workspace_lock
+        from tests.test_phase1_http import running
+        from tests.test_phase2 import WebModel, create, expect
+
+        with TemporaryDirectory() as root, running(root, WebModel()) as call:
+            scope, _ = create(call)
+            base = {**scope, "node_code": "n01"}
+            view = expect(call, "learning/lesson", {**base, "activity": {"action": "view"}})["activity"]
+            teach = expect(call, "learning/lesson", {**base, "activity": {"action": "teach", "revision": view["revision"]}})
+            args = {**base, "activity": {"action": "recall", "revision": teach["activity"]["revision"],
+                                          "answer": "先核对原始记录，再按类别累计。"}}
+            with workspace_lock(Path(root)/"alpha/data/web/model.lock", timeout=0, model=True):
+                result = expect(call, "learning/lesson", args, key="busy-recall")
+            self.assertEqual(result["activity"]["guidance_source"], "local")
+            self.assertEqual(result, expect(call, "learning/lesson", args, key="busy-recall"))
+
+    def test_subtitle_verification_expires_independently(self):
+        from learning_services.video_resources import public_entry, catalog
+
+        entry = catalog()["math-1"]
+        fresh = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        link = {"verified_at": fresh, "level": "link_verified", "content_verified_at": fresh}
+        self.assertEqual(public_entry(entry, link)["content_level"], "content_verified")
+        link["content_verified_at"] = None
+        result = public_entry(entry, link)
+        self.assertEqual(result["playback_status"], "unverified")
+        self.assertIsNone(result["segment"])
+        self.assertEqual(result["url"], entry["url"])
+
+    def test_strict_crossover_uses_frozen_assignment_and_blind_scores(self):
+        from scripts.phase6_crossover import assignments, score_digest, seal_observations
+
+        def forms(offset):
+            return {window: f"{offset+index:064x}" for index, window in enumerate(("immediate", "24h", "7d"))}
+        plan = {"consent": True, "data": "synthetic", "protocol": "paired-v2",
+                "frozen_at": "2026-01-01T00:00:00Z", "seed": "9"*32, "baseline_version": "0.3.0",
+                "adaptive_version": "0.3.1", "model": "fixture", "policy": "1.0.0",
+                "materials_digest": "a"*64, "rubric_digest": "b"*64, "study_minutes": 20,
+                "time_tolerance_minutes": 2, "mastery_min_pct": 80,
+                "pairs": [{"id": str(i), "topics": [a,b], "matching_basis": "same rubric and placement score",
+                           "diagnostic": {a: 50, b: 50}, "forms": {a: forms(i*20), b: forms(i*20+3)}}
+                          for i, (a,b) in enumerate((("a","b"), ("c","d")))]}
+        frozen = freeze(plan)
+        design = assignments(plan)
+        self.assertNotEqual(design["0"]["first_arm"], design["1"]["first_arm"])
+        first = design["0"]["first_arm"]
+        row = {"pair": "0", "arm": first, "topic": design["0"]["arms"][first], "window": "7d",
+               "started_at": "2026-01-02T00:00:00Z", "learned_at": "2026-01-02T00:20:00Z",
+               "tested_at": "2026-01-09T00:20:00Z", "minutes": 20, "cost_usd": .02, "independent": True,
+               "retention": [3,4], "transfer": [2,4], "external_study": "none_reported",
+               "independence_basis": "observer_attestation",
+               "observation_id": "1"*32, "response_digest": "c"*64}
+        row["test_form"] = plan["pairs"][0]["forms"][row["topic"]]["7d"]
+        now = datetime(2026,1,15,tzinfo=timezone.utc)
+        observations = report(plan, [row], frozen, now)["observations"]
+        self.assertIn("unreviewed", {value["status"] for value in observations})
+        seal = seal_observations(plan, [row], frozen)
+        row["reviews"] = [{"reviewer": str(i)*32, "blinded": True, "score_digest": score_digest(row)}
+                          for i in (2,3)]
+        available = report(plan, [row], frozen, now, sealed=seal)
+        self.assertIn("measured", {record["status"] for record in available["observations"]})
+        self.assertEqual(available["complete_pairs"], 0)
+        with self.assertRaises(ValueError):
+            report(plan, [{**row, "cost_usd": .03}], frozen, now, sealed=seal)
+        with self.assertRaises(ValueError):
+            report({**plan, "seed":"8"*32}, [row], frozen, now)

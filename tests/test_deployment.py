@@ -18,7 +18,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
-from learning_web.backup import ISOLATED_MARKER, backup, restore
+from learning_web.backup import ISOLATED_MARKER, MANIFEST, backup, restore
 from project_version import SERVER_VERSION
 from store import Store
 from tests.test_phase1_http import running
@@ -137,7 +137,7 @@ class DeploymentTest(TestCase):
             (workspace / "notes.txt").write_text("contour lines", encoding="utf8")
             archive = backup(workspace, root / "backups")
             with tarfile.open(archive) as saved:
-                self.assertEqual(set(saved.getnames()), {"data/study.db", "data/templates.db", "notes.txt"})
+                self.assertEqual(set(saved.getnames()), {"data/study.db", "data/templates.db", "notes.txt", MANIFEST})
                 self.assertEqual(saved.extractfile("notes.txt").read(), b"contour lines")
             with closing(Store(restore(archive, root / "recovered"))) as store:
                 self.assertEqual(store.get_session(goal)["id"], goal)

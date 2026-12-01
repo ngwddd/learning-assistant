@@ -6,6 +6,7 @@ import json
 import os
 
 from errors import ToolError
+from learning_contracts.vocabulary import TEACHING_FOCUS
 from . import prompts
 
 ACTIONS = {
@@ -23,29 +24,30 @@ def master():
     return files("learning_ai").joinpath("teaching_policy_v1.txt").read_text(encoding="utf8").strip()
 
 
-STRATEGIES = {
-    "mathematics": "优先核对定义域、单位与关键推导。",
-    "programming": "分开核对设计、测试与边界，区分运行记录与参考输出。",
-    "running": "记录实践与恢复，自报和实测分开。",
-    "general": "按当前目标和已有证据选择方法。",
-}
-
-
 def compile_task(task, instructions, schema, context=None):
     if task not in ACTIONS:
         raise ToolError("E_MODEL_CONFIG", "此活动不允许模型介入")
     version = os.environ.get("STUDY_TEACHING_POLICY", "1.0.0")
+    strategy_id = "legacy"
     if version == "1.0.0":
-        profile = (context or {}).get("domain_strategy")
-        domain = profile.get("domain") if isinstance(profile, dict) else None
-        strategy = STRATEGIES.get(domain, STRATEGIES["general"]) if isinstance(domain, str) else STRATEGIES["general"]
-        instructions = f"{master()}\n{strategy}\n当前唯一授权任务：{task} / {ACTIONS[task]}。\n{instructions}"
+        context = context or {}
+        profile = next((context.get(key) for key in ("node_strategy", "domain_strategy", "strategy")
+                        if isinstance(context.get(key), dict)), {})
+        domains = profile.get("domains", [])
+        domain = profile.get("domain") or (domains[0] if isinstance(domains, list) and domains else None)
+        domain = domain if isinstance(domain, str) and domain in TEACHING_FOCUS else "general"
+        strategy_id = f"2:{domain}"
+        focus = TEACHING_FOCUS[domain]
+        if (task in ("course_plan", "replan_segment") and profile.get("confidence") == "needs_confirmation"
+                and isinstance(domains, list) and len(domains) > 1):
+            focus += " 目标涉及多个领域时，把需要厘清的范围纳入前置诊断，避免擅自缩小目标。"
+        instructions = f"{master()}\n{focus}\n当前唯一授权任务：{task} / {ACTIONS[task]}。\n{instructions}"
     elif version != "legacy":
         raise ToolError("E_MODEL_CONFIG", "未知教学策略版本")
     digest = sha256(json.dumps([instructions, schema], ensure_ascii=False,
                                sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     return instructions, {"policy_version": version, "task_prompt_version": prompts.VERSION,
-                          "prompt_hash": digest, "strategy_version": "1", "schema_version": "1"}
+                          "prompt_hash": digest, "strategy_version": strategy_id, "schema_version": "1"}
 
 
 def allowed_output(value, schema):

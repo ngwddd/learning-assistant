@@ -9,6 +9,7 @@ from errors import ToolError
 from learning_policy import PENDING_PER_NODE, budget_seconds, has_answer, has_observation, verified_attempt
 from domain_constants import TASK_KINDS
 from storage.common import now, nid, _json, _load, transaction
+from problem_identity import objective_digest
 
 
 class PracticeRecords:
@@ -25,7 +26,7 @@ class PracticeRecords:
     def _task_add(self, sid, node_code, prompt, kind="new", ref_answer="", due_at="",
                   hints=None, task_kind="solve", samples=1, est_minutes=0, assessment=None,
                   verification=None, practice_role="practice", problem_family=None,
-                  transfer_context=None, transfer_criterion=None):
+                  transfer_context=None, transfer_criterion=None, objective=None):
         """hints 是 [H1, H2, H3] 三级提示，只给方向不给答案。
 
         task_kind 是题型（solve/build/debug/judge/explain），和 kind（new/review）分开：
@@ -37,6 +38,15 @@ class PracticeRecords:
         check_problem_context(practice_role, problem_family, transfer_context, transfer_criterion)
         context = {"problem_family": problem_family or "", "transfer_context": transfer_context or "",
                    "transfer_criterion": transfer_criterion or ""}
+        if objective is None:
+            active = self.path_active(sid)
+            node = next((item for item in (active or {}).get("spec", {}).get("nodes", [])
+                         if item["code"] == node_code), None)
+            if node:
+                objective = (active["id"], node)
+        if objective:
+            path_id, node = objective
+            context.update(objective_digest=objective_digest(node), path_id=path_id)
         if task_kind not in TASK_KINDS:
             raise ValueError("task_kind 只能是 %s 之一" % " / ".join(TASK_KINDS))
         if isinstance(samples, bool) or not isinstance(samples, int) or samples < 1:
@@ -281,7 +291,7 @@ class PracticeRecords:
     def attempts(self, sid: str):
         """带上所属节点和题目口径，支持归因与当前考试进度判定。"""
         rows = self.main.execute(
-            "SELECT a.*, t.node_code, t.task_kind, t.prompt AS task_prompt, t.assessment AS task_assessment, t.practice_role AS task_practice_role,"
+            "SELECT a.*, t.node_code, t.task_kind, t.kind AS task_queue_kind, t.prompt AS task_prompt, t.assessment AS task_assessment, t.practice_role AS task_practice_role,"
             " t.problem_context AS task_problem_context"
             " FROM attempt a LEFT JOIN task t ON t.id = a.task_id"
             " WHERE a.session_id=? ORDER BY a.created_at, a.rowid", (sid,)
@@ -298,6 +308,19 @@ class PracticeRecords:
                 if item is not None and has_observation(revision.get("supporting_evidence")):
                     item["transfer_support"] = True
         return attempts
+
+    def mastery_contacts(self, sid):
+        """Known exposures that can invalidate a delayed observation."""
+        contacts = {}
+        for row in self.main.execute(
+            "SELECT kind,body,created_at FROM eval WHERE session_id=? "
+            "AND kind IN ('lesson_completed','node_activity','term_review')", (sid,)):
+            body = _load(row["body"], {})
+            if row["kind"] == "node_activity" and not body.get("exposure_event"):
+                continue
+            if code := body.get("node_code"):
+                contacts.setdefault(code, []).append(datetime.fromisoformat(row["created_at"]).astimezone())
+        return contacts
 
     def review_due(self, sid: str):
         return [dict(r) for r in self.main.execute(

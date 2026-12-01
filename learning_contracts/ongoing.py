@@ -17,6 +17,7 @@ TASKS = {"type": "array", "minItems": 1, "maxItems": 90, "items":
 ROUTES = {
     "memory/extract": ({"material": {"type": "string", "minLength": 1, "maxLength": 10000},
                         "count": {"type": "integer", "minimum": 1, "maximum": 50}}, ["material", "count"]),
+    "memory/from_lesson": (ANCHOR, list(ANCHOR)),
     "memory/import": ({**ANCHOR, "knowledge_id": ID, "material_id": ID,
                        "material_revision": {"type": "integer", "minimum": 1}, "title": ID, "material_label": ID, "cards":
                        {"type": "array", "minItems": 1, "maxItems": 200, "items": CARD}}, ["title", "cards"]),

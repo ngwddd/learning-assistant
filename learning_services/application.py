@@ -7,6 +7,7 @@ from domain_constants import TASK_KINDS
 from errors import ToolError
 from learning_policy import has_observation
 from learning_core.activities import REMEDIES
+from learning_core import domain
 from learning_core.goals import confirm_goal, open_goal
 from learning_core.plans import get_learning_state, publish_plan
 from learning_core.practice import check_task_session, record_feedback, start_day, submit_attempt
@@ -96,28 +97,35 @@ class Application:
         recall = route == "learning/lesson" and args.get("activity", {}).get("action") == "recall"
         linked_media = route == "media/record" and args.get("action") == "recall" and args.get("activity_revision")
         if route in _MODEL_ROUTES or (recall or linked_media) and self.provider is not None:
-            # The operation lock spans inference. The learning database lock does not.
-            with workspace_lock(self.model_lock, timeout=0, model=True):
-                with self.store() as store:
-                    cached = self._cached(store, route, key, digest)
-                    if cached is not None:
-                        return cached
-                if linked_media:
-                    lesson_args = {field: args[field] for field in ("session_id", "node_code")}
-                    lesson_args["activity"] = {"action": "recall", "revision": args["activity_revision"],
-                                               "answer": args.get("answer", "")}
-                    review = self._guided_recall(lesson_args)
-                    finalize = lambda store: studio.media(store, route, args, advance=review)
-                elif recall:
-                    finalize = self._guided_recall(args)
-                elif route in ongoing.MODEL:
-                    finalize = ongoing.prepare_model(self, route, args)
-                elif route in course.MODEL:
-                    finalize = course.prepare_model(self, route, args)
-                else:
-                    finalize = self.generate(args) if route == "plans/generate" else self.evaluate(args)
-                return self._commit(route, key, digest, finalize)
+            try:
+                return self._model_request(route, args, key, digest, recall, linked_media)
+            except ToolError as error:
+                if not (recall or linked_media) or error.code != "E_MODEL_BUSY":
+                    raise
         return self._commit(route, key, digest, lambda store: self._mutate(store, route, args))
+
+    def _model_request(self, route, args, key, digest, recall, linked_media):
+        # The operation lock spans inference. The learning database lock does not.
+        with workspace_lock(self.model_lock, timeout=0, model=True):
+            with self.store() as store:
+                cached = self._cached(store, route, key, digest)
+                if cached is not None:
+                    return cached
+            if linked_media:
+                lesson_args = {field: args[field] for field in ("session_id", "node_code")}
+                lesson_args["activity"] = {"action": "recall", "revision": args["activity_revision"],
+                                           "answer": args.get("answer", "")}
+                review = self._guided_recall(lesson_args)
+                finalize = lambda store: studio.media(store, route, args, advance=review)
+            elif recall:
+                finalize = self._guided_recall(args)
+            elif route in ongoing.MODEL:
+                finalize = ongoing.prepare_model(self, route, args)
+            elif route in course.MODEL:
+                finalize = course.prepare_model(self, route, args)
+            else:
+                finalize = self.generate(args) if route == "plans/generate" else self.evaluate(args)
+            return self._commit(route, key, digest, finalize)
 
     def _guided_recall(self, args):
         command = args["activity"]
@@ -125,10 +133,14 @@ class Application:
             current = get_lesson(store, {**args, "activity": {"action": "view"}})["activity"]
             lesson = get_lesson(store, {field: args[field] for field in ("session_id", "node_code")}).get("lesson", {})
             reference = {field: lesson.get(field) for field in ("terms", "explanation", "example")}
+            sid, code = args["session_id"], args["node_code"]
+            _, ability, goal = course._method_target(store, sid, code)
+            strategy = domain.strategies(store, sid, goal, [ability])[code]
             if current["revision"] != command["revision"] or "recall" not in current["allowed_actions"]:
                 raise ToolError("E_CONFLICT", "请重新打开当前学习步骤")
         answer = command.get("answer", "").strip()
         diagnosis = None
+        source = "local"
         if answer:
             schema = input_schema({
                 "category": {"enum": ["ready", *REMEDIES]},
@@ -137,7 +149,8 @@ class Application:
             try:
                 value, _ = self._model("guided_recall",
                                     "仅判断回忆缺漏。quote 只能逐字引用学生的一段话。禁止输出答案、解题步骤和命令。",
-                                    {"objective": current["objective"], "lesson_reference": reference, "prerequisites": current["prerequisite_ids"], "student_recall": answer}, schema, 180)
+                                    {"objective": current["objective"], "lesson_reference": reference, "prerequisites": current["prerequisite_ids"], "node_strategy": strategy, "student_recall": answer}, schema, 180)
+                source = "model"
                 if value["category"] != "ready":
                     quote = value["quote"].strip()
                     diagnosis = {"category": value["category"], "quote": quote if quote in answer else ""}
@@ -145,7 +158,7 @@ class Application:
                 if error.code not in ("E_MODEL_OUTPUT", "E_MODEL_CONFIG", "E_MODEL_TIMEOUT", "E_MODEL_BUDGET",
                                        "E_BUDGET", "E_MODEL_UPSTREAM", "E_MODEL_RATE", "E_MODEL_QUOTA", "E_MODEL_AUTH", "E_MODEL_BUSY"):
                     raise
-        return lambda store: get_lesson(store, args, diagnosis=diagnosis)
+        return lambda store: get_lesson(store, args, diagnosis=diagnosis, guidance_source=source)
 
     @staticmethod
     def _cached(store, route, key, digest):
@@ -211,7 +224,7 @@ class Application:
         return planning.generate(self, args)
 
     def check_alignment(self, context, exercises):
-        context = {key: context[key] for key in ("node", "practice", "lesson")}
+        context = {key: context[key] for key in ("node", "practice", "lesson", "node_strategy", "domain_strategy") if key in context}
         context["exercises"] = [{"prompt": item["prompt"], "reference": item["reference"],
                                  "answer_key": ({"type": item["answer_type"], "expected": item["expected"]}
                                                 if item["answer_type"] != "open" else None)} for item in exercises]
@@ -227,8 +240,11 @@ class Application:
             check_task_session(store, tid, sid)
             task = store.get_task(tid)
             answer, revision, evidence = _pending_answer(store, sid, tid, attempt_id)
+            path, goal = store.path_active(sid), store.goal_get(sid)
+            ability = next((n for n in path["spec"]["nodes"] if n["code"] == task["node_code"]), None) if path else None
+            strategy = domain.strategies(store, sid, goal, [ability])[ability["code"]] if goal and ability else {}
         context = {"prompt": task["prompt"][:8000], "reference": (task.get("ref_answer") or "")[:8000],
-                   "answer": answer[:8000], "supporting_evidence": [*evidence, extra] if extra else evidence}
+                   "answer": answer[:8000], "node_strategy": strategy, "supporting_evidence": [*evidence, extra] if extra else evidence}
         if task.get("practice_role") == "transfer":
             context["transfer_rubric"] = json.loads(task["problem_context"] or "{}")
             context["answer_key"] = json.loads(task["verification"]) if task["verification"] else None

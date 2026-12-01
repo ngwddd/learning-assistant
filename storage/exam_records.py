@@ -34,7 +34,11 @@ def guard(db, allowed):
         raise ToolError("E_CONFLICT", "独立测评进行中。请交卷，或中止试卷后继续辅导。")
 
 
-def exposure(db, track):
+def practice_prompts(db):
+    return [row[0] for row in db.execute("SELECT DISTINCT prompt FROM task")]
+
+
+def exposure(db, track, *, include_practice=True):
     seen, recent = set(), []
     for index, row in enumerate(db.execute("SELECT items FROM exam_paper WHERE track=? AND started_at IS NOT NULL "
                                           "ORDER BY rowid DESC", (track,))):
@@ -42,7 +46,7 @@ def exposure(db, track):
         seen.update(item["fingerprint"] for item in items)
         if index < 2:
             recent.extend(item["family"] for item in items)
-    return recent, [r[0] for r in db.execute("SELECT DISTINCT prompt FROM task")], seen
+    return recent, practice_prompts(db) if include_practice else [], seen
 
 
 def insert(db, record):
@@ -51,6 +55,27 @@ def insert(db, record):
 
 
 def update(db, p):
-    db.execute("UPDATE exam_paper SET status=?, revision=revision+1, started_at=?,ended_at=?,answers=?,independent=?,"
-               "reviews=? WHERE id=?", (p["status"], p["started_at"], p["ended_at"], json.dumps(p["answers"]),
-               p["independent"], json.dumps(p["reviews"], ensure_ascii=False), p["id"]))
+    changed = db.execute("UPDATE exam_paper SET status=?, revision=revision+1, started_at=?,ended_at=?,answers=?,independent=?,"
+               "reviews=? WHERE id=? AND revision=?", (p["status"], p["started_at"], p["ended_at"], json.dumps(p["answers"]),
+               p["independent"], json.dumps(p["reviews"], ensure_ascii=False), p["id"], p["revision"])).rowcount
+    if not changed:
+        raise ToolError("E_CONFLICT", "试卷已更新，请重新打开最新草稿")
+    p["revision"] += 1
+
+
+
+def apply_retirements(db, p, lookup):
+    """Persist decisions in the frozen paper so previous releases honor them on rollback."""
+    seen = {(r["item_id"], r.get("policy_version")) for r in p["reviews"]
+            if r.get("source") == "release_review" and r["action"] == "void"}
+    new = []
+    for item in p["items"]:
+        entry = lookup(item)
+        if entry and (item["id"], entry["policy_version"]) not in seen:
+            new.append({"item_id": item["id"], "action": "void", "source": "release_review",
+                        "reason": entry["reason"], "approved_by": entry["approved_by"],
+                        "policy_version": entry["policy_version"], "at": entry["effective_at"]})
+    if new:
+        p["reviews"].extend(new)
+        update(db, p)
+    return len(new)

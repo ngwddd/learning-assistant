@@ -2,15 +2,12 @@
 
 from learning_policy import checkpoint_requires_record, has_observation
 from storage.common import _load
+from problem_identity import node_identity
 
 
 def path_versions(store, sid):
     rows = store.main.execute("SELECT id,spec FROM path WHERE session_id=? ORDER BY version DESC", (sid,))
     return [{"id": row["id"], "spec": _load(row["spec"], {})} for row in rows]
-
-
-def node_identity(node):
-    return node["code"], node["name"], node.get("desc", ""), tuple(sorted(node.get("requires", [])))
 
 
 def band_identity(spec, code):

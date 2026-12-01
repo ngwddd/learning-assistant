@@ -4,11 +4,19 @@ from __future__ import annotations
 
 from errors import ToolError
 from domain_graph import check_dependencies
+from problem_identity import objective_digest
 from storage.history import path_versions, reusable_checkpoints, reusable_manual_passes
 from storage.common import now, nid, _json, _load, transaction
 
 
 class PlanRecords:
+    def path_objective_history(self, sid):
+        history = {}
+        for version in path_versions(self, sid):
+            for node in version["spec"].get("nodes", []):
+                history.setdefault(node["code"], set()).add(objective_digest(node))
+        return history
+
     def path_history(self, sid):
         result = []
         for row in self.main.execute("SELECT id AS path_id,version,status,created_at,spec FROM path "
@@ -162,8 +170,9 @@ class PlanRecords:
                 if keep:
                     sql += " AND (node_code IS NULL OR node_code NOT IN (%s))" % ",".join("?" for _ in keep)
                 self.main.execute(sql, (sid, *keep))
+                nodes = {node["code"]: node for node in spec["nodes"]}
                 for task in starters:
-                    self._task_add(sid, **task)
+                    self._task_add(sid, objective=(pid, nodes[task["node_code"]]), **task)
             if version_limit is not None and previous >= version_limit:
                 raise ValueError(
                     "这个会话已有 %d 版路径（上限 %d）。确实要再改就传 force=true"

@@ -3,6 +3,7 @@
 import json
 
 from errors import ToolError
+from storage.common import _load
 
 
 def _read(db, ident):
@@ -14,6 +15,20 @@ def _read(db, ident):
     result = dict(row)
     result["source"] = json.loads(result["source"])
     return result
+
+def complete_course_deck(db, path_id, code, lesson_digest, expected):
+    """Reuse an unchanged lesson deck and keep earlier attempts attached to it."""
+    rows = db.execute(
+        "SELECT i.batch,c.front,c.back,c.kind FROM memory_item i JOIN memory_content c "
+        "ON c.item_id=i.id AND c.revision=i.revision "
+        "WHERE i.state IN ('active','quick') AND json_extract(i.source,'$.origin')='course_lesson' "
+        "AND json_extract(i.source,'$.path_id')=? AND json_extract(i.source,'$.node_code')=? "
+        "AND json_extract(i.source,'$.lesson_digest')=? ORDER BY i.rowid DESC", (path_id, code, lesson_digest))
+    decks = {}
+    for row in rows:
+        decks.setdefault(row["batch"], set()).add((row["front"], row["back"], row["kind"]))
+    return next((batch for batch, cards in decks.items() if cards == expected), None)
+
 
 def supersede(db, item):
     db.execute("UPDATE recall_event SET verdict='superseded',status='finished' WHERE item_id=? AND revision=? "
@@ -61,3 +76,31 @@ def recorded_recall(db, begin):
                                  "(SELECT strftime('%s',submitted_at)-strftime('%s',started_at) elapsed FROM recall_event "
                                  "WHERE mode='long' AND verdict NOT IN ('skipped','superseded') AND submitted_at>=?)",
                                  (begin,)).fetchone()
+
+
+def aligned_recall_rows(db, sid, path_id):
+    """Read the latest exact event per current card revision and direction."""
+    bindings = db.execute(
+        "SELECT body FROM eval WHERE session_id=? AND kind='course_recall_alignment' "
+        "AND json_extract(body,'$.path_id')=? ORDER BY rowid DESC", (sid, path_id))
+    by_revision = {}
+    for row in bindings:
+        source = _load(row[0], {})
+        by_revision.setdefault((source["item_id"], source["revision"]), source)
+    if not by_revision:
+        return
+    rows = db.execute(
+        "SELECT i.id AS item_id,i.revision,i.state,c.front,c.back,c.kind,"
+        "e.id AS event_id,e.direction,e.verdict,e.submitted_at,e.assurance "
+        "FROM memory_item i JOIN memory_content c ON c.item_id=i.id AND c.revision=i.revision "
+        "JOIN recall_event e ON e.item_id=i.id AND e.revision=i.revision AND e.status='finished' "
+        "AND e.assistance='none' AND e.assurance='exact' AND e.verdict IN ('correct','miss') "
+        "WHERE json_extract(i.source,'$.path_id')=? AND i.state IN ('quick','active','paused') "
+        "ORDER BY julianday(e.submitted_at) DESC,e.rowid DESC", (path_id,))
+    seen = set()
+    for row in rows:
+        key = (row["item_id"], row["revision"], row["direction"])
+        binding = by_revision.get(key[:2])
+        if binding and key not in seen:
+            seen.add(key)
+            yield dict(row), binding

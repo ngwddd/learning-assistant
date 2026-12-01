@@ -15,7 +15,7 @@ from storage import knowledge as records
 from storage.common import _load, content_digest
 from .goals import open_goal
 from .requirements import need_session, require_current_plan
-from .retention import record_contact, record_source_contact
+from .retention import course_recall, record_contact, record_source_contact
 from . import domain
 
 
@@ -69,18 +69,39 @@ def profile(store, limit, before=None):
                    "independent_tasks": competency.get(node["code"], {}).get("independent_tasks", 0),
                    "professional_evidence": competency.get(node["code"], {}).get("professional_evidence")}
                  for node in path["spec"]["nodes"]]
-        recalls = records.recall_by_node(db, path["id"])
+        recalls = course_recall(store, path)
         for item in nodes:
             evidence = competency.get(item["code"], {})
-            item["evidence_vector"] = {**dict.fromkeys("RUITD"), **evidence.get("evidence_vector", {}),
-                                       "R": recalls.get(item["code"])}
+            recall = recalls.get(item["code"])
+            memory = {"verified": True, "counterevidence": False}.get((recall or {}).get("state"))
+            item["evidence_vector"] = {**dict.fromkeys("RUITD"), **evidence.get("evidence_vector", {}), "R": memory}
+            item["evidence_details"] = {**evidence.get("evidence_details", {}), "R": recall}
             item["assistance_observed"] = evidence.get("assistance_observed", False)
+            item["next_steps"] = evidence_next_steps(item["evidence_vector"], item["evidence_details"],
+                                                    evidence.get("delay_due_at"))
         observations = records.observation_count(db, sid)
         result.append({"session_id": sid, "title": row["title"], "domains": confirmed["domains"],
                        "self_report": {"level": confirmed["level"], "subjects": confirmed.get("subjects", []),
                                        "source": "learner_statement" if confirmed.get("profile_id") else "goal_inference"},
                        "observations": observations, "nodes": nodes})
     return {"courses": result, "next": rows[limit-1]["id"] if len(rows) > limit else None}
+
+
+NEXT_STEPS = {
+    "R": ("recall", "闭卷回忆本课术语，先补尚未覆盖或答错的术语。"),
+    "U": ("explain", "用自己的话解释原理、适用条件和反例，再核对依据。"),
+    "I": ("independent", "选不同题型的未见题，在没有提示的情况下独立完成。"),
+    "T": ("transfer", "在不同情境中应用同一方法，并说明哪些条件改变了。"),
+    "D": ("delayed", "间隔一段时间后复测，记录最近一次复看或练习的时间。"),
+}
+
+
+def evidence_next_steps(vector, details, due_at):
+    return [{"dimension": key, "action": action, "reason": reason,
+             "available_at": due_at if key == "D" else None,
+             "evidence_state": (details.get(key) or {}).get("state", "unmeasured")}
+            for key, (action, reason) in NEXT_STEPS.items() if vector.get(key) is not True
+            and (key != "R" or details.get("R"))]
 
 
 def _terms(value):

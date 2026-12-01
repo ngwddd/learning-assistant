@@ -19,7 +19,7 @@ def _active_node(st, args):
     return sid, code, path
 
 
-def get_lesson(st, args, *, diagnosis=None):
+def get_lesson(st, args, *, diagnosis=None, guidance_source="local"):
     if "activity" in args:
         if args.get("completed") or args.get("review_terms"):
             raise ToolError("E_SCHEMA", "请分别提交活动与讲解完成记录")
@@ -31,7 +31,7 @@ def get_lesson(st, args, *, diagnosis=None):
                 raise ToolError("E_NOTFOUND", "此节点还没有讲解")
             if path["spec"].get("launch", {}).get("assessment_profile"):
                 raise ToolError("E_CONFLICT", "正式考核期间不提供节点辅导")
-            return {"ok": True, "activity": activities.advance(st, sid, code, path, lesson, args["activity"], diagnosis=diagnosis)}
+            return {"ok": True, "activity": activities.advance(st, sid, code, path, lesson, args["activity"], diagnosis=diagnosis, guidance_source=guidance_source)}
     sid, code, path = _active_node(st, args)
     inventory, completed = lesson_inventory(st, path)
     lesson = lesson_view(path["spec"], code, inventory.get(code))

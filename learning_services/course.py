@@ -269,9 +269,10 @@ def prepare_model(app, route, args):
         with app.store() as store:
             path, ability, goal = _method_target(store, sid, args["node_code"])
             state, submissions = method_execution.review_context(store, sid, path, ability, goal)
+            selected = domain.strategies(store, sid, goal, [ability])[ability["code"]]
         fields = [item["id"] for item in state["steps"] if not item.get("case")]
         context = {"node": ability["name"], "scope": ability.get("desc"), "method": state["method"],
-                   "steps_to_review": fields, "submissions": submissions}
+                   "steps_to_review": fields, "submissions": submissions, "node_strategy": selected}
         if app.provider is not None and "method_review_choices" in app.provider.capabilities:
             schema = prompts.method_review_choices(fields, submissions)
             result, usage = app._model("method_review", prompts.METHOD_REVIEW_CHOICES, context, schema, 1200)
@@ -295,6 +296,7 @@ def prepare_model(app, route, args):
             anchor = args["after_band"]
             chosen = replanning.replacement_scope(store, sid, active, anchor, args.get("band_codes"))
             context = replanning.model_context(store, sid, active, anchor, chosen, args["instruction"])
+            context["domain_strategy"] = domain.confirmed_profile(store, sid, store.goal_get(sid))
         elif route == "learning/next_exercise":
             _require_activity(store, args)
             node = next((node for node in active["spec"]["nodes"] if node["code"] == args["node_code"]), None)
@@ -342,7 +344,8 @@ def prepare_model(app, route, args):
             basis = method_execution.course_evidence(store, sid, active,
                                                      next(item["nodes"] for item in active["spec"]["bands"]
                                                           if item["code"] == args["band_code"]))
-            context = {"method_requirements": {code: {"method": item["method"], "status": item["status"]}
+            context = {"domain_strategy": domain.confirmed_profile(store, sid, store.goal_get(sid)),
+                       "method_requirements": {code: {"method": item["method"], "status": item["status"]}
                                                 for code, item in basis.items()},
                        "criteria": [{"id": row["id"], "criterion": row.get("criterion")}
                                     for row in check["criteria"]], "submission": args["submission"]}
