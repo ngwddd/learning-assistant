@@ -1,5 +1,7 @@
 """Regression tests through the real authenticated web service."""
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from threading import Event
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -11,6 +13,7 @@ from store import Store
 from tests.test_golden_baseline import client
 from tests.test_phase1_http import running
 from tests.test_phase2 import create, expect, WebModel
+from learning_web.provider import Generation
 
 
 class StudioTest(TestCase):
@@ -72,3 +75,69 @@ class StudioTest(TestCase):
         projected = video_resources.public_entry(entry, {"level":"link_verified", "verified_at":"2000-01-01T00:00:00+00:00"})
         self.assertEqual(projected["level"], "expired")
         self.assertIsNone(projected["url"])
+
+
+    def test_started_model_blocks_exam_activation(self):
+        entered, release = Event(), Event()
+
+        class SlowDiagnosis(WebModel):
+            def generate(self, task, instructions, context, schema, **options):
+                if task == "guided_recall":
+                    entered.set()
+                    if not release.wait(10):
+                        raise AssertionError("Fixture was not released")
+                    return Generation({"category": "condition", "quote": "把所有金额直接相加"}, "fixture", 50, 20)
+                return super().generate(task, instructions, context, schema, **options)
+
+        with TemporaryDirectory() as root, running(root, SlowDiagnosis()) as call, ThreadPoolExecutor() as pool:
+            scope, _ = create(call)
+            target = {**scope, "node_code": "n01"}
+            def lesson(action, **data):
+                return expect(call, "learning/lesson", {**target, "activity": {"action": action, **data}})["activity"]
+            step = lesson("view")
+            text = lesson("teach", revision=step["revision"])
+            paper = expect(call, "exam/prepare", {**target, "track": "math"})["paper"]
+            identity = {"paper_id": paper["id"]}
+            pending = pool.submit(lesson, "recall", revision=text["revision"], answer="把所有金额直接相加")
+            try:
+                self.assertTrue(entered.wait(8))
+                self.assertEqual(call("exam/start", identity)[1]["code"], "E_MODEL_BUSY")
+            finally:
+                release.set()
+            guided = pending.result(timeout=10)
+            self.assertIn("遗漏", guided["instruction"])
+            self.assertIn("把所有金额直接相加", guided["instruction"])
+            expect(call, "exam/start", identity)
+            self.assertEqual(call("learning/lesson", {**target, "activity": {"action": "view"}})[0], 409)
+
+    def test_generated_bank_and_objective_binding(self):
+        exposed = set()
+        prior = []
+        latest_families = []
+        for _ in range(12):
+            items = exam_bank.freeze("math", latest_families, prior, exposed)
+            self.assertFalse(exposed & {i["fingerprint"] for i in items})
+            exposed.update(i["fingerprint"] for i in items)
+            latest_families = [i["family"] for i in items]
+        chain = {"name": "链式法则"}
+        items = exam_bank.freeze("math", [], [], exposed, node=chain)
+        self.assertEqual({i["family"] for i in items}, {"chain"})
+        self.assertEqual(len(exam_bank.freeze("math", [], [], size=6)), 6)
+        self.assertEqual(exam_bank.eligible_tracks({"name": "英语写作"}), [])
+
+    def test_expired_paper_uses_last_saved_answers(self):
+        with TemporaryDirectory() as root, running(root, WebModel()) as call:
+            scope, _ = create(call)
+            target = {**scope, "node_code": "n01"}
+            prepared = expect(call, "exam/prepare", {**target, "track": "math", "duration_minutes": 10})["paper"]
+            identity = {"paper_id": prepared["id"]}
+            p = expect(call, "exam/start", identity)["paper"]
+            item_id = p["items"][0]["id"]
+            save = {**identity, "revision": p["revision"], "answers": [{"id": item_id, "answer": "12"}]}
+            saved = expect(call, "exam/save", save)["paper"]
+            with closing(Store(Path(root) / "alpha")) as st, st.operation(), transaction(st.main, immediate=True):
+                st.main.execute("UPDATE exam_paper SET started_at=? WHERE id=?", ("2020-01-01T00:00:00+00:00", p["id"]))
+            submission = {**save, "revision": saved["revision"], "answers": [{"id": item_id, "answer": "99"}]}
+            expect(call, "exam/save", submission, 409)
+            scored = expect(call, "exam/submit", {**submission, "independent": True})["paper"]
+            self.assertEqual(scored["score"]["items"][0]["answer"], "12")

@@ -92,7 +92,7 @@ def public_entry(entry, check):
             "publisher": entry["publisher"], "language": entry["language"],
             "title": check.get("title", entry["title_match"]).split(" | ")[0],
             "verified_at": check.get("verified_at"), "level": check.get("level") if current(check) else "expired",
-            "url": entry["url"] if available else None, "duration": None, "embeddable": False}
+            "recall_prompt": entry["recall_prompt"], "url": entry["url"] if available else None, "duration": None, "embeddable": False}
 
 
 def matches(entry, node):

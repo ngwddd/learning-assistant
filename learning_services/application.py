@@ -6,6 +6,7 @@ from pathlib import Path
 from domain_constants import TASK_KINDS
 from errors import ToolError
 from learning_policy import has_observation
+from learning_core.activities import REMEDIES
 from learning_core.goals import confirm_goal, open_goal
 from learning_core.plans import get_learning_state, publish_plan
 from learning_core.practice import check_task_session, record_feedback, start_day, submit_attempt
@@ -18,6 +19,7 @@ from learning_contracts.operations import operation_inputs
 from learning_contracts.validation import check_arguments, input_schema
 from . import course, ongoing, library, planning, intake, studio
 from learning_ai import gateway, prompts
+from learning_ai.provider import network_status
 from storage import model_records as records
 from learning_contracts.results import public_result
 from learning_contracts.generation import INPUTS as _EXTRAS
@@ -66,6 +68,8 @@ class Application:
             raise ToolError("E_NOTFOUND", "接口不存在")
         check_arguments(args, schema)
         if route == "library/extract":
+            with self.store() as store:
+                studio.guard(store, route)
             return 200, intake.extract(args)
         activity_view = route == "learning/lesson" and args.get("activity", {}).get("action") == "view"
         if route not in _WRITE or activity_view:
@@ -83,14 +87,23 @@ class Application:
                 studio.media(store, 'media/list', args)
             checked = studio.video.inspect_resource(args['resource_id'])
             return self._commit(route, key, digest, lambda store: studio.media(store, route, args, checked))
-        if route in _MODEL_ROUTES:
+        if route == "exam/start":
+            # The same cross-process lease covers provider work and exam activation.
+            with workspace_lock(self.model_lock, timeout=0, model=True):
+                if network_status()["past_deadline"]:
+                    raise ToolError("E_MODEL_BUSY", "模型请求仍在结束，请稍后开始测评")
+                return self._commit(route, key, digest, lambda store: self._mutate(store, route, args))
+        recall = route == "learning/lesson" and args.get("activity", {}).get("action") == "recall"
+        if route in _MODEL_ROUTES or recall and self.provider is not None:
             # The operation lock spans inference. The learning database lock does not.
             with workspace_lock(self.model_lock, timeout=0, model=True):
                 with self.store() as store:
                     cached = self._cached(store, route, key, digest)
                     if cached is not None:
                         return cached
-                if route in ongoing.MODEL:
+                if recall:
+                    finalize = self._guided_recall(args)
+                elif route in ongoing.MODEL:
                     finalize = ongoing.prepare_model(self, route, args)
                 elif route in course.MODEL:
                     finalize = course.prepare_model(self, route, args)
@@ -98,6 +111,32 @@ class Application:
                     finalize = self.generate(args) if route == "plans/generate" else self.evaluate(args)
                 return self._commit(route, key, digest, finalize)
         return self._commit(route, key, digest, lambda store: self._mutate(store, route, args))
+
+    def _guided_recall(self, args):
+        command = args["activity"]
+        with self.store() as store:
+            current = get_lesson(store, {**args, "activity": {"action": "view"}})["activity"]
+            if current["revision"] != command["revision"] or "recall" not in current["allowed_actions"]:
+                raise ToolError("E_CONFLICT", "请重新打开当前学习步骤")
+        answer = command.get("answer", "").strip()
+        diagnosis = None
+        if answer:
+            schema = input_schema({
+                "category": {"enum": ["ready", *REMEDIES]},
+                "quote": {"type": "string", "maxLength": 100},
+            }, ["category", "quote"], allow_extensions=False)
+            try:
+                value, _ = self._model("guided_recall",
+                                    "仅判断回忆缺漏。quote 只能逐字引用学生的一段话。禁止输出答案、解题步骤和命令。",
+                                    {"objective": current["objective"], "student_recall": answer}, schema, 180)
+                if value["category"] != "ready":
+                    quote = value["quote"].strip()
+                    diagnosis = {"category": value["category"], "quote": quote if quote in answer else ""}
+            except ToolError as error:
+                if error.code not in ("E_MODEL_OUTPUT", "E_MODEL_CONFIG", "E_MODEL_TIMEOUT", "E_MODEL_BUDGET",
+                                       "E_BUDGET", "E_MODEL_UPSTREAM"):
+                    raise
+        return lambda store: get_lesson(store, args, diagnosis=diagnosis)
 
     @staticmethod
     def _cached(store, route, key, digest):
@@ -149,7 +188,11 @@ class Application:
         if route == "learning/submit":
             check_task_session(store, args["task_id"], args["session_id"])
             return submit_attempt(store, args)
-        return _SERVICES[route][1](store, args)
+        result = _SERVICES[route][1](store, args)
+        if route == "learning/lesson" and result.get("activity", {}).get("kind") == "independent_test":
+            assessment = studio.exam(store, "exam/state", {field: args[field] for field in ("session_id", "node_code")})
+            result["activity"]["assessment_tracks"] = assessment["node_tracks"]
+        return result
 
     def _model(self, task, instructions, context, schema, output_tokens):
         return gateway.generate(self.store, self.provider, task, instructions, context, schema, output_tokens,

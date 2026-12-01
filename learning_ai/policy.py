@@ -9,7 +9,7 @@ from errors import ToolError
 from . import prompts
 
 ACTIONS = {
-    "intent": "classify", "knowledge_answer": "answer_or_explore", "domain_profile": "suggest_profile",
+    "guided_recall": "diagnose_recall", "intent": "classify", "knowledge_answer": "answer_or_explore", "domain_profile": "suggest_profile",
     "course_plan": "propose_plan", "replan_segment": "propose_revision", "practice_question": "draft_question",
     "practice_alignment": "check_alignment", "answer_review": "review_submission",
     "method_lesson": "teach", "method_review": "review_method", "research_compare": "compare_sources",

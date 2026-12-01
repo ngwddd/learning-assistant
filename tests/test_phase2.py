@@ -48,6 +48,8 @@ class WebModel(FixtureModel):
             return Generation(value, "fixture", 100, 180)
         if on_request:
             on_request()
+        if task == "guided_recall":
+            return Generation({"category": "ready", "quote": ""}, "fixture", 50, 20)
         if task == "answer_review":
             value = {"verdict": "ok", "reason": "逐项核对分类和分项计算过程"}
         elif task == "practice_alignment":
