@@ -176,7 +176,7 @@ def backup(workspace, destination):
     return result
 
 
-def restore(archive_path, destination):
+def restore(archive_path, destination, *, expected_sha256=None, require_manifest=False, verification=None):
     """Restore to a new model-disabled workspace, leaving existing workspaces untouched."""
     destination = Path(destination).absolute()
     archive_path = Path(archive_path)
@@ -190,30 +190,40 @@ def restore(archive_path, destination):
         seen = {}
         manifest = None
         inventory = {}
-        with gzip.open(archive_path, "rb") as compressed, tarfile.open(
-                fileobj=BoundedTarStream(compressed), mode="r|") as archive:
-            for index, member in enumerate(archive, 1):
-                total_bytes += member.size
-                if index > MAX_ARCHIVE_FILES or member.size < 0 or total_bytes > MAX_ARCHIVE_BYTES:
-                    raise ValueError("Workspace archive exceeds the extraction limits")
-                if not member.isfile():
-                    raise ValueError("Invalid workspace archive entry")
-                if member.name == MANIFEST:
-                    if manifest is not None or member.size > MAX_MANIFEST_BYTES:
-                        raise ValueError("Duplicate or oversized workspace manifest")
-                    with archive.extractfile(member) as source:
-                        manifest = source.read()
-                    continue
-                parts = portable_parts(member.name, seen)
-                target = staging.joinpath(*parts)
-                target.parent.mkdir(parents=True, exist_ok=True)
-                with archive.extractfile(member) as source, target.open("xb") as output:
-                    target.chmod(0o600)
-                    reader = DigestReader(source)
-                    shutil.copyfileobj(reader, output)
-                    inventory[member.name] = reader.metadata()
+        with archive_path.open("rb") as raw:
+            digest = sha256()
+            for chunk in iter(lambda: raw.read(1024 * 1024), b""):
+                digest.update(chunk)
+            archive_sha256 = digest.hexdigest()
+            if expected_sha256 is not None and archive_sha256 != expected_sha256.lower():
+                raise ValueError("Archive does not match the external SHA-256")
+            raw.seek(0)
+            with gzip.GzipFile(fileobj=raw, mode="rb") as compressed, tarfile.open(
+                    fileobj=BoundedTarStream(compressed), mode="r|") as archive:
+                for index, member in enumerate(archive, 1):
+                    total_bytes += member.size
+                    if index > MAX_ARCHIVE_FILES or member.size < 0 or total_bytes > MAX_ARCHIVE_BYTES:
+                        raise ValueError("Workspace archive exceeds the extraction limits")
+                    if not member.isfile():
+                        raise ValueError("Invalid workspace archive entry")
+                    if member.name == MANIFEST:
+                        if manifest is not None or member.size > MAX_MANIFEST_BYTES:
+                            raise ValueError("Duplicate or oversized workspace manifest")
+                        with archive.extractfile(member) as source:
+                            manifest = source.read()
+                        continue
+                    parts = portable_parts(member.name, seen)
+                    target = staging.joinpath(*parts)
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    with archive.extractfile(member) as source, target.open("xb") as output:
+                        target.chmod(0o600)
+                        reader = DigestReader(source)
+                        shutil.copyfileobj(reader, output)
+                        inventory[member.name] = reader.metadata()
         if manifest is not None:
             _check_manifest(manifest, inventory)
+        elif require_manifest:
+            raise ValueError("Manifest required by the selected restore mode")
         for name, scope in zip(DATABASES, ("main", "tpl")):
             path = staging / "data" / name
             if f"data/{name}" not in inventory:
@@ -232,6 +242,10 @@ def restore(archive_path, destination):
             if destination.exists() or destination.is_symlink():
                 raise FileExistsError("Restore destination already exists")
             staging.rename(destination)
+    if verification is not None:
+        verification.update(integrity="manifest_verified" if manifest is not None else "legacy_structure_verified",
+                            source="external_digest_matched" if expected_sha256 is not None else "unverified",
+                            sha256=archive_sha256)
     return destination
 
 
@@ -239,8 +253,13 @@ def restore_main(argv=None):
     parser = argparse.ArgumentParser(description=restore.__doc__)
     parser.add_argument("archive")
     parser.add_argument("destination")
+    parser.add_argument("--sha256", help="Expected archive digest from an independent trusted record")
+    parser.add_argument("--require-manifest", action="store_true", help="Require the current manifest format")
     args = parser.parse_args(argv)
-    print(restore(args.archive, args.destination))
+    verification = {}
+    target = restore(args.archive, args.destination, expected_sha256=args.sha256,
+                     require_manifest=args.require_manifest, verification=verification)
+    print(json.dumps({"destination": str(target), **verification}, ensure_ascii=False))
     return 0
 
 

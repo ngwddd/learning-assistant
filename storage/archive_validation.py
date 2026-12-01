@@ -10,7 +10,7 @@ from problem_identity import fingerprint
 from storage.common import content_digest
 
 
-EVIDENCE_EVENTS = {"node_activity", "video_activity", "video_check", "course_recall_alignment"}
+EVIDENCE_EVENTS = {"node_activity", "video_activity", "video_check", "course_recall_alignment", "lesson_view", "knowledge_contact"}
 
 
 def _node(paths, node_paths, sid, path_id, code):
@@ -183,13 +183,19 @@ def check_learning_event(conn, sid, kind, body, paths, node_paths, path_versions
     identity = _node(paths, node_paths, sid, path_id, code)
     if identity is None:
         raise ValueError("快照活动或证据缺少有效能力点和课程路径")
+    if kind in ("lesson_view", "knowledge_contact"):
+        if kind == "knowledge_contact" and not conn.execute(
+                "SELECT 1 FROM memory_content WHERE item_id=? AND revision=?",
+                (body.get("card_id"), body.get("card_revision"))).fetchone():
+            raise ValueError("快照的知识接触缺少有效记忆卡修订")
+        return
     if kind == "node_activity":
         _check_activity(body, sid, node_paths[path_id], attempts)
         if body["path_version"] != path_versions[path_id]:
             raise ValueError("快照节点活动与课程版本不一致")
     elif kind == "course_recall_alignment":
         _check_recall_alignment(conn, body, identity)
-    elif (not _string(body.get("resource_id")) or body.get("action") not in ("skip", "watched", "recall")
+    elif (not _string(body.get("resource_id")) or body.get("action") not in ("skip", "watched", "recall", "opened")
           or (body["action"] == "recall" and not _string(body.get("answer"))) or _timestamp(body.get("at")) is None):
         raise ValueError("快照影音活动的时间或证据无效")
 

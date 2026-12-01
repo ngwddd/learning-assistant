@@ -101,6 +101,8 @@ class IndependentEvidenceTest(TestCase):
         objective = content_digest(node_identity(node))
 
         class Fixture:
+            def goal_get(self, _sid):
+                return {"terminal": "physics"}
             def path_active(self, _sid):
                 return None
             def path_objective_history(self, _sid):
@@ -129,7 +131,8 @@ class IndependentEvidenceTest(TestCase):
             self.assertEqual(status["evidence_details"]["I"]["state"], "partial")
             self.assertIsNone(status["evidence_vector"]["U"])
             distinct = row("e", "解释速度和速率", family="concept", when="2026-01-02T11:00:00", kind="explain")
-            statuses = [(first, "ok"), (distinct, "ok")]
+            statuses = [(first, "ok"), (distinct, "ok"),
+                        (row("g", "绘制受力图并求合力", family="force", when="2026-01-02T11:00:00"), "ok")]
             status = subject.mastery("sid", spec, evaluated=statuses)["x"]
             self.assertTrue(status["evidence_vector"]["U"])
             self.assertTrue(status["evidence_vector"]["I"])
@@ -141,3 +144,36 @@ class IndependentEvidenceTest(TestCase):
             status = subject.mastery("sid", spec, evaluated=[*statuses, (retest, "fail")])["x"]
             self.assertEqual(status["assessment_outcome"], "needs_practice")
             self.assertFalse(status["evidence_vector"]["I"])
+
+
+    def test_application_types_and_freshness_control_graduation_gap(self):
+        from problem_identity import objective_digest
+        from unittest.mock import Mock
+        from datetime import timedelta
+
+        node = {"code": "n", "name": "数学导数", "desc": "独立应用求导"}
+        spec = {"nodes": [node], "launch": {"teaching_mode": "guided"}}
+        recent = datetime(2026, 11, 28, 11).astimezone()
+        subject = LearningProgress()
+        subject.st = Mock()
+        subject.st.path_active.return_value = None
+        subject.st.path_objective_history.return_value = {"n": {objective_digest(node)}}
+        subject.st.goal_get.return_value = {"terminal": "数学", "constraints": {"required_mastery": "independent"}}
+        subject.st.mastery_contacts.return_value = {}
+        rows = [{"node_code": "n", "created_at": recent.isoformat(), "hint_level": 0,
+                 "task_id": str(i), "task_prompt": prompt, "task_kind": "explain", "evidence": "deterministic",
+                 "task_practice_role": "practice", "task_problem_context": {"problem_family": family}}
+                for i, (prompt, family) in enumerate((("求函数的导数", "derivative"), ("解释实验结果", "analysis")))]
+        with patch("learning_clock.current", return_value=recent):
+            mastery = subject.mastery("sid", spec, evaluated=[(row, "ok") for row in rows])
+            self.assertTrue(mastery["n"]["evidence_vector"]["U"])
+            self.assertIsNone(mastery["n"]["evidence_vector"]["I"])
+            for row in rows:
+                row["task_kind"] = "solve"
+            mastery = subject.mastery("sid", spec, evaluated=[(row, "ok") for row in rows])
+            self.assertEqual(subject.mastery_gaps("sid", spec, mastery), {})
+        with patch("learning_clock.current", return_value=recent + timedelta(days=61)):
+            mastery = subject.mastery("sid", spec, evaluated=[(row, "ok") for row in rows])
+            self.assertEqual(mastery["n"]["historical_mastery"], "independent")
+            self.assertTrue(mastery["n"]["revalidation_required"])
+            self.assertEqual(subject.mastery_gaps("sid", spec, mastery)["n"]["current"], "unassessed")

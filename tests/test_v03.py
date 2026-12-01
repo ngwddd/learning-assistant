@@ -44,6 +44,12 @@ class V03Tests(TestCase):
                "transfer":[1,2],"minutes":20,"cost_usd":0}
         other = {**row,"arm":"adaptive","topic":"b","retention":[2,2]}
         self.assertEqual(report(plan,[row,other],digest,now)["adaptive_minus_baseline"]["retention"],50)
+        plan["pairs"][0]["diagnostic"] = {"a": 40, "b": 65}
+        digest = freeze(plan)
+        metrics = report(plan,[row,other],digest,now)["adaptive_minus_baseline"]
+        self.assertEqual(metrics["baseline_retention_gap_pp"],25)
+        self.assertEqual(metrics["adjusted_retention_gain_pp"],25)
+        self.assertIsNone(metrics["time_to_mastery_seconds"])
         other["tested_at"]="2026-01-08T00:00:00Z"
         self.assertEqual(report(plan,[row,other],digest,now)["complete_pairs"],0)
 
@@ -114,3 +120,44 @@ class V03Tests(TestCase):
             report(plan, [{**row, "cost_usd": .03}], frozen, now, sealed=seal)
         with self.assertRaises(ValueError):
             report({**plan, "seed":"8"*32}, [row], frozen, now)
+
+    def test_restore_distinguishes_integrity_from_source_digest(self):
+        from hashlib import sha256
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            with closing(Store(root/"source")):
+                pass
+            archive = backup(root/"source", root/"archives")
+            with self.assertRaisesRegex(ValueError, "external SHA-256"):
+                restore(archive, root/"invalid", expected_sha256="0"*64)
+            self.assertFalse((root/"invalid").exists())
+            observed = {}
+            expected = sha256(archive.read_bytes()).hexdigest()
+            restore(archive, root/"verified", expected_sha256=expected,
+                    require_manifest=True, verification=observed)
+            self.assertEqual(observed, {"integrity": "manifest_verified",
+                                        "source": "external_digest_matched", "sha256": expected})
+
+    def test_platform_contacts_are_retained_for_node(self):
+        from tests.test_phase1_http import running
+        from tests.test_phase2 import WebModel, create, expect
+
+        with TemporaryDirectory() as root, running(root, WebModel()) as call:
+            scope, _ = create(call)
+            target = {**scope, "node_code": "n01"}
+            sid = scope["session_id"]
+            expect(call, "learning/lesson", target)
+            with closing(Store(Path(root)/"alpha")) as store, store.operation():
+                self.assertEqual(len(store.mastery_contacts(sid)["n01"]), 1)
+                active = store.path_active(sid)
+            expect(call, "media/record", {**target, "path_id": active["id"], "resource_id": "math-1",
+                   "action": "recall", "answer": "我的视频学习记录。"})
+            with closing(Store(Path(root)/"alpha")) as store, store.operation():
+                self.assertEqual(len(store.mastery_contacts(sid)["n01"]), 2)
+
+    def test_plain_derivative_paraphrases_share_structure(self):
+        from problem_identity import structure_fingerprint
+        self.assertEqual(structure_fingerprint("求该函数的导数"),
+                         structure_fingerprint("计算该函数的瞬时变化率"))
+        self.assertNotEqual(structure_fingerprint("求该函数的导数"),
+                            structure_fingerprint("求该函数的定积分"))

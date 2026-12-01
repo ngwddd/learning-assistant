@@ -21,7 +21,7 @@ ROUTES = {
     "exam/appeal": ({**PAPER, "item_id": ID, "reason": TEXT}, [*PAPER, "item_id", "reason"]),
     "media/list": (TARGET, list(TARGET)),
     "media/check": ({**TARGET, "resource_id": ID}, [*TARGET, "resource_id"]),
-    "media/record": ({**TARGET, "path_id": ID, "resource_id": ID, "action": {"enum": ["recall", "skip", "watched"]},
+    "media/record": ({**TARGET, "path_id": ID, "resource_id": ID, "action": {"enum": ["recall", "skip", "watched", "opened"]},
                       "answer": TEXT, "activity_revision": ID}, [*TARGET, "path_id", "resource_id", "action"]),
 }
 READ_ONLY = {"exam/state", "media/list"}
