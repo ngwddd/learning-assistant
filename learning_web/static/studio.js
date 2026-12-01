@@ -1,16 +1,26 @@
 "use strict";
 
 async function examDesk(sid, code, initial) {
-  const data = initial?.paper && ["prepared", "active"].includes(initial.paper.status) ? initial :
-    {...await api("exam/state", {session_id: sid, node_code: code}), ...(initial ? {paper: initial.paper} : {})};
+  const active = initial?.paper && ["prepared", "active"].includes(initial.paper.status);
+  const data = active ? initial :
+    {...await api("exam/state", {session_id: sid, node_code: code, include_choices: true}),
+      ...(initial ? {paper: initial.paper} : {})};
   const p = data.paper;
   show("独立专项测评");
   const change = async (action, args) => examDesk(sid, code, await api("exam/" + action, args));
+  const abort = async current => {
+    await api("exam/abort", {paper_id: current.id, revision: current.revision});
+    await openCourse(current.session_id);
+  };
   if (!p || ["aborted", "scored"].includes(p.status)) {
     if (p?.status === "scored") {
-      result.append(node("h3", p.score.correct + " / " + p.score.possible),
+      const score = p.score;
+      result.append(node("h3", score.possible ? score.correct + " / " + score.possible : "本卷全部题目已作废 · 证据不足"),
         node("p", p.independent ? "自报独立完成" : "已使用外部帮助"));
-      for (const item of p.score.items) {
+      if (p.original_score) {
+        result.append(node("p", "作废前按原判分规则计 " + p.original_score.correct + " / " + p.original_score.possible));
+      }
+      for (const item of score.items) {
         const box = section(item.prompt);
         box.append(node("p", "你的答案：" + (item.answer || "未答") + " · 参考：" + item.reference),
           node("p", item.mark + " · " + item.rubric));
@@ -20,94 +30,249 @@ async function examDesk(sid, code, initial) {
         actions(box, button("提交复核申请", () => change("appeal", {paper_id: p.id, item_id: item.id, reason: reason.value})));
         result.append(box);
       }
-      for (const r of p.reviews) result.append(node("p", r.action + " · " + r.reason));
+      for (const review of p.reviews) {
+        const source = review.policy_version ? " · 规则 " + review.policy_version + " · " + review.approved_by : "";
+        result.append(node("p", review.action + " · " + review.reason + source));
+      }
     }
-    const size = node("select");
-    size.add(new Option("三题专项", "3"));
-    size.add(new Option("六题模拟", "6"));
-    const clock = node("select");
-    for (const [label, value] of [["不限时", "0"], ["10 分钟", "10"], ["20 分钟", "20"]]) {
-      clock.add(new Option(label, value));
-    }
-    const paperOptions = () => ({size: Number(size.value), duration_minutes: Number(clock.value)});
-    const sizeLabel = node("label", "专项题量");
-    sizeLabel.append(size);
-    const clockLabel = node("label", "作答时限");
-    clockLabel.append(clock);
-    result.append(sizeLabel, clockLabel);
-    for (const track of data.node_tracks) {
-      actions(result, button("测评当前知识点 · " + data.tracks[track],
-        () => change("prepare", {session_id: sid, node_code: code, track, purpose: "node", duration_minutes: Number(clock.value)}), true));
-    }
-    result.append(node("p", "额外专项独立记录成绩。"));
-    for (const [track, label] of Object.entries(data.tracks)) {
-      actions(result, button(label, () => change("prepare", {session_id: sid, node_code: code, track, ...paperOptions()})));
-    }
+    examChoices(sid, code, data, change);
     actions(result, button("返回课程与讲解", () => openCourse(sid)));
     return;
   }
   result.append(node("p", (p.purpose === "node" ? "当前知识点" : "额外专项") + " · " + data.tracks[p.track] + " · " + p.objectives.join("、")));
   if (p.status === "prepared") {
-    result.append(node("p", "开始后暂停工作区辅导。请保存进度。限时卷到期后只核对已保存答案。"));
-    actions(result, button("开始作答", () => change("start", {paper_id: p.id}), true));
-  } else {
-    result.append(node("p", "开始时间 " + new Date(p.started_at).toLocaleString()));
-    if (p.deadline) {
-      const countdown = node("p");
-      result.append(countdown);
-      const tick = () => {
-        if (!countdown.isConnected) return;
-        const seconds = Math.max(0, Math.ceil((Date.parse(p.deadline) - Date.now()) / 1000));
-        countdown.textContent = seconds ? "剩余 " + Math.floor(seconds / 60) + " 分 " + seconds % 60 + " 秒" :
-          "时间已到。交卷时将核对已保存的答案。";
-        if (seconds) setTimeout(tick, 1000);
-      };
-      tick();
-    }
-    const inputs = p.items.map(item => {
-      const label = node("label", item.prompt);
-      const input = node("input");
-      input.value = item.answer;
-      input.maxLength = 500;
-      label.append(input);
-      result.append(label);
-      return [item.id, input];
-    });
-    const attempt = () => ({paper_id: p.id, revision: p.revision,
-      answers: inputs.map(([id, input]) => ({id, answer: input.value}))});
-    const independent = node("input");
-    independent.type = "checkbox";
-    const statement = node("label", "我独立完成了本卷（自报）");
-    statement.prepend(independent);
-    result.append(statement);
-    const saved = node("p", "编辑后自动保存", "line-note");
-    result.append(saved);
-    let timer;
-    let saving = Promise.resolve();
-    const persist = () => {
-      clearTimeout(timer);
-      saving = saving.catch(() => {}).then(async () => {
-        if (!saved.isConnected) return;
-        const body = attempt();
-        const reply = await api("exam/save", body);
-        p.revision = reply.paper.revision;
-        saved.textContent = "草稿已保存";
-      });
-      return saving;
-    };
-    for (const [, input] of inputs) input.addEventListener("input", () => {
-      saved.textContent = "正在保存…";
-      clearTimeout(timer);
-      timer = setTimeout(() => persist().catch(error => { saved.textContent = error.message; }), 250);
-    });
-    actions(result, button("保存草稿", persist),
-      button("交卷并查看复盘", async () => { clearTimeout(timer); await saving.catch(() => {}); await change("submit", {...attempt(), independent: independent.checked}); }, true));
+    result.append(node("p", "开始后暂停工作区辅导。限时卷到期后只核对已保存答案。"));
+    actions(result, button("开始作答", () => change("start", {paper_id: p.id}), true),
+      button("中止此卷并返回课程", async () => {
+        if (window.confirm("中止后这份试卷将关闭。继续吗？")) await abort(p);
+      }));
+    return;
   }
-  actions(result, button("中止此卷并返回课程", async () => {
-    if (!window.confirm("中止后这份试卷将关闭。继续吗？")) return;
-    await api("exam/abort", {paper_id: p.id, revision: p.revision});
-    await openCourse(p.session_id);
-  }));
+  activeExam(sid, code, data, change, abort);
+}
+
+function examChoices(sid, code, data, change) {
+  const clock = node("select");
+  for (const [label, value] of [["不限时", "0"], ["10 分钟", "10"], ["20 分钟", "20"]]) {
+    clock.add(new Option(label, value));
+  }
+  const clockLabel = node("label", "作答时限");
+  clockLabel.append(clock);
+  result.append(clockLabel);
+  for (const [track, label] of Object.entries(data.tracks)) {
+    const choices = data.choices[track];
+    const options = [];
+    for (const [purpose, title] of [["node", "当前知识点"], ["specialty", "专项"]]) {
+      for (const size of choices[purpose]) {
+        options.push(button(title + " · " + label + " · " + size + " 题",
+          () => change("prepare", {session_id: sid, node_code: code, track, purpose, size,
+            duration_minutes: Number(clock.value)}), purpose === "node"));
+      }
+    }
+    if (options.length) actions(result, ...options);
+    else result.append(node("p", label + " · 未曝光题目不足", "line-note"));
+  }
+}
+
+function activeExam(sid, code, data, change, abort) {
+  const p = data.paper;
+  const workspace = state.workspace;
+  const clock = node("p");
+  const feedback = node("p", "已加载服务器草稿", "line-note");
+  feedback.setAttribute("role", "status");
+  result.append(clock);
+  const inputs = p.items.map(item => {
+    const label = node("label", item.prompt);
+    const input = node("input");
+    input.value = item.answer;
+    input.maxLength = 500;
+    label.append(input);
+    result.append(label);
+    return [item.id, input];
+  });
+  const independent = node("input");
+  independent.type = "checkbox";
+  const statement = node("label", "我独立完成了本卷（自报）");
+  statement.prepend(independent);
+  result.append(statement, feedback);
+
+  let revision = p.revision;
+  let saved = p.items.map(({id, answer}) => ({id, answer}));
+  let lastServerTime = 0;
+  let sampledAt = 0;
+  let sampledWallClock = 0;
+  let expired = false;
+  let finalizing = false;
+  let dirtyTimer;
+  let queue = Promise.resolve();
+
+  const current = () => feedback.isConnected && state.workspace === workspace;
+  const draft = () => inputs.map(([id, input]) => ({id, answer: input.value}));
+  const sameAnswers = (left, right) =>
+    left.length === right.length && left.every((answer, i) => answer.id === right[i].id && answer.answer === right[i].answer);
+  const warnOnReload = event => {
+    if (current() && !sameAnswers(draft(), saved)) {
+      event.preventDefault();
+      event.returnValue = "";
+    }
+  };
+  const updateReloadWarning = () => {
+    if (sameAnswers(draft(), saved)) window.removeEventListener("beforeunload", warnOnReload);
+    else window.addEventListener("beforeunload", warnOnReload);
+  };
+  const observer = new MutationObserver(() => {
+    if (current()) return;
+    window.removeEventListener("beforeunload", warnOnReload);
+    clearTimeout(dirtyTimer);
+    observer.disconnect();
+  });
+  observer.observe(result, {childList: true});
+  const syncClock = snapshot => {
+    if (!p.deadline) return;
+    lastServerTime = Date.parse(snapshot.server_time);
+    sampledAt = performance.now();
+    sampledWallClock = Date.now();
+    expired ||= snapshot.expired;
+  };
+  const remaining = () => {
+    if (!p.deadline) return Infinity;
+    const elapsed = Math.max(performance.now() - sampledAt, Date.now() - sampledWallClock);
+    return Date.parse(p.deadline) - lastServerTime - elapsed;
+  };
+  syncClock(p);
+  const lockFields = () => {
+    for (const [, input] of inputs) input.readOnly = finalizing || expired;
+    independent.disabled = finalizing;
+  };
+  const tick = () => {
+    if (!current()) return;
+    const seconds = Math.ceil(remaining() / 1000);
+    if (seconds <= 0 || expired) {
+      expired = true;
+      clock.textContent = "时间已到。请检查服务器保存的答案后交卷。";
+      lockFields();
+    } else {
+      clock.textContent = Number.isFinite(seconds) ?
+        "剩余 " + Math.floor(seconds / 60) + " 分 " + seconds % 60 + " 秒" :
+        "开始时间 " + new Date(p.started_at).toLocaleString();
+      if (p.deadline) setTimeout(tick, 250);
+    }
+  };
+  function failed(error) {
+    if (current()) feedback.textContent = "尚未确认保存 · " + error.message + "。可重试或核对服务器草稿。";
+  }
+  function flush() {
+    clearTimeout(dirtyTimer);
+    const operation = queue.catch(() => {}).then(async () => {
+      if (!current()) return;
+      if (expired || remaining() <= 0) throw new Error("已到作答截止时间");
+      const answers = draft();
+      if (sameAnswers(answers, saved)) return;
+      feedback.textContent = "正在保存…";
+      const {paper} = await api("exam/save", {paper_id: p.id, revision, answers});
+      if (paper.status !== "active" || !sameAnswers(answers, paper.items)) {
+        throw new Error("服务器草稿已变更，请先核对");
+      }
+      revision = paper.revision;
+      saved = answers;
+      updateReloadWarning();
+      syncClock(paper);
+      feedback.textContent = sameAnswers(draft(), saved) ? "草稿已保存" : "有新修改尚未保存";
+    });
+    queue = operation;
+    return operation;
+  }
+  for (const [, input] of inputs) input.addEventListener("input", () => {
+    if (finalizing || expired) return;
+    clearTimeout(dirtyTimer);
+    feedback.textContent = "有新修改尚未保存";
+    updateReloadWarning();
+    // Near the deadline avoid waiting for another full debounce interval.
+    dirtyTimer = setTimeout(() => flush().catch(failed), remaining() <= 1000 ? 0 : 250);
+  });
+  const readServer = () => api("exam/state", {paper_id: p.id});
+  const reconcile = async () => {
+    const local = draft();
+    const {paper} = await readServer();
+    if (paper.status !== "active" || !sameAnswers(local, paper.items)) {
+      if (paper.status === "active" && !sameAnswers(local, saved) &&
+          !window.confirm("当前页有未保存内容。确认改用服务器草稿？")) return;
+      await examDesk(sid, code, {...data, paper});
+      return;
+    }
+    revision = paper.revision;
+    saved = local;
+    updateReloadWarning();
+    syncClock(paper);
+    feedback.textContent = "草稿已与服务器同步";
+  };
+  const finish = async submit => {
+    if (finalizing) return;
+    if (!submit && !window.confirm("中止后这份试卷将关闭。继续吗？")) return;
+    finalizing = true;
+    lockFields();
+    clearTimeout(dirtyTimer);
+    try {
+      if (submit && !expired && remaining() > 0) {
+        // Flush a final edit and propagate any error before attempting submission.
+        await flush();
+      } else {
+        try {
+          await queue;
+        } catch (error) {
+          failed(error);
+          if (!submit) throw error;
+        }
+      }
+      if (!current()) return;
+      if (!submit) {
+        await abort({id: p.id, revision, session_id: p.session_id});
+      } else if (expired || remaining() <= 0) {
+        const {paper} = await readServer();
+        if (paper.status !== "active") return examDesk(sid, code, {...data, paper});
+        const count = paper.items.filter(item => item.answer.trim()).length;
+        if (window.confirm("服务器最后保存的版本已作答 " + count + " 题。确认用此版本交卷？")) {
+          await change("submit", {paper_id: p.id, revision: paper.revision, answers: [],
+            use_saved: true, independent: independent.checked});
+        }
+      } else {
+        await change("submit", {paper_id: p.id, revision, answers: draft(),
+          use_saved: false, independent: independent.checked});
+      }
+    } catch (error) {
+      failed(error);
+      // A request can cross the deadline or commit before losing the connection.
+      // Keep local inputs visible and let the learner inspect the server copy.
+      try {
+        const {paper} = await readServer();
+        if (paper.status !== "active") return examDesk(sid, code, {...data, paper});
+        syncClock(paper);
+      } catch (recoveryError) {
+        failed(recoveryError);
+      }
+    } finally {
+      finalizing = false;
+      if (current()) lockFields();
+    }
+  };
+  actions(result,
+    button("保存草稿", async () => { if (!finalizing) await flush().catch(failed); }),
+    button("核对服务器草稿", async () => {
+      if (finalizing) return;
+      finalizing = true;
+      lockFields();
+      clearTimeout(dirtyTimer);
+      try {
+        await queue.catch(failed);
+        await reconcile();
+      } finally {
+        finalizing = false;
+        if (current()) lockFields();
+      }
+    }),
+    button("交卷并查看复盘", () => finish(true), true),
+    button("中止此卷并返回课程", () => finish(false)));
+  tick();
 }
 
 async function mediaDesk(sid, code, loaded, activityRevision) {
@@ -127,6 +292,7 @@ async function mediaDesk(sid, code, loaded, activityRevision) {
       return linked ? nodeActivity(sid, code) : mediaDesk(sid, code, saved, activityRevision);
     };
     if (e.url) {
+      box.append(node("p", e.content_level === "content_verified" ? "片段字幕已核对" : "资源链接已核对", "line-note"));
       const link = node("a", "在发布方网站观看");
       link.href = e.url;
       link.target = "_blank";

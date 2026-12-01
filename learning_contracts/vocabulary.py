@@ -19,3 +19,14 @@ METHODS = {
 LEVELS = ("unknown", "beginner", "intermediate", "expert")
 RELATIONS = ("followup", "explanation", "prerequisite", "counterexample", "application")
 KINDS = {"front_back", "cloze", "bidirectional", "open", "strict"}
+
+# The release owns these instructions. A subject selects teaching emphasis, never permissions.
+TEACHING_FOCUS = {
+    "mathematics": "核对定义域、关键推导和反例。要求说明步骤适用的条件。",
+    "science": "区分观察、假设和推论。核对量纲、单位、控制变量及测量不确定性。",
+    "language": "核对表达在具体语境里的意义和自然程度。把可接受变体与错误分开。",
+    "programming": "用真实运行记录及边界测试核对代码。清楚区分推断和已运行的结果。",
+    "writing": "核对主张、证据和推理衔接。依据明确的评分标准给出可操作的修改建议。",
+    "running": "只比较已完成的活动观察与自报恢复。不能由答题结果推定身体表现或建议加量。",
+    "general": "按当前目标和已有证据选择方法，明确写出证据限制。",
+}

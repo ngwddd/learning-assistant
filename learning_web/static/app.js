@@ -312,6 +312,7 @@ async function nodeActivity(sid, code, command = {action: "view"}) {
   if (!response.activity) throw new Error("此节点还没有讲解，请先在课程中补充。");
   const step = response.activity;
   show(step.objective);
+  if (step.guidance_source === "local") result.append(node("p", "本地引导 · 已保留这次回忆", "line-note"));
   result.append(node("p", step.instruction, "answer"),
     node("p", "约 " + step.estimated_minutes + " 分钟 · 辅助 L" + step.assistance, "line-note"));
   if (step.kind === "text_lesson") {

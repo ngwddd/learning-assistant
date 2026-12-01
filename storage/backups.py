@@ -7,6 +7,7 @@ import sqlite3
 import uuid
 from contextlib import closing
 from tempfile import TemporaryDirectory
+from storage.archive_validation import EVIDENCE_EVENTS, check_exam_records, check_learning_event, check_model_ledger, check_task_objectives
 from storage.common import content_digest
 from storage.schema import MAIN_DDL, TPL_DDL, WEB_MIGRATION, migrate_main, migrate_tpl
 from pathlib import Path
@@ -125,6 +126,9 @@ def _check_database(conn, required, reference=None):
         _check_main_references(conn)
         _check_phase4_references(conn)
         _check_knowledge_references(conn)
+        check_model_ledger(conn)
+        if 'exam_paper' in required:
+            check_exam_records(conn)
     queries = ("SELECT spec FROM path", "SELECT constraints FROM goal") if "path" in required else (
         "SELECT body FROM template",)
     for query in queries:
@@ -146,7 +150,6 @@ def validate_workspace_snapshot(conn, scope):
         if scope == "main" and "exam_paper" not in _tables(conn):
             required.discard("exam_paper")  # Portable archives predating 0.2.7.
         _check_database(conn, required, reference)
-
 
 def _has_material_revision(conn, ident, revision, digest):
     return conn.execute("SELECT 1 FROM learner_material_content WHERE material_id=? AND revision=? AND digest=?",
@@ -293,9 +296,10 @@ def _check_main_references(conn):
 
 
 def _check_event_references(conn):
-    paths, node_paths, historical_nodes, research_bindings = {}, {}, {}, []
-    for path_id, sid, encoded in conn.execute("SELECT id, session_id, spec FROM path"):
+    paths, node_paths, historical_nodes, research_bindings, path_versions = {}, {}, {}, [], {}
+    for path_id, sid, encoded, version in conn.execute("SELECT id, session_id, spec, version FROM path"):
         spec = _reference_object(encoded, "学习路径")
+        path_versions[path_id] = version
         paths[path_id] = (sid, {band["code"] for band in spec.get("bands", [])
                                 if isinstance(band, dict) and isinstance(band.get("code"), str)})
         if basis := spec.get("launch", {}).get("domain_research_basis"):
@@ -307,6 +311,7 @@ def _check_event_references(conn):
     attempts = {attempt_id: (sid, task_id, node) for attempt_id, sid, task_id, node in conn.execute(
         "SELECT a.id, a.session_id, a.task_id, t.node_code FROM attempt a JOIN task t ON a.task_id=t.id"
     )}
+    check_task_objectives(conn, paths, node_paths)
     for path_id, sid in conn.execute("SELECT path_id, session_id FROM manual_pass WHERE path_id<>''"):
         _require_owned(paths, path_id, sid, "人工放行的学习路径")
     artifacts = {aid: (sid, sha) for aid, sid, sha in conn.execute(
@@ -315,7 +320,8 @@ def _check_event_references(conn):
     events = {eid: (sid, kind, _reference_object(body, kind)) for eid, sid, kind, body in conn.execute(
         "SELECT id, session_id, kind, body FROM eval WHERE kind IN "
         "('checkpoint','checkpoint_review','judgment_revision','graduation','lesson','lesson_completed','term_review',"
-        "'node_method','method_step','method_review','domain_profile','domain_lab','domain_research','historical_recheck')"
+        "'node_method','method_step','method_review','domain_profile','domain_lab','domain_research','historical_recheck',"
+        "'node_activity','video_activity','video_check','course_recall_alignment')"
     )}
     for sid, basis in research_bindings:
         _check_research_binding(events, sid, basis)
@@ -355,6 +361,8 @@ def _check_event_references(conn):
                     raise ValueError("历史复核与原阶段检查不一致")
                 for attempt in body.get("attempt_ids", []):
                     _require_owned(attempts, attempt, sid, "历史复核的作答")
+        elif kind in EVIDENCE_EVENTS:
+            check_learning_event(conn, sid, kind, body, paths, node_paths, path_versions, attempts)
         elif kind == "graduation":
             if body.get("basis") is not None:
                 _check_graduation_basis(body["basis"], sid, paths, attempts, events)

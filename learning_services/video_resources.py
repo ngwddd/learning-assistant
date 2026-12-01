@@ -1,6 +1,7 @@
 """Curated external video lessons; only metadata pages are requested, never media."""
 from datetime import datetime, timezone, timedelta
 from functools import lru_cache
+from hashlib import sha256
 from html.parser import HTMLParser
 from importlib.resources import files
 import json
@@ -11,6 +12,7 @@ from urllib.error import URLError
 from http.client import HTTPException
 
 from errors import ToolError
+from project_version import SERVER_VERSION
 
 HOSTS = {"ocw.mit.edu", "learningenglish.voanews.com"}
 
@@ -61,7 +63,7 @@ def inspect_resource(resource_id):
         raise ValueError("Unapproved catalog origin")
     result = {"verified_at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "level": "unavailable"}
     try:
-        req = Request(entry["url"], headers={"User-Agent": "LearningAssistant/0.2.7 (educational link verification)"})
+        req = Request(entry["url"], headers={"User-Agent": f"LearningAssistant/{SERVER_VERSION} (educational link verification)"})
         with build_opener(NoRedirect()).open(req, timeout=6) as response:
             if response.headers.get_content_type() != "text/html":
                 return result
@@ -73,26 +75,40 @@ def inspect_resource(resource_id):
         title = " ".join("".join(parser.title).split())
         if entry["title_match"].casefold() in title.casefold() and parser.player:
             result.update(level="link_verified", title=title)
+            segment = entry.get("segment")
+            if segment:
+                # Empty means this recheck did not verify the pinned source.
+                result["content_verified_at"] = None
+                source = urlsplit(segment["source"])
+                if source.scheme == "https" and source.netloc in HOSTS and source.path.endswith(".vtt"):
+                    with build_opener(NoRedirect()).open(segment["source"], timeout=6) as response:
+                        payload = response.read(1024 * 1024 + 1)
+                    if (len(payload) <= 1024 * 1024 and payload.startswith(b"WEBVTT") and
+                            sha256(payload).hexdigest() == segment["sha256"]):
+                        result["content_verified_at"] = result["verified_at"]
     except (OSError, URLError, HTTPException):
         pass
     return result
 
 
-def current(record):
-    stamp = record.get("verified_at")
+def current(record, field="verified_at", max_days=7):
+    stamp = record.get(field)
     if not stamp:
         return False
     age = datetime.now(timezone.utc) - datetime.fromisoformat(stamp)
-    return timedelta(0) <= age < timedelta(days=7)
+    return timedelta(0) <= age < timedelta(days=max_days)
 
 
 def public_entry(entry, check):
     available = current(check) and check.get("level") == "link_verified"
-    return {"id": entry["id"], "objective": entry["objective"], "subject": entry["subject"],
+    content = (available and entry.get("segment") and
+               current(check if "content_verified_at" in check else entry["check"], "content_verified_at", 30))
+    return {"content_level": "content_verified" if content else "link_only",
+            "playback_status": "unverified", "id": entry["id"], "objective": entry["objective"], "subject": entry["subject"],
             "publisher": entry["publisher"], "language": entry["language"],
             "title": check.get("title", entry["title_match"]).split(" | ")[0],
             "verified_at": check.get("verified_at"), "level": check.get("level") if current(check) else "expired",
-            "segment": entry.get("segment") if available else None,
+            "segment": entry.get("segment") if content else None,
             "recall_prompt": entry["recall_prompt"], "url": entry["url"] if available else None, "duration": None, "embeddable": False}
 
 

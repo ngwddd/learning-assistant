@@ -121,7 +121,8 @@ def generate(app, args):
     if candidate["first_exercises"] and candidate["bands"] and candidate["bands"][0]["skills"]:
         initial = candidate["bands"][0]["skills"][0]
         alignment = app.check_alignment(
-            {"node": initial["name"], "practice": initial["practice"], "lesson": initial["teaching"]},
+            {"node": initial["name"], "practice": initial["practice"], "lesson": initial["teaching"],
+             "domain_strategy": context["domain_strategy"]},
             candidate["first_exercises"])
         initial_strategy = strategy(context["domain_strategy"], {**initial, "desc": initial["practice"]})
         if initial_strategy["method"] in ("proof", "code", "training"):

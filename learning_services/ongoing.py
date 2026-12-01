@@ -8,6 +8,8 @@ from learning_contracts.ongoing import CARD_FIELDS, ROUTES, READ_ONLY, MODEL
 
 def execute(store, route, args):
     db = store.main
+    if route == "memory/from_lesson":
+        return retention.import_lesson_cards(store, args["session_id"], args["node_code"])
     if route == "memory/import":
         source = retention.source(store, args.get("session_id"), args.get("node_code"), pin_lesson=True)
         source.update(origin="material" if args.get("material_label") else "manual")
@@ -19,7 +21,7 @@ def execute(store, route, args):
             source.update(material_id=ref["id"], material_revision=ref["revision"], material_digest=ref["digest"])
         if args.get("material_label"):
             source["label"] = args["material_label"]
-        return {"batch": retention.import_cards(db, args["cards"], args["title"], source)}
+        return {"batch": retention.import_cards(db, args["cards"], args["title"], source, store=store)}
     if route == "memory/items":
         return {"items": retention.items(db, args.get("batch"))}
     if route == "memory/change":
@@ -27,7 +29,11 @@ def execute(store, route, args):
         mandatory = {"edit": ("front", "back"), "merge": ("other_id",), "defer": ("until",)}.get(action, ())
         if any(key not in args for key in mandatory):
             raise ToolError("E_SCHEMA", "请完整填写记忆操作所需字段")
-        return retention.change(db, args["id"], action, args)
+        item = retention.change(db, args["id"], action, args)
+        if action == "edit" and not item.get("reused"):
+            retention.bind_course_recall(store, item["source"], [{**args, "revision": item["revision"],
+                                                                   "kind": item["kind"]}])
+        return item
     if route == "memory/round":
         return {"queue": retention.round_items(db, args.get("batch"), args["mode"])}
     if route == "memory/start":

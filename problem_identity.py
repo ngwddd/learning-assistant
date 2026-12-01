@@ -75,6 +75,13 @@ def _compare(left, right):
     return "review" if similarity >= 0.94 else "distinct"
 
 
+def structure_fingerprint(prompt):
+    """Conservative signature for detecting plain numeric substitutions."""
+    item = question_identity(prompt)
+    template = re.sub(r"\d+(?:[.,]\d+)?", "#", item.text)
+    return item.kind, template
+
+
 def same_problem(left, right):
     return compare_questions(left, right) == "duplicate"
 

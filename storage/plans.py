@@ -162,8 +162,9 @@ class PlanRecords:
                 if keep:
                     sql += " AND (node_code IS NULL OR node_code NOT IN (%s))" % ",".join("?" for _ in keep)
                 self.main.execute(sql, (sid, *keep))
+                nodes = {node["code"]: node for node in spec["nodes"]}
                 for task in starters:
-                    self._task_add(sid, **task)
+                    self._task_add(sid, objective=(pid, nodes[task["node_code"]]), **task)
             if version_limit is not None and previous >= version_limit:
                 raise ValueError(
                     "这个会话已有 %d 版路径（上限 %d）。确实要再改就传 force=true"

@@ -56,13 +56,20 @@ def node_exam_results(db, path_id):
     from . import exam_bank
 
     evidence = {}
-    for (ident,) in db.execute("SELECT id FROM exam_paper WHERE path_id=? AND status='scored' ORDER BY rowid", (path_id,)):
+    latest = db.execute("""
+        SELECT id, node_code FROM (
+            SELECT id, node_code, ROW_NUMBER() OVER (PARTITION BY node_code ORDER BY rowid DESC) AS rank
+            FROM exam_paper WHERE path_id=? AND status='scored'
+              AND json_extract(items, '$[0].node_bound')=1
+        ) WHERE rank=1
+    """, (path_id,))
+    for ident, code in latest:
         paper = exam_records.paper(db, ident)
         if not all(i.get("node_bound") for i in paper["items"]):
             continue
         void = {r["item_id"] for r in paper["reviews"] if r["action"] == "void"}
         void.update(i["id"] for i in paper["items"] if exam_bank.retirement(i))
         score = exam_bank.grade(paper["items"], paper["answers"], void)
-        evidence[paper["node_code"]] = {"paper_id": ident, "correct": score["correct"],
+        evidence[code] = {"paper_id": ident, "correct": score["correct"],
                                         "possible": score["possible"], "self_reported_independent": bool(paper["independent"])}
     return evidence

@@ -1,14 +1,17 @@
 """Regression tests through the real authenticated web service."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from datetime import datetime, timedelta, timezone
 from threading import Event
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
+from unittest.mock import patch
 
 from learning_services import exam_bank, video_resources
-from scripts.review_exam import resolve
+from scripts.review_exam import resolve, reconcile_release
 from storage.common import transaction
+from storage import exam_records
 from store import Store
 from tests.test_golden_baseline import client
 from tests.test_phase1_http import running
@@ -142,3 +145,79 @@ class StudioTest(TestCase):
             expect(call, "exam/save", submission, 409)
             scored = expect(call, "exam/submit", {**submission, "independent": True})["paper"]
             self.assertEqual(scored["score"]["items"][0]["answer"], "12")
+
+
+    def test_cutoff_uses_server_clock_and_preserves_actual_draft_revision(self):
+        start = datetime(2026, 4, 2, 15, 45, tzinfo=timezone.utc)
+        with TemporaryDirectory() as root, running(root, WebModel()) as call:
+            scope, _ = create(call)
+            target = {**scope, "node_code": "n01"}
+            prepared = expect(call, "exam/prepare", {**target, "track": "math", "duration_minutes": 10})["paper"]
+            identity = {"paper_id": prepared["id"]}
+            with patch("learning_services.studio.exam_now", return_value=start):
+                active = expect(call, "exam/start", identity)["paper"]
+            self.assertEqual(datetime.fromisoformat(active["server_time"]), start)
+            self.assertFalse(active["expired"])
+            cutoff = start + timedelta(minutes=10)
+            key = "same-save-request-after-lost-reply"
+            item_id = active["items"][0]["id"]
+            draft = {**identity, "revision": active["revision"], "answers": [{"id": item_id, "answer": "42"}]}
+            with patch("learning_services.studio.exam_now", return_value=cutoff - timedelta(milliseconds=1)):
+                saved = expect(call, "exam/save", draft, key=key)["paper"]
+            self.assertFalse(saved["expired"])
+            submit = {**draft, "revision": saved["revision"],
+                      "answers": [{"id": item_id, "answer": "99"}], "independent": True}
+            with patch("learning_services.studio.exam_now", return_value=cutoff):
+                latest = expect(call, "exam/save", draft, key=key)["paper"]
+                self.assertTrue(latest["expired"])
+                self.assertEqual(latest["items"][0]["answer"], "42")
+                expect(call, "exam/save", draft, 409)  # Another tab has the superseded revision.
+                expect(call, "exam/submit", {**submit, "use_saved": False}, 409)
+                with_review = expect(call, "exam/submit", {**submit, "answers": [], "use_saved": True})["paper"]
+                self.assertEqual(with_review["score"]["items"][0]["answer"], "42")
+
+    def test_capacity_options_and_repeated_english_papers(self):
+        baseline = exam_bank.bank("language")
+        generated = exam_bank.bank("language", generated=True)
+        for family in ("past", "pronoun"):
+            self.assertGreater(sum(i["family"] == family for i in generated), sum(i["family"] == family for i in baseline))
+        for track in exam_bank.TRACKS:
+            groups = exam_bank.candidate_groups(track, [])
+            self.assertEqual(exam_bank.available_sizes(groups), [3, 6])
+            fingerprints = set()
+            for _ in range(4):
+                paper = exam_bank.freeze(track, [], [], fingerprints, size=6)
+                self.assertEqual(len({i["family"] for i in paper}), 6)
+                self.assertFalse(fingerprints & {i["fingerprint"] for i in paper})
+                fingerprints.update(i["fingerprint"] for i in paper)
+        with TemporaryDirectory() as root, running(root, WebModel()) as call:
+            scope, _ = create(call)
+            target = {**scope, "node_code": "n01"}
+            choices = expect(call, "exam/state", {**target, "include_choices": True})["choices"]
+            self.assertEqual(choices["language"], {"node": [], "specialty": [3, 6]})
+
+    def test_release_retirement_is_applied_and_persists_across_rollback(self):
+        with TemporaryDirectory() as root, running(root, WebModel()) as call:
+            scope, _ = create(call)
+            prepared = expect(call, "exam/prepare", {**scope, "node_code": "n01", "track": "math"})["paper"]
+            identity = {"paper_id": prepared["id"]}
+            picked = {}
+            with closing(Store(Path(root) / "alpha")) as st, st.operation():
+                for item in exam_records.paper(st.main, prepared["id"])["items"]:
+                    key = (item["fingerprint"], item["revision"])
+                    picked[key] = {"fingerprint": key[0], "revision": key[1], "approved_by": "fixture",
+                                   "policy_version": "test.1", "effective_at": "2025-01-01T00:00:00+00:00",
+                                   "reason": "题意更新"}
+            active = expect(call, "exam/start", identity)["paper"]
+            with patch("learning_services.exam_bank.retirement_log", return_value=picked):
+                reviewed = expect(call, "exam/submit", {**identity, "revision": active["revision"], "answers": [],
+                                                         "independent": True})["paper"]
+                self.assertEqual(reviewed["score"]["possible"], 0)
+                self.assertEqual(reviewed["original_score"]["possible"], 3)
+                self.assertEqual(len(reviewed["reviews"]), 3)
+                with closing(Store(Path(root) / "alpha")) as st, st.operation(), transaction(st.main, immediate=True):
+                    self.assertEqual(reconcile_release(st), 0)
+            # A deployment or rollback without the rule list still honors recorded voids.
+            after = expect(call, "exam/state", identity)["paper"]
+            self.assertEqual(after["score"]["possible"], 0)
+            self.assertEqual({r["approved_by"] for r in after["reviews"]}, {"fixture"})

@@ -2,7 +2,7 @@
 
 import re
 
-from learning_contracts.vocabulary import LEVELS, METHODS
+from learning_contracts.vocabulary import LEVELS, METHODS, TEACHING_FOCUS
 from errors import ToolError
 from storage.common import _load
 from storage.history import node_identity
@@ -10,8 +10,8 @@ from storage.history import node_identity
 DOMAIN_PATTERNS = {
     "mathematics": r"数学|极限|数列|导数|积分|微分|定理|代数|几何|概率|statistics|calculus|\bmath\b",
     "programming": r"编程|程序|代码|调试|算法|\b(python|javascript|sql|coding|programming)\b",
-    "science": r"物理|力学|化学|生物|physics|chemistry|biology",
-    "language": r"英语|词汇|语法|口语|english|grammar|vocabulary",
+    "science": r"物理|力学|磁场|磁通|化学|生物|physics|magnetic flux|chemistry|biology",
+    "language": r"英语|词汇|语法|口语|可数名词|english|grammar|vocabulary|countable noun",
     "writing": r"写作|作文|议论文|writing|essay",
     "running": r"跑步|跑者|马拉松|配速|耐力训练|\b(running|marathon|runner)\b",
 }
@@ -56,7 +56,7 @@ def profile(goal):
     evidence_depth = 3 if goal_kind == "research" else 2 if matches or goal_kind == "exam" else 1
     default = "training" if domain == "running" and level == "expert" else DEFAULTS[domain][goal_kind]
     return {"domain": domain, "domains": matches or ["general"], "goal_type": goal_kind, "level": level,
-            "confidence": "rule_match" if matches else "needs_confirmation",
+            "confidence": "rule_match" if len(matches) == 1 else "needs_confirmation",
             "support": "independent" if level in ("expert", "intermediate") else "guided",
             "research_depth": evidence_depth, "default_method": default,
             "safety": "只使用一般训练原则与已进行的活动观察，严禁将测验成绩当成身体表现。"
@@ -89,7 +89,7 @@ def strategy(goal_profile, node, override=None):
     scaffold = "先读例子并尝试一次，再独立提交。" if goal_profile["support"] == "guided" else "先独立完成，按反馈补查前置。"
     return {"node_code": node["code"], "method": method, "label": label, "prerequisites": node.get("requires", []),
             "support": goal_profile["support"], "reason": "根据此能力点的任务特征选择。" if inferred else "根据学习目标选择。",
-            "steps": [scaffold, action, "读取反馈并自行决定是否再试。"], "evidence": evidence,
+            "steps": [scaffold, action, TEACHING_FOCUS[goal_profile["domain"]]], "evidence": evidence,
             "exit_criterion": exit_criterion, "suggested_attempts": 2,
             "execution": "manual_record" if method in ("training", "code") else "guided_submission"}
 

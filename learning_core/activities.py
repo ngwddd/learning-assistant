@@ -68,11 +68,11 @@ def _public(state, lesson, node):
         "estimated_minutes": lesson["minutes"] if kind == "text_lesson" else 2,
         "assistance_ceiling": 0 if kind == "independent_test" else 4, "allowed_actions": actions,
         "required_evidence": ["graded_fresh_attempt"] if kind == "independent_test" else [],
-        "instruction": text.strip(), "status": "pending" if kind != "review_pending" else "awaiting_review",
+        "instruction": text.strip(), "guidance_source": state.get("guidance_source"), "status": "pending" if kind != "review_pending" else "awaiting_review",
     }
 
 
-def advance(store, sid, code, path, lesson, request, *, diagnosis=None):
+def advance(store, sid, code, path, lesson, request, *, diagnosis=None, guidance_source="local"):
     node = next(n for n in path["spec"]["nodes"] if n["code"] == code)
     digest = lesson["content_digest"]
     state = store.activity_snapshot(sid, path["id"], code, digest)
@@ -134,7 +134,9 @@ def advance(store, sid, code, path, lesson, request, *, diagnosis=None):
         state["requested_level"] = state["assistance"]
     if action == "recall":
         state["recall_response"] = request["answer"]
+        state["guidance_source"] = guidance_source
     else:
         state.pop("recall_response", None)
+        state.pop("guidance_source", None)
     store._insert_eval(sid, "node_activity", state)
     return _public(state, lesson, node)

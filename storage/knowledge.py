@@ -196,10 +196,29 @@ def diagnostic_attempts(db, sid):
         row["revisions"] = histories.get(row["attempt_id"], [])
     return rows
 
-def recall_by_node(db, path_id):
-    rows = db.execute("SELECT json_extract(i.source,'$.node_code'), e.verdict "
-                      "FROM recall_event e JOIN memory_item i ON i.id=e.item_id AND i.revision=e.revision "
-                      "WHERE json_extract(i.source,'$.path_id')=? AND e.status='finished' AND e.assistance='none' "
-                      "AND e.assurance NOT IN ('self_review','recorded') AND e.verdict IN ('correct','miss') "
-                      "ORDER BY e.submitted_at,e.rowid", (path_id,))
-    return {node: verdict == "correct" for node, verdict in rows}
+def aligned_recall_rows(db, sid, path_id):
+    """Read the latest exact event per current card revision and direction."""
+    bindings = db.execute(
+        "SELECT body FROM eval WHERE session_id=? AND kind='course_recall_alignment' "
+        "AND json_extract(body,'$.path_id')=? ORDER BY rowid DESC", (sid, path_id))
+    by_revision = {}
+    for row in bindings:
+        source = _load(row[0], {})
+        by_revision.setdefault((source["item_id"], source["revision"]), source)
+    if not by_revision:
+        return
+    rows = db.execute(
+        "SELECT i.id AS item_id,i.revision,i.state,c.front,c.back,c.kind,"
+        "e.id AS event_id,e.direction,e.verdict,e.submitted_at,e.assurance "
+        "FROM memory_item i JOIN memory_content c ON c.item_id=i.id AND c.revision=i.revision "
+        "JOIN recall_event e ON e.item_id=i.id AND e.revision=i.revision AND e.status='finished' "
+        "AND e.assistance='none' AND e.assurance='exact' AND e.verdict IN ('correct','miss') "
+        "WHERE json_extract(i.source,'$.path_id')=? AND i.state IN ('quick','active','paused') "
+        "ORDER BY julianday(e.submitted_at) DESC,e.rowid DESC", (path_id,))
+    seen = set()
+    for row in rows:
+        key = (row["item_id"], row["revision"], row["direction"])
+        binding = by_revision.get(key[:2])
+        if binding and key not in seen:
+            seen.add(key)
+            yield dict(row), binding

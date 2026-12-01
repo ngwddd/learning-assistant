@@ -6,8 +6,12 @@ from random import SystemRandom
 import unicodedata
 from uuid import uuid4
 
-from storage.memory import _read, due_candidates, pending_review, pending_recall, schedule, supersede
+from storage.memory import _read, complete_course_deck, due_candidates, pending_review, pending_recall, schedule, supersede
+from storage.history import node_identity
+from storage.knowledge import aligned_recall_rows
+from teaching_policy import term_key
 from learning_contracts.vocabulary import KINDS
+from learning_policy import EVIDENCE_FRESH_DAYS
 from errors import ToolError
 import learning_clock
 from learning_core.lessons import lesson_inventory
@@ -62,6 +66,79 @@ def source(store, session, node, *, pin_lesson=False):
     return link
 
 
+def recall_targets(path, lessons):
+    """Canonical recall targets recorded in the published course lesson."""
+    return {node["code"]: {
+        "objective_digest": content_digest(node_identity(node)),
+        "lesson_digest": content_digest(lesson),
+        "terms": {term_key(card["term"]): card for card in lesson.get("cards", [])},
+    } for node in path["spec"]["nodes"] if (lesson := lessons.get(node["code"]))}
+
+
+def card_digest(card):
+    return content_digest([card["front"].strip(), card["back"].strip(), card.get("kind", "front_back")])
+
+
+def bind_course_recall(store, source, cards):
+    """Bind exact copies of a current lesson term and reference answer."""
+    sid, code = source.get("session_id"), source.get("node_code")
+    if not sid:
+        return
+    path = store.path_active(sid)
+    if not path or path["id"] != source["path_id"]:
+        return
+    lessons, _ = lesson_inventory(store, path)
+    target = recall_targets(path, lessons).get(code)
+    if not target or target["lesson_digest"] != source.get("lesson_digest"):
+        return
+    for card in cards:
+        key = term_key(card["front"])
+        canonical = target["terms"].get(key)
+        if (card.get("kind", "front_back") != "open" and canonical
+                and card["front"].strip() == canonical["term"].strip()
+                and card["back"].strip() == canonical["oneline"].strip()):
+            store._insert_eval(sid, "course_recall_alignment", {
+                "path_id": path["id"], "node_code": code, "objective_digest": target["objective_digest"],
+                "lesson_digest": target["lesson_digest"], "concept": key, "item_id": card["id"],
+                "revision": card["revision"], "content_digest": card_digest(card),
+                "verification": "canonical_lesson_card_v1", "eligible_assurance": "exact",
+            })
+
+
+def course_recall(store, path):
+    lessons, _ = lesson_inventory(store, path)
+    targets = recall_targets(path, lessons)
+    current = now()
+    grouped = {}
+    for row, binding in aligned_recall_rows(store.main, path["session_id"], path["id"]):
+        target = targets.get(binding["node_code"])
+        if not target or any(binding[k] != target[k] for k in ("objective_digest", "lesson_digest")):
+            continue
+        if (binding["concept"] not in target["terms"] or binding["content_digest"] != card_digest(row)
+                or binding["verification"] != "canonical_lesson_card_v1" or binding["eligible_assurance"] != "exact"):
+            continue
+        grouped.setdefault(binding["node_code"], []).append({**row, "concept": binding["concept"]})
+    return {code: recall_coverage(target["terms"], grouped.get(code, []), current)
+            for code, target in targets.items() if target["terms"]}
+
+
+def recall_coverage(terms, rows, current):
+    observed = [(row, parse_time(row["submitted_at"])) for row in rows]
+    observed = [(row, at) for row, at in observed if at <= current]
+    recent = [row for row, at in observed if current - at <= timedelta(days=EVIDENCE_FRESH_DAYS)]
+    good = {row["concept"] for row in recent if row["direction"] == "forward" and row["verdict"] == "correct"}
+    missed = {row["concept"] for row in recent if row["verdict"] == "miss"}
+    covered = len(good - missed)
+    state = ("counterevidence" if missed else "verified" if covered == len(terms) else "partial" if recent
+             else "stale" if observed else "unmeasured")
+    return {"state": state, "covered": covered, "required": len(terms), "sample_count": len(recent),
+            "last_at": stamp(max(at for _, at in observed)) if observed else None,
+            "directions": {direction: sum(row["direction"] == direction for row in recent)
+                           for direction in ("forward", "reverse")},
+            "event_ids": [row["event_id"] for row in recent[:50]],
+            "assurance": "canonical_lesson_exact" if recent else None}
+
+
 def _revision(db, ident, revision, data):
     front, back = data["front"].strip(), data["back"].strip()
     if not front or not back or data.get("kind", "front_back") not in KINDS:
@@ -70,14 +147,33 @@ def _revision(db, ident, revision, data):
                (ident, revision, front, back, data.get("kind", "front_back"), data.get("tag", ""), data.get("hint", "")))
 
 
-def import_cards(db, cards, title, origin, *, legacy_id=None):
+def import_cards(db, cards, title, origin, *, legacy_id=None, store=None):
     batch = uuid4().hex
+    created = []
     for card in cards:
         ident = uuid4().hex
         db.execute("INSERT INTO memory_item (id,batch,title,revision,source,state,legacy_id) VALUES (?,?,?,1,?,'quick',?)",
                    (ident, batch, title, json.dumps(origin, ensure_ascii=False), legacy_id))
         _revision(db, ident, 1, card)
+        created.append({**card, "id": ident, "revision": 1})
+    if store:
+        bind_course_recall(store, origin, created)
     return batch
+
+
+def import_lesson_cards(store, sid, code):
+    origin = source(store, sid, code, pin_lesson=True)
+    path = store.path_active(sid)
+    lessons, _ = lesson_inventory(store, path)
+    target = recall_targets(path, lessons).get(code)
+    if not target or not target["terms"]:
+        raise ToolError("E_CONFLICT", "本课还没有用于核验的术语卡")
+    cards = [{"front": card["term"], "back": card["oneline"]} for card in target["terms"].values()]
+    expected = {(card["front"].strip(), card["back"].strip(), "front_back") for card in cards}
+    batch = complete_course_deck(store.main, path["id"], code, target["lesson_digest"], expected)
+    if not batch:
+        batch = import_cards(store.main, cards, "课程术语", {**origin, "origin": "course_lesson"}, store=store)
+    return {"batch": batch}
 
 
 def change(db, ident, action, args):
@@ -86,8 +182,12 @@ def change(db, ident, action, args):
     if action == "edit":
         if state == "archived":
             raise ToolError("E_CONFLICT", "已归档的记忆项不可编辑")
+        edited = {"front": args["front"].strip(), "back": args["back"].strip(),
+                  "kind": args.get("kind", "front_back"), "tag": args.get("tag", ""), "hint": args.get("hint", "")}
+        if all(item[key] == value for key, value in edited.items()):
+            return {**summary(db, item), "reused": True}
         revision = item["revision"] + 1
-        _revision(db, ident, revision, args)
+        _revision(db, ident, revision, edited)
         supersede(db, item)
         db.execute("UPDATE memory_item SET revision=? WHERE id=?", (revision, ident))
     elif action in ("pause", "resume", "archive", "promote"):

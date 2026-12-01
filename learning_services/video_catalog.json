@@ -11,7 +11,8 @@
     "check": {
       "verified_at": "2026-12-01T09:50:42+00:00",
       "level": "link_verified",
-      "title": "Definition of Derivative | Single Variable Calculus | Mathematics | MIT OpenCourseWare"
+      "title": "Definition of Derivative | Single Variable Calculus | Mathematics | MIT OpenCourseWare",
+      "content_verified_at": "2026-12-02T00:00:00+00:00"
     },
     "recall_prompt": "导数定义中的分子和分母分别表示什么？为什么要求极限？",
     "segment": {
@@ -34,9 +35,17 @@
     "check": {
       "verified_at": "2026-12-01T09:50:42+00:00",
       "level": "link_verified",
-      "title": "Product Rule | Single Variable Calculus | Mathematics | MIT OpenCourseWare"
+      "title": "Product Rule | Single Variable Calculus | Mathematics | MIT OpenCourseWare",
+      "content_verified_at": "2026-12-02T00:00:00+00:00"
     },
-    "recall_prompt": "用自己的话解释为什么两个函数的乘积求导会出现两项。"
+    "recall_prompt": "用自己的话解释为什么两个函数的乘积求导会出现两项。",
+    "segment": {
+      "start": 9.84,
+      "end": 15.71,
+      "sha256": "0e5ccf86cd5af71ac7c7f6a6d462965cf556db1075d898f9fef6c16d7714be2b",
+      "question": "片段提出了几个函数的乘积？写出推广后的求导式。",
+      "source": "https://ocw.mit.edu/courses/18-01sc-single-variable-calculus-fall-2010/494287a92c365739a38755de07a5b11f_55ncRlBZstA.vtt"
+    }
   },
   {
     "id": "math-3",
@@ -50,9 +59,17 @@
     "check": {
       "verified_at": "2026-12-01T09:50:42+00:00",
       "level": "link_verified",
-      "title": "Chain Rule | Single Variable Calculus | Mathematics | MIT OpenCourseWare"
+      "title": "Chain Rule | Single Variable Calculus | Mathematics | MIT OpenCourseWare",
+      "content_verified_at": "2026-12-02T00:00:00+00:00"
     },
-    "recall_prompt": "写出复合函数的内层和外层，再说明两个变化率的关系。"
+    "recall_prompt": "写出复合函数的内层和外层，再说明两个变化率的关系。",
+    "segment": {
+      "start": 7.17,
+      "end": 14.25,
+      "sha256": "abe8d20759108b65646da4e666dd29dec8ffc0e672237adcc5d3bdc84c64fe38",
+      "question": "片段引出哪条求导法则？给出一个适用的复合函数并标出内外层。",
+      "source": "https://ocw.mit.edu/courses/18-01sc-single-variable-calculus-fall-2010/c9fcb1a26e7951bd83e9a7cdfa6eba1c_aeQA5d3gZTI.vtt"
+    }
   },
   {
     "id": "math-4",
@@ -66,9 +83,17 @@
     "check": {
       "verified_at": "2026-12-01T09:50:42+00:00",
       "level": "link_verified",
-      "title": "Quotient Rule | Single Variable Calculus | Mathematics | MIT OpenCourseWare"
+      "title": "Quotient Rule | Single Variable Calculus | Mathematics | MIT OpenCourseWare",
+      "content_verified_at": "2026-12-02T00:00:00+00:00"
     },
-    "recall_prompt": "写出商法则，并说明分母在哪些点需要额外检查。"
+    "recall_prompt": "写出商法则，并说明分母在哪些点需要额外检查。",
+    "segment": {
+      "start": 9.6,
+      "end": 17.3,
+      "sha256": "c251d2fbd27d5fe022b9cd6b405661ed7cbb19552b93160c110d064e0c79de3a",
+      "question": "片段要求用商法则推导哪个函数？先把它写成商，并指出分母的限制。",
+      "source": "https://ocw.mit.edu/courses/18-01sc-single-variable-calculus-fall-2010/a1c5220d75ba5243a0bfc4d18dcd336e_D7nf7pKddwM.vtt"
+    }
   },
   {
     "id": "science-1",
@@ -82,9 +107,17 @@
     "check": {
       "verified_at": "2026-12-01T09:50:43+00:00",
       "level": "link_verified",
-      "title": "Orbital Circular Motion – Period | Classical Mechanics | Physics | MIT OpenCourseWare"
+      "title": "Orbital Circular Motion – Period | Classical Mechanics | Physics | MIT OpenCourseWare",
+      "content_verified_at": "2026-12-02T00:00:00+00:00"
     },
-    "recall_prompt": "周期与频率分别表示什么？给出两者的换算关系。"
+    "recall_prompt": "周期与频率分别表示什么？给出两者的换算关系。",
+    "segment": {
+      "start": 3.38,
+      "end": 12.71,
+      "sha256": "85e1e7c88103bcbc1e03157f60cfe4387c66011ccf93b91af75bac176dde37f0",
+      "question": "片段给了轨道的哪两个量？若视为匀速圆周运动，如何用它们求周期？",
+      "source": "https://ocw.mit.edu/courses/8-01sc-classical-mechanics-fall-2016/99de3c5831ef5d809b83ffdb2109f2e7_vkWY73HnNYA.vtt"
+    }
   },
   {
     "id": "science-2",
@@ -98,9 +131,17 @@
     "check": {
       "verified_at": "2026-12-01T09:50:43+00:00",
       "level": "link_verified",
-      "title": "Orbital Circular Motion – Velocity | Classical Mechanics | Physics | MIT OpenCourseWare"
+      "title": "Orbital Circular Motion – Velocity | Classical Mechanics | Physics | MIT OpenCourseWare",
+      "content_verified_at": "2026-12-02T00:00:00+00:00"
     },
-    "recall_prompt": "给出一个例子，说明速率相同而速度不同。"
+    "recall_prompt": "给出一个例子，说明速率相同而速度不同。",
+    "segment": {
+      "start": 3.53,
+      "end": 14.52,
+      "sha256": "0b48ce437bb4377ea051d9137ce1cab0f5ebe8227fbb367d7bfac44520b8bd1e",
+      "question": "片段要计算哪个运动量？说出将要使用的动力学关系及方程中的量。",
+      "source": "https://ocw.mit.edu/courses/8-01sc-classical-mechanics-fall-2016/9589b24cadea555381790c4e18bb6b7d_bX4liSWB4Gk.vtt"
+    }
   },
   {
     "id": "science-3",
@@ -130,9 +171,17 @@
     "check": {
       "verified_at": "2026-12-01T09:50:43+00:00",
       "level": "link_verified",
-      "title": "Window Washer Free Body Diagrams | Classical Mechanics | Physics | MIT OpenCourseWare"
+      "title": "Window Washer Free Body Diagrams | Classical Mechanics | Physics | MIT OpenCourseWare",
+      "content_verified_at": "2026-12-02T00:00:00+00:00"
     },
-    "recall_prompt": "挑一个物体画受力图，解释为什么每个箭头都属于这个物体。"
+    "recall_prompt": "挑一个物体画受力图，解释为什么每个箭头都属于这个物体。",
+    "segment": {
+      "start": 3.46,
+      "end": 15.79,
+      "sha256": "c0bf6f88026b6052cca2a4b46b598650ec7d63bb23640b2ad097bc3b8b069b61",
+      "question": "片段描述了怎样的悬挂装置？以滑轮为研究对象，列出画受力图时需要关注的相互作用。",
+      "source": "https://ocw.mit.edu/courses/8-01sc-classical-mechanics-fall-2016/4841e142f1dc52b7a20936378e6baf84_XeTsZhYHY_E.vtt"
+    }
   },
   {
     "id": "language-1",

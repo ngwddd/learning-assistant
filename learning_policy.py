@@ -4,6 +4,7 @@ from math import ceil
 import re
 
 PENDING_PER_NODE = 3
+EVIDENCE_FRESH_DAYS = 60
 PASS_HINT_MAX = 1
 DEFAULT_TASK_MINUTES = 7
 PLACEHOLDERS = {"ok", "pass", "yes", "done", "unknown", "none", "na", "todo", "tbd",

@@ -1539,9 +1539,9 @@ class LearningMVPTest(unittest.TestCase):
         draft["bands"] = draft["bands"][:1]
         draft["bands"][0]["skills"] = draft["bands"][0]["skills"][:1]
         tasks = [*draft["first_exercises"], {**draft["first_exercises"][0], "prompt": "把 8 元与 3 元相加。"}]
-        for task, expected in zip(tasks, ("22", "11")):
+        for task, expected, family in zip(tasks, ("22", "11"), ("合计", "核对总额")):
             task.update(verification={"type": "numeric", "expected": expected, "tolerance": 0.01}, minutes=3,
-                        problem_family="合计", transfer_context="家庭支出")
+                        problem_family=family, transfer_context="家庭支出")
         draft["first_exercises"] = tasks
         launched = self.cli.ok("plan_launch", draft)
         first, second = launched["first_session"]["tasks"]

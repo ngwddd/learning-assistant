@@ -4,6 +4,8 @@ from contextlib import closing
 from io import BytesIO
 import json
 from pathlib import Path
+from hashlib import sha256
+from time import perf_counter
 import shutil
 import sqlite3
 import subprocess
@@ -14,6 +16,7 @@ from zipfile import ZipFile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from learning_web.backup import ISOLATED_MARKER, restore
 from store import Store
 from tests.test_golden_baseline import client, table_rows
 
@@ -31,8 +34,18 @@ with closing(Store(sys.argv[1])) as store:
 print(json.dumps([data, snapshots], ensure_ascii=False))
 """
 
+BUILD_PORTABLE = """
+import sys
+from pathlib import Path
+from learning_web.backup import backup
 
-def verify(tree_ref, version, *, same_schema):
+workspace, archives = map(Path, sys.argv[1:])
+(workspace / "notes.txt").write_text("Synthetic workspace material", encoding="utf8")
+print(backup(workspace, archives))
+"""
+
+
+def verify(tree_ref, version, *, same_schema, portable=False):
     tree = subprocess.check_output(["git", "archive", "--format=zip", tree_ref], cwd=ROOT)
     with TemporaryDirectory(prefix="study-cross-version-") as temp:
         root = Path(temp)
@@ -61,13 +74,27 @@ def verify(tree_ref, version, *, same_schema):
                                       "practice_observation", "practice_cycle_change", "study_agenda", "study_preferences",
                                       "knowledge_note", "knowledge_course", "memory_contact",
                                       "learner_preference", "learner_material", "learner_material_content", "course_diagnostic"} if scope == "main" else set())
-                    assert added == ((set() if same_schema else expected) | ({'exam_paper'} if scope == 'main' and version not in ('0.2.7', '0.2.9') else set()))
+                    assert added == ((set() if same_schema else expected) | ({'exam_paper'} if scope == 'main' and version not in ('0.2.7', '0.2.9', '0.3.0') else set()))
                     assert all(not rows for rows in table_rows(after, added).values())
             assert store.judgment_history(completed)[0]["attempt_id"] == attempt_id
             assert store.graduation_history(completed)[0]["basis"]["checkpoints"]["B1"] == checkpoint_id
         with client(destination) as mcp:
             assert mcp.ok("learning_state", {"session_id": active})["path"]["path_id"] == path_id
             assert mcp.ok("learning_state", {"session_id": completed})["graduation_validity"]["status"] == "valid"
+        if portable:
+            origin = root / "old-data"
+            archive = Path(subprocess.check_output(
+                [sys.executable, "-X", "utf8", "-c", BUILD_PORTABLE, str(origin), str(root / "archives")],
+                cwd=source, encoding="utf-8").strip())
+            digest = sha256(archive.read_bytes()).hexdigest()
+            start = perf_counter()
+            recovered = restore(archive, root / "recovered")
+            assert (recovered / ISOLATED_MARKER).is_file()
+            assert (recovered / "notes.txt").read_bytes() == (origin / "notes.txt").read_bytes()
+            with closing(Store(recovered)) as store:
+                assert store.path_active(active)["id"] == path_id
+                assert store.judgment_history(completed)[0]["attempt_id"] == attempt_id
+            print(f"{version} portable workspace: sha256={digest} restored in {perf_counter()-start:.2f}s")
         if version == "0.1.9":
             # Produce fresh snapshots with this checkout, then run the old interpreter entry points.
             payload = subprocess.check_output([sys.executable, "-X", "utf8", "-c", BUILD_FIXTURE, str(root / "new-data")],
@@ -99,10 +126,11 @@ with client(dest) as mcp:
 
 
 if __name__ == "__main__":
-    verify("v0.2.9", "0.2.9", same_schema=True)
-    verify("v0.2.7", "0.2.7", same_schema=True)
+    verify("v0.3.0", "0.3.0", same_schema=True, portable=True)
+    verify("v0.2.9", "0.2.9", same_schema=True, portable=True)
+    verify("v0.2.7", "0.2.7", same_schema=True, portable=True)
     verify("v0.2.6", "0.2.6", same_schema=True)
-    verify("v0.2.5", "0.2.5", same_schema=True)
+    verify("v0.2.5", "0.2.5", same_schema=True, portable=True)
     verify("v0.1.9", "0.1.9", same_schema=True)
     verify("v0.1.8", "0.1.8", same_schema=True)
     verify(OLD_TREE, "0.0.5", same_schema=False)
