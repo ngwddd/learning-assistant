@@ -5,7 +5,10 @@ from binascii import Error as Base64Error
 from io import BytesIO
 from threading import BoundedSemaphore
 from pathlib import PurePath
-from subprocess import DEVNULL, PIPE, TimeoutExpired, run
+from subprocess import DEVNULL, TimeoutExpired, run
+from tempfile import TemporaryFile
+import shutil
+import sys
 from xml.etree import ElementTree
 from zipfile import BadZipFile, ZipFile
 
@@ -32,17 +35,28 @@ def _word_text(data):
 
 
 def _pdf_text(data):
+    executable = shutil.which("pdftotext")
+    if not executable:
+        raise ToolError("E_SCHEMA", "此部署尚未安装 PDF 文本提取器")
+    command = [executable, "-q", "-f", "1", "-l", "12", "-enc", "UTF-8", "-nopgbrk", "-", "-"]
+    if sys.platform.startswith("linux"):
+        # Limits apply only to the worker, without preexec_fn in the threaded HTTP process.
+        launcher = (
+            "import os,resource,sys;"
+            "resource.setrlimit(resource.RLIMIT_AS,(268435456,268435456));"
+            "resource.setrlimit(resource.RLIMIT_FSIZE,(262144,262144));"
+            "os.execv(sys.argv[1],sys.argv[1:])"
+        )
+        command = [sys.executable, "-I", "-c", launcher, *command]
     try:
-        converted = run(["pdftotext", "-q", "-f", "1", "-l", "12", "-enc", "UTF-8",
-                         "-nopgbrk", "-", "-"], input=data, stdout=PIPE, stderr=DEVNULL,
-                        timeout=8, check=False)
-    except FileNotFoundError as error:
-        raise ToolError("E_SCHEMA", "此部署尚未安装 PDF 文本提取器") from error
+        with TemporaryFile() as output:
+            converted = run(command, input=data, stdout=output, stderr=DEVNULL, timeout=8, check=False)
+            if converted.returncode or output.tell() > 262144:
+                raise ValueError("PDF exceeds extraction constraints or cannot be decoded")
+            output.seek(0)
+            return output.read(262144).decode("utf-8")
     except TimeoutExpired as error:
         raise ToolError("E_SCHEMA", "PDF 读取超时，请上传较短的文档") from error
-    if converted.returncode:
-        raise ValueError
-    return converted.stdout.decode("utf-8")
 
 
 def extract(args):

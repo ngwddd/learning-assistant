@@ -314,6 +314,15 @@ async function nodeActivity(sid, code, command = {action: "view"}) {
   show(step.objective);
   result.append(node("p", step.instruction, "answer"),
     node("p", "约 " + step.estimated_minutes + " 分钟 · 辅助 L" + step.assistance, "line-note"));
+  if (step.kind === "text_lesson") {
+    const media = await api("media/list", scope);
+    if (media.resources.some(item => item.matches && item.url)) {
+      actions(result, button("视频示例与回忆", () => mediaDesk(sid, code, media, step.revision)));
+    }
+  }
+  if (step.kind === "independent_test" && step.assessment_tracks?.length) {
+    actions(result, button("当前知识点专项测评", () => examDesk(sid, code)));
+  }
   const input = node("textarea");
   if (step.allowed_actions.includes("recall")) {
     const label = node("label", "合上资料后，你能想起什么？");

@@ -35,10 +35,14 @@ def guard(db, allowed):
 
 
 def exposure(db, track):
-    used = set()
-    for row in db.execute("SELECT items FROM exam_paper WHERE track=? AND started_at IS NOT NULL", (track,)):
-        used.update(item["family"] for item in json.loads(row[0]))
-    return used, [r[0] for r in db.execute("SELECT DISTINCT prompt FROM task")]
+    seen, recent = set(), []
+    for index, row in enumerate(db.execute("SELECT items FROM exam_paper WHERE track=? AND started_at IS NOT NULL "
+                                          "ORDER BY rowid DESC", (track,))):
+        items = json.loads(row[0])
+        seen.update(item["fingerprint"] for item in items)
+        if index < 2:
+            recent.extend(item["family"] for item in items)
+    return recent, [r[0] for r in db.execute("SELECT DISTINCT prompt FROM task")], seen
 
 
 def insert(db, record):

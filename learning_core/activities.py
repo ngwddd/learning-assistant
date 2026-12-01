@@ -54,6 +54,11 @@ def _public(state, lesson, node):
         term = next(iter(lesson.get("terms") or []), node["name"])
         text += ("", f"\n先回想「{term}」的定义。", f"\n「{term}」在这里需要哪些条件？",
                  f"\n以「{(lesson.get('example') or {}).get('prompt', node['name'])}」为例，先列出已知条件，剩余推理由你完成。")[min(level, 3)]
+    if kind == "guided_question" and state.get("diagnosis"):
+        diagnosis = state["diagnosis"]
+        if diagnosis["quote"]:
+            text += "\n回看你的表述：「" + diagnosis["quote"] + "」"
+        text += "\n" + REMEDIES[diagnosis["category"]]
     actions = [a for a in ACTIONS[kind] if a != "hint" or level < 3]
     return {k: state[k] for k in ("schema_version", "activity_id", "revision", "kind", "path_id",
             "path_version", "node_code", "assistance", "error", "attempt_id", "failures")} | {
@@ -67,7 +72,7 @@ def _public(state, lesson, node):
     }
 
 
-def advance(store, sid, code, path, lesson, request):
+def advance(store, sid, code, path, lesson, request, *, diagnosis=None):
     node = next(n for n in path["spec"]["nodes"] if n["code"] == code)
     digest = lesson["content_digest"]
     state = store.activity_snapshot(sid, path["id"], code, digest)
@@ -93,6 +98,8 @@ def advance(store, sid, code, path, lesson, request):
         if action != "teach" or state["kind"] != "remediation" or request["difficulty"] not in REMEDIES:
             raise ToolError("E_SCHEMA", "困难类型仅用于选择补救讲解")
         state.update(error=request["difficulty"], error_source="learner_report")
+    if action == "recall" and not has_answer(request.get("answer")):
+        raise ToolError("E_SCHEMA", "请先写下回忆内容")
     if action == "check":
         attempts = store.activity_attempts(sid, code, state["watermark"])
         if not attempts or not verified_attempt(attempts[-1]):
@@ -107,15 +114,15 @@ def advance(store, sid, code, path, lesson, request):
         state.update(kind="review_pending" if passed else "remediation", attempt_id=attempt["id"],
                      error=None if passed else ("insufficient_evidence" if not independent else "method"),
                      failures=state["failures"] + int(not passed))
+    elif action == "recall" and diagnosis and state.get("guided_rounds", 0) < 2:
+        state.update(kind="guided_question", diagnosis=diagnosis, guided_rounds=state.get("guided_rounds", 0)+1)
     elif action in ("try", "skip") or action == "recall" and state["kind"] == "guided_question":
-        if action == "recall" and not has_answer(request.get("answer")):
-            raise ToolError("E_SCHEMA", "请先写下回忆内容")
+        state.pop("diagnosis", None)
+        state.pop("guided_rounds", None)
         state.update(kind="independent_test", assistance=0, watermark=store.task_watermark(sid))
     elif action == "teach":
         state.update(kind="worked_example" if state["failures"] >= 2 else "text_lesson", assistance=0)
     elif action == "recall":
-        if not has_answer(request.get("answer")):
-            raise ToolError("E_SCHEMA", "请先写下回忆内容")
         state.update(kind="guided_question", assistance=0)
     elif action == "hint":
         state["assistance"] += 1

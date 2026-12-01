@@ -1,6 +1,9 @@
 """Versioned objective item blueprints with independent, precomputed acceptance keys."""
 from fractions import Fraction
+from decimal import Decimal
 from itertools import combinations
+from collections import Counter
+import re
 from random import SystemRandom
 from uuid import uuid4
 
@@ -53,20 +56,49 @@ ROLES = {
 }
 
 
-def bank(track):
+# Reference calculations use finite algebraic identities or physical definitions.
+VARIANT_REFERENCE = {
+    "power": lambda exponent, x: sum(x ** (exponent - 1) for _ in range(exponent)),
+    "sum": lambda a, b: ((9*a + 3*b) - (a+b)) // 2,
+    "integral": lambda a, b: Fraction(b * (a*b), 2),
+    "secant": lambda a, b: a+b,
+    "chain": lambda a, b: a * ((a*b+2)**2 - (a*b)**2) // 2,
+    "motion": lambda a, b: a*((b+1)**2 - (b-1)**2)//2,
+    "two_rates": lambda a, b: a*((b+1)**2 - (b-1)**2)//2 - a*b,
+    "tank": lambda a, b: a*((b-1)**2 - (b+1)**2)//2,
+    "force": lambda a, b: sum([b]*a),
+    "work": lambda a, b: sum([a]*b),
+    "energy": lambda a, b: Fraction(sum([b*b]*a), 2),
+    "momentum": lambda a, b: sum([b]*a),
+    "net": lambda a, b: sum((a, -b)),
+}
+
+
+def bank(track, *, generated=False):
     if track not in TRACKS:
         raise ToolError("E_SCHEMA", "未知测评专项")
     rows = []
     def add(family, objective, prompt, key, kind, reference):
-        rows.append({"bank_id": f"{track}.{family}.{len(rows)%2+1}", "revision": 1,
+        rows.append({"bank_id": f"{track}.{family}.{fingerprint(prompt)[:16]}", "revision": 1,
                      "family": family, "objective": objective, "kind": ROLES[family],
                      "difficulty": "基础" if len(rows) % 2 == 0 else "应用",
                      "prompt": prompt, "key": {"type": kind, "expected": str(key)},
                      "rubric": reference, "level": "V2", "validator": "objective-bank.v1",
                      "fingerprint": fingerprint(prompt)})
     for family, objective, template, solve, vectors in NUMERIC.get(track, ()):
-        for a, b, expected in vectors:
-            if solve(a,b) != expected:
+        variants = list(vectors)
+        if generated:
+            known = {(a, b) for a, b, _ in vectors}
+            pairs = ((a, b) for a in range(2, 10) for b in range(a + 1, a + 8))
+            for a, b in pairs:
+                if (a, b) in known or family == "speed":
+                    continue
+                expected = VARIANT_REFERENCE[family](a, b)
+                if isinstance(expected, Fraction) and expected.denominator != 1:
+                    expected = Decimal(expected.numerator) / expected.denominator
+                variants.append((a, b, expected))
+        for a, b, expected in variants:
+            if Fraction(solve(a, b)) != Fraction(expected):
                 raise ValueError("Template disagrees with independent reference: " + family)
             add(family, objective, template.format(a=a,b=b), expected, "numeric", objective + "；按题干指定单位判定数值。")
     if track == "language":
@@ -82,16 +114,46 @@ def bank(track):
     return rows
 
 
-def freeze(track, used, past_prompts):
-    items = bank(track)
-    candidates = [i for i in items if i["family"] not in used and
-                  not any(same_problem(i["prompt"], prompt) for prompt in past_prompts)]
-    papers = [group for group in combinations(candidates, 3)
-              if len({i["family"] for i in group}) == 3 and len({i["kind"] for i in group}) >= 2
-              and len({i["difficulty"] for i in group}) == 2]
-    if papers:
-        return [{**i, "id": uuid4().hex} for i in SystemRandom().choice(papers)]
-    raise ToolError("E_CONFLICT", "此专项剩余的未曝光题族不足三类，请选择其他专项")
+OBJECTIVE_ALIASES = {
+    "power": ("幂法则", "power rule", "幂函数求导"), "chain": ("链式法则", "chain rule", "复合求导"),
+    "integral": ("定积分", "definite integral"), "force": ("牛顿第二定律", "newton's second law"),
+    "count": ("可数名词", "countable nouns"), "article": ("不定冠词", "indefinite articles"),
+}
+
+
+def objective_matches(node, objective, aliases=()):
+    label = (node.get("name", "") + " " + node.get("desc", "")).casefold()
+    return any(re.search(r"(?<![a-z])" + re.escape(term.casefold()) + r"(?![a-z])", label)
+               for term in (objective, *aliases) if term)
+
+
+def eligible_tracks(node):
+    return [track for track in TRACKS if any(objective_matches(node, item["objective"], OBJECTIVE_ALIASES.get(item["family"], ()))
+                                             for item in bank(track))]
+
+
+def freeze(track, recent_families, past_prompts, fingerprints=(), node=None, size=3):
+    seen = set(fingerprints) | {fingerprint(prompt) for prompt in past_prompts}
+    groups = {}
+    for item in bank(track, generated=True):
+        if item["fingerprint"] in seen or any(same_problem(item["prompt"], p) for p in past_prompts):
+            continue
+        if node is not None and not objective_matches(node, item["objective"], OBJECTIVE_ALIASES.get(item["family"], ())):
+            continue
+        groups.setdefault(item["family"], []).append(item)
+    random = SystemRandom()
+    recent = Counter(recent_families)
+    families = list(groups)
+    random.shuffle(families)
+    families.sort(key=lambda family: recent[family])
+    count = min(size, len(families)) if node is not None else size
+    for selection in combinations(families, count):
+        if not selection:
+            continue
+        if node is None and len({ROLES[f] for f in selection}) < 2:
+            continue
+        return [{**random.choice(groups[family]), "id": uuid4().hex} for family in selection]
+    raise ToolError("E_CONFLICT", "符合目标的未曝光题目不足。可以返回课程做新练习，或选择其他专项。")
 
 
 def grade(items, answers, voided):

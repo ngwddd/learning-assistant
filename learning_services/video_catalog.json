@@ -12,7 +12,8 @@
       "verified_at": "2026-12-01T09:50:42+00:00",
       "level": "link_verified",
       "title": "Definition of Derivative | Single Variable Calculus | Mathematics | MIT OpenCourseWare"
-    }
+    },
+    "recall_prompt": "导数定义中的分子和分母分别表示什么？为什么要求极限？"
   },
   {
     "id": "math-2",
@@ -27,7 +28,8 @@
       "verified_at": "2026-12-01T09:50:42+00:00",
       "level": "link_verified",
       "title": "Product Rule | Single Variable Calculus | Mathematics | MIT OpenCourseWare"
-    }
+    },
+    "recall_prompt": "用自己的话解释为什么两个函数的乘积求导会出现两项。"
   },
   {
     "id": "math-3",
@@ -42,7 +44,8 @@
       "verified_at": "2026-12-01T09:50:42+00:00",
       "level": "link_verified",
       "title": "Chain Rule | Single Variable Calculus | Mathematics | MIT OpenCourseWare"
-    }
+    },
+    "recall_prompt": "写出复合函数的内层和外层，再说明两个变化率的关系。"
   },
   {
     "id": "math-4",
@@ -57,7 +60,8 @@
       "verified_at": "2026-12-01T09:50:42+00:00",
       "level": "link_verified",
       "title": "Quotient Rule | Single Variable Calculus | Mathematics | MIT OpenCourseWare"
-    }
+    },
+    "recall_prompt": "写出商法则，并说明分母在哪些点需要额外检查。"
   },
   {
     "id": "science-1",
@@ -72,7 +76,8 @@
       "verified_at": "2026-12-01T09:50:43+00:00",
       "level": "link_verified",
       "title": "Orbital Circular Motion – Period | Classical Mechanics | Physics | MIT OpenCourseWare"
-    }
+    },
+    "recall_prompt": "周期与频率分别表示什么？给出两者的换算关系。"
   },
   {
     "id": "science-2",
@@ -87,7 +92,8 @@
       "verified_at": "2026-12-01T09:50:43+00:00",
       "level": "link_verified",
       "title": "Orbital Circular Motion – Velocity | Classical Mechanics | Physics | MIT OpenCourseWare"
-    }
+    },
+    "recall_prompt": "给出一个例子，说明速率相同而速度不同。"
   },
   {
     "id": "science-3",
@@ -102,7 +108,8 @@
       "verified_at": "2026-12-01T09:50:43+00:00",
       "level": "link_verified",
       "title": "Rocket Sled - Differential Equation | Classical Mechanics | Physics | MIT OpenCourseWare"
-    }
+    },
+    "recall_prompt": "从合力到加速度，再到速度，分别需要什么信息？"
   },
   {
     "id": "science-4",
@@ -117,7 +124,8 @@
       "verified_at": "2026-12-01T09:50:43+00:00",
       "level": "link_verified",
       "title": "Window Washer Free Body Diagrams | Classical Mechanics | Physics | MIT OpenCourseWare"
-    }
+    },
+    "recall_prompt": "挑一个物体画受力图，解释为什么每个箭头都属于这个物体。"
   },
   {
     "id": "language-1",
@@ -132,7 +140,8 @@
       "verified_at": "2026-12-01T09:50:43+00:00",
       "level": "link_verified",
       "title": "Lesson 1: Welcome!"
-    }
+    },
+    "recall_prompt": "初次见面时，你会怎样用英语打招呼？"
   },
   {
     "id": "language-2",
@@ -147,7 +156,8 @@
       "verified_at": "2026-12-01T09:50:43+00:00",
       "level": "link_verified",
       "title": "Lesson 2: Hello, I'm Anna!"
-    }
+    },
+    "recall_prompt": "用英语介绍自己的名字，再问对方的名字。"
   },
   {
     "id": "language-3",
@@ -162,7 +172,8 @@
       "verified_at": "2026-12-01T09:50:43+00:00",
       "level": "link_verified",
       "title": "Lesson 3: I'm Here!"
-    }
+    },
+    "recall_prompt": "用英语接电话，用一句话确认对方的身份。"
   },
   {
     "id": "language-4",
@@ -177,6 +188,7 @@
       "verified_at": "2026-12-01T09:50:43+00:00",
       "level": "link_verified",
       "title": "Lesson 4: What Is It?"
-    }
+    },
+    "recall_prompt": "用英语问一件物品是什么，再用 a 或 an 回答。"
   }
 ]

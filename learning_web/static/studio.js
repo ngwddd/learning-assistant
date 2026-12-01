@@ -1,7 +1,8 @@
 "use strict";
 
 async function examDesk(sid, code, initial) {
-  const data = initial || await api("exam/state", {session_id: sid});
+  const data = initial?.paper && ["prepared", "active"].includes(initial.paper.status) ? initial :
+    {...await api("exam/state", {session_id: sid, node_code: code}), ...(initial ? {paper: initial.paper} : {})};
   const p = data.paper;
   show("独立专项测评");
   const change = async (action, args) => examDesk(sid, code, await api("exam/" + action, args));
@@ -21,19 +22,37 @@ async function examDesk(sid, code, initial) {
       }
       for (const r of p.reviews) result.append(node("p", r.action + " · " + r.reason));
     }
-    result.append(node("p", "选择一个专项。每卷三题，覆盖三个不同题族；专项成绩单独保存。"));
+    const size = node("select");
+    size.add(new Option("三题专项", "3"));
+    size.add(new Option("六题模拟", "6"));
+    const clock = node("select");
+    for (const [label, value] of [["不限时", "0"], ["10 分钟", "10"], ["20 分钟", "20"]]) {
+      clock.add(new Option(label, value));
+    }
+    const paperOptions = () => ({size: Number(size.value), duration_minutes: Number(clock.value)});
+    const sizeLabel = node("label", "专项题量");
+    sizeLabel.append(size);
+    const clockLabel = node("label", "作答时限");
+    clockLabel.append(clock);
+    result.append(sizeLabel, clockLabel);
+    for (const track of data.node_tracks) {
+      actions(result, button("测评当前知识点 · " + data.tracks[track],
+        () => change("prepare", {session_id: sid, node_code: code, track, purpose: "node", duration_minutes: Number(clock.value)}), true));
+    }
+    result.append(node("p", "额外专项独立记录成绩。"));
     for (const [track, label] of Object.entries(data.tracks)) {
-      actions(result, button(label, () => change("prepare", {session_id: sid, node_code: code, track})));
+      actions(result, button(label, () => change("prepare", {session_id: sid, node_code: code, track, ...paperOptions()})));
     }
     actions(result, button("返回课程与讲解", () => openCourse(sid)));
     return;
   }
-  result.append(node("p", data.tracks[p.track] + " · " + p.objectives.join("、")));
+  result.append(node("p", (p.purpose === "node" ? "当前知识点" : "额外专项") + " · " + data.tracks[p.track] + " · " + p.objectives.join("、")));
   if (p.status === "prepared") {
-    result.append(node("p", "开始后暂停工作区辅导。可保存进度、离开再继续，无强制交卷时限。"));
+    result.append(node("p", "开始后暂停工作区辅导。请保存进度。限时卷到期后只核对已保存答案。"));
     actions(result, button("开始作答", () => change("start", {paper_id: p.id}), true));
   } else {
     result.append(node("p", "开始时间 " + new Date(p.started_at).toLocaleString()));
+    if (p.deadline) result.append(node("p", "截止时间 " + new Date(p.deadline).toLocaleString()));
     const inputs = p.items.map(item => {
       const label = node("label", item.prompt);
       const input = node("input");
@@ -60,7 +79,7 @@ async function examDesk(sid, code, initial) {
   }));
 }
 
-async function mediaDesk(sid, code, loaded) {
+async function mediaDesk(sid, code, loaded, activityRevision) {
   const target = {session_id: sid, node_code: code};
   const data = loaded || await api("media/list", target);
   show("视频与主动回忆");
@@ -70,8 +89,12 @@ async function mediaDesk(sid, code, loaded) {
   for (const e of data.resources.sort((a, b) => Number(b.matches) - Number(a.matches))) {
     const box = section(e.title);
     box.append(node("p", [e.publisher, e.language, e.objective, e.matches ? "匹配本节点" : "资源目录"].join(" · ")));
-    const record = async (action, answer) => mediaDesk(sid, code, await api("media/record",
-      {...target, path_id: data.path_id, resource_id: e.id, action, ...(answer ? {answer} : {})}));
+    const record = async (action, answer) => {
+      const linked = activityRevision && e.matches && action === "recall";
+      const saved = await api("media/record", {...target, path_id: data.path_id, resource_id: e.id, action,
+        ...(answer ? {answer} : {}), ...(linked ? {activity_revision: activityRevision} : {})});
+      return linked ? nodeActivity(sid, code) : mediaDesk(sid, code, saved, activityRevision);
+    };
     if (e.url) {
       const link = node("a", "在发布方网站观看");
       link.href = e.url;
@@ -80,11 +103,12 @@ async function mediaDesk(sid, code, loaded) {
       box.append(link);
       actions(box, button("记录我已观看", () => record("watched")));
     } else {
-      actions(box, button("重新核验链接", async () => mediaDesk(sid, code, await api("media/check", {...target, resource_id: e.id}))));
+      actions(box, button("重新核验链接", async () => mediaDesk(sid, code, await api("media/check", {...target, resource_id: e.id}), activityRevision)));
     }
     const recall = node("textarea");
-    recall.placeholder = "围绕这个目标，你能独立回忆什么？";
-    box.append(recall);
+    const question = node("label", e.recall_prompt);
+    question.append(recall);
+    box.append(question);
     actions(box, button("保存目标回忆", () => record("recall", recall.value)),
       button("跳过并继续文字活动", async () => {
         await api("media/record", {...target, path_id: data.path_id, resource_id: e.id, action: "skip"});

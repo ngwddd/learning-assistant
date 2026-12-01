@@ -18,7 +18,7 @@ def resolve(store, paper_id, item_id, decision, reason):
     for row in store.main.execute("SELECT id FROM exam_paper WHERE track=?", (p["track"],)).fetchall():
         candidate = exam_records.paper(store.main, row[0])
         for i in candidate["items"]:
-            if (i["bank_id"], i["revision"]) != (target["bank_id"], target["revision"]):
+            if (i["fingerprint"], i["revision"]) != (target["fingerprint"], target["revision"]):
                 continue
             if decision == "uphold" and candidate["id"] != paper_id:
                 continue

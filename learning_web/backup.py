@@ -60,8 +60,25 @@ def backup(workspace, destination):
                     with closing(sqlite3.connect(temp / name)) as snapshot:
                         db.backup(snapshot)
             with tarfile.open(temp / archive_name, "w:gz") as archive:
+                total = count = 0
+
+                def add_file(path, name):
+                    nonlocal total, count
+                    member = archive.gettarinfo(path, arcname=name)
+                    parts = PurePosixPath(name).parts
+                    if any(_reserved_windows_name(part) or ":" in part or chr(92) in part for part in parts):
+                        raise ValueError("Workspace contains a filename incompatible with portable restore")
+                    total += member.size
+                    count += 1
+                    if total > MAX_ARCHIVE_BYTES or count > MAX_ARCHIVE_FILES:
+                        raise ValueError("Workspace exceeds the portable restore limits")
+                    with path.open("rb") as source:
+                        archive.addfile(member, source)
+                    if archive.offset - total > MAX_TAR_METADATA_BYTES - tarfile.RECORDSIZE:
+                        raise ValueError("Workspace tar metadata exceeds the portable restore limit")
+
                 for name in DATABASES:
-                    archive.add(temp / name, arcname=f"data/{name}")
+                    add_file(temp / name, f"data/{name}")
                 for directory, dirs, files in os.walk(workspace):
                     parent = Path(directory)
                     dirs[:] = [name for name in dirs if not (parent / name).is_symlink()
@@ -77,7 +94,9 @@ def backup(workspace, destination):
                         if parent == workspace / "data" and any(
                                 name == db or name.startswith(db + "-") for db in DATABASES):
                             continue
-                        archive.add(path, arcname=path.relative_to(workspace).as_posix(), recursive=False)
+                        add_file(path, path.relative_to(workspace).as_posix())
+        if (temp / archive_name).stat().st_size > MAX_ARCHIVE_BYTES:
+            raise ValueError("Compressed workspace archive exceeds the size limit")
         result = destination / archive_name
         (temp / archive_name).chmod(0o600)
         (temp / archive_name).replace(result)
