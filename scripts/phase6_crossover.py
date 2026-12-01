@@ -84,9 +84,18 @@ def score_digest(row):
     return digest({key: row.get(key) for key in fields})
 
 
-def report(plan, records, expected, as_of):
+def seal_observations(plan, records, expected):
     if freeze(plan) != expected:
         raise ValueError("Plan differs from the pre-study digest")
+    return digest({"plan_digest": expected,
+                   "observations": [{k: v for k, v in row.items() if k != "reviews"} for row in records]})
+
+
+def report(plan, records, expected, as_of, *, sealed=None):
+    if freeze(plan) != expected:
+        raise ValueError("Plan differs from the pre-study digest")
+    if (plan["data"] == "pilot_pseudonymous" or sealed) and seal_observations(plan, records, expected) != sealed:
+        raise ValueError("The pre-review observation digest is missing or does not match")
     pairs = {p["id"]: p for p in plan["pairs"]}
     pilot = plan["data"] == "pilot_pseudonymous" or plan.get("protocol") == "paired-v2"
     design = assignments(plan)
@@ -186,8 +195,19 @@ if __name__ == "__main__":
     parser.add_argument("plan", type=Path)
     parser.add_argument("--records", type=Path)
     parser.add_argument("--frozen-digest")
+    parser.add_argument("--seal", action="store_true", help="Seal unreviewed observations")
+    parser.add_argument("--records-digest")
     args = parser.parse_args()
     load = lambda p: json.loads(p.read_text(encoding="utf8"))
     plan = load(args.plan)
-    print(json.dumps(report(plan, load(args.records), args.frozen_digest, datetime.now(timezone.utc))
-                     if args.records else {"digest": freeze(plan), "assignments": assignments(plan)}, indent=2))
+    if args.records:
+        rows = load(args.records)
+        if args.seal:
+            if any(row.get("reviews") for row in rows):
+                parser.error("Seal observations before adding blind reviews")
+            result = {"records_digest": seal_observations(plan, rows, args.frozen_digest)}
+        else:
+            result = report(plan, rows, args.frozen_digest, datetime.now(timezone.utc), sealed=args.records_digest)
+    else:
+        result = {"digest": freeze(plan), "assignments": assignments(plan)}
+    print(json.dumps(result, indent=2))

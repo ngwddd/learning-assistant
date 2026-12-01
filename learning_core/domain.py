@@ -115,9 +115,11 @@ def strategies(store, sid, goal, nodes):
         elif node_domains := [kind for kind, regex in DOMAIN_PATTERNS.items()
                               if re.search(regex, node["name"], re.I)]:
             node_profile.update(domain=node_domains[0], domains=node_domains,
+                                confidence="rule_match" if len(node_domains) == 1 else "needs_confirmation",
                                 default_method=DEFAULTS[node_domains[0]][goal_profile["goal_type"]])
         chosen = strategy(node_profile, node, method or (profile_entry or {}).get("preferred_method"))
         result[node["code"]] = {**chosen, "domains": node_profile["domains"], "level": node_profile["level"],
+                                 "confidence": node_profile["confidence"],
                                  "subjects": (profile_entry or node_profile).get("subjects", []),
                                  "case_id": saved.get("case_id") if saved.get("identity") == _identity(node) else None,
                                  "source_ids": (profile_entry or {}).get("source_ids", [])}

@@ -78,7 +78,7 @@ class V03Tests(TestCase):
         self.assertEqual(result["url"], entry["url"])
 
     def test_strict_crossover_uses_frozen_assignment_and_blind_scores(self):
-        from scripts.phase6_crossover import assignments, score_digest
+        from scripts.phase6_crossover import assignments, score_digest, seal_observations
 
         def forms(offset):
             return {window: f"{offset+index:064x}" for index, window in enumerate(("immediate", "24h", "7d"))}
@@ -104,10 +104,13 @@ class V03Tests(TestCase):
         now = datetime(2026,1,15,tzinfo=timezone.utc)
         observations = report(plan, [row], frozen, now)["observations"]
         self.assertIn("unreviewed", {value["status"] for value in observations})
+        seal = seal_observations(plan, [row], frozen)
         row["reviews"] = [{"reviewer": str(i)*32, "blinded": True, "score_digest": score_digest(row)}
                           for i in (2,3)]
-        available = report(plan, [row], frozen, now)
+        available = report(plan, [row], frozen, now, sealed=seal)
         self.assertIn("measured", {record["status"] for record in available["observations"]})
         self.assertEqual(available["complete_pairs"], 0)
+        with self.assertRaises(ValueError):
+            report(plan, [{**row, "cost_usd": .03}], frozen, now, sealed=seal)
         with self.assertRaises(ValueError):
             report({**plan, "seed":"8"*32}, [row], frozen, now)

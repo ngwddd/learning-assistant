@@ -38,8 +38,9 @@ def compile_task(task, instructions, schema, context=None):
         domain = domain if isinstance(domain, str) and domain in TEACHING_FOCUS else "general"
         strategy_id = f"2:{domain}"
         focus = TEACHING_FOCUS[domain]
-        if profile.get("confidence") == "needs_confirmation" and isinstance(domains, list) and len(domains) > 1:
-            focus += " 目标包含多个领域时，先提出一个澄清问题，避免默认学习者要练其中任何一个领域。"
+        if (task in ("course_plan", "replan_segment") and profile.get("confidence") == "needs_confirmation"
+                and isinstance(domains, list) and len(domains) > 1):
+            focus += " 目标涉及多个领域时，把需要厘清的范围纳入前置诊断，避免擅自缩小目标。"
         instructions = f"{master()}\n{focus}\n当前唯一授权任务：{task} / {ACTIONS[task]}。\n{instructions}"
     elif version != "legacy":
         raise ToolError("E_MODEL_CONFIG", "未知教学策略版本")
