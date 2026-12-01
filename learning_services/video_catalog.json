@@ -13,7 +13,14 @@
       "level": "link_verified",
       "title": "Definition of Derivative | Single Variable Calculus | Mathematics | MIT OpenCourseWare"
     },
-    "recall_prompt": "导数定义中的分子和分母分别表示什么？为什么要求极限？"
+    "recall_prompt": "导数定义中的分子和分母分别表示什么？为什么要求极限？",
+    "segment": {
+      "start": 20.745,
+      "end": 33.582,
+      "source": "https://ocw.mit.edu/courses/18-01sc-single-variable-calculus-fall-2010/d6813359b07f51f6a2c8f32df489e2c5_nbtaQtX6JA.vtt",
+      "sha256": "b6537753ff67b3217ee4a2818549194b94fa9a56d2da49cacf2971a22e6f650f",
+      "question": "片段用 f(x)=1/(1+x²) 提出了哪两项任务？写出从定义求导需要的差商。"
+    }
   },
   {
     "id": "math-2",

@@ -183,9 +183,12 @@ class LearningProgress:
         if not launch:
             return {}
         observed, assessed, identities, disputed, profession_attempts = {}, set(), {}, {}, {}
+        helped = set()
         for attempt, grade in (self._guided_assessments(sid, launch) if evaluated is None else evaluated):
             node = attempt["node_code"]
             assessed.add(node)
+            if attempt["hint_level"]:
+                helped.add(node)
             family = attempt["task_problem_context"].get("problem_family") or ""
             if family.startswith("professional_review:"):
                 profession_attempts.setdefault((node, family), []).append((attempt, grade))
@@ -276,7 +279,15 @@ class LearningProgress:
                                       "reassessment_attempt_id": (setback or {}).get("id"),
                                       "retest_attempt_id": (repeated or {}).get("id"),
                                       "transfer_attempt_id": (transferred or {}).get("id")}
-            result[code] = {"status": status, "assessment_outcome": outcome,
+            vector = {
+                "R": None,
+                "U": True if any(a.get("task_kind") == "explain" for a in attempts) else None,
+                "I": True if len(attempts) >= 2 else None,
+                "T": True if status == "transfer" else None,
+                "D": True if status in ("delayed", "transfer") else None,
+            }
+            result[code] = {"status": status, "assessment_outcome": outcome, "evidence_vector": vector,
+                            "assistance_observed": code in helped,
                             "professional_evidence": professional_state,
                             "delay_due_at": delay.isoformat(timespec="seconds") if delay else None, "independent_tasks": len(attempts), "question_reviews": disputed.get(code, []),
                             "assurance": sorted({assurance(attempt["evidence"]) for attempt in attempts})}

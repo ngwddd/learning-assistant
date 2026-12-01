@@ -41,4 +41,28 @@ def execute(store, route, args):
         knowledge.get(store.main, args["id"])
         store.main.execute("UPDATE knowledge_note SET archived=? WHERE id=?", (int(args["archive"]), args["id"]))
         return {"id": args["id"], "archived": args["archive"]}
-    return knowledge.profile(store, args.get("limit", 12), args.get("before_id"))
+    profile = knowledge.profile(store, args.get("limit", 12), args.get("before_id"))
+    for course in profile["courses"]:
+        path = store.path_active(course["session_id"])
+        if path:
+            observations = node_exam_results(store.main, path["id"])
+            for node in course["nodes"]:
+                node["latest_node_exam"] = observations.get(node["code"])
+    return profile
+
+
+def node_exam_results(db, path_id):
+    from storage import exam_records
+    from . import exam_bank
+
+    evidence = {}
+    for (ident,) in db.execute("SELECT id FROM exam_paper WHERE path_id=? AND status='scored' ORDER BY rowid", (path_id,)):
+        paper = exam_records.paper(db, ident)
+        if not all(i.get("node_bound") for i in paper["items"]):
+            continue
+        void = {r["item_id"] for r in paper["reviews"] if r["action"] == "void"}
+        void.update(i["id"] for i in paper["items"] if exam_bank.retirement(i))
+        score = exam_bank.grade(paper["items"], paper["answers"], void)
+        evidence[paper["node_code"]] = {"paper_id": ident, "correct": score["correct"],
+                                        "possible": score["possible"], "self_reported_independent": bool(paper["independent"])}
+    return evidence

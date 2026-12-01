@@ -52,7 +52,18 @@ async function examDesk(sid, code, initial) {
     actions(result, button("开始作答", () => change("start", {paper_id: p.id}), true));
   } else {
     result.append(node("p", "开始时间 " + new Date(p.started_at).toLocaleString()));
-    if (p.deadline) result.append(node("p", "截止时间 " + new Date(p.deadline).toLocaleString()));
+    if (p.deadline) {
+      const countdown = node("p");
+      result.append(countdown);
+      const tick = () => {
+        if (!countdown.isConnected) return;
+        const seconds = Math.max(0, Math.ceil((Date.parse(p.deadline) - Date.now()) / 1000));
+        countdown.textContent = seconds ? "剩余 " + Math.floor(seconds / 60) + " 分 " + seconds % 60 + " 秒" :
+          "时间已到。交卷时将核对已保存的答案。";
+        if (seconds) setTimeout(tick, 1000);
+      };
+      tick();
+    }
     const inputs = p.items.map(item => {
       const label = node("label", item.prompt);
       const input = node("input");
@@ -69,8 +80,28 @@ async function examDesk(sid, code, initial) {
     const statement = node("label", "我独立完成了本卷（自报）");
     statement.prepend(independent);
     result.append(statement);
-    actions(result, button("保存草稿", () => change("save", attempt())),
-      button("交卷并查看复盘", () => change("submit", {...attempt(), independent: independent.checked}), true));
+    const saved = node("p", "编辑后自动保存", "line-note");
+    result.append(saved);
+    let timer;
+    let saving = Promise.resolve();
+    const persist = () => {
+      clearTimeout(timer);
+      saving = saving.catch(() => {}).then(async () => {
+        if (!saved.isConnected) return;
+        const body = attempt();
+        const reply = await api("exam/save", body);
+        p.revision = reply.paper.revision;
+        saved.textContent = "草稿已保存";
+      });
+      return saving;
+    };
+    for (const [, input] of inputs) input.addEventListener("input", () => {
+      saved.textContent = "正在保存…";
+      clearTimeout(timer);
+      timer = setTimeout(() => persist().catch(error => { saved.textContent = error.message; }), 250);
+    });
+    actions(result, button("保存草稿", persist),
+      button("交卷并查看复盘", async () => { clearTimeout(timer); await saving.catch(() => {}); await change("submit", {...attempt(), independent: independent.checked}); }, true));
   }
   actions(result, button("中止此卷并返回课程", async () => {
     if (!window.confirm("中止后这份试卷将关闭。继续吗？")) return;
@@ -106,7 +137,14 @@ async function mediaDesk(sid, code, loaded, activityRevision) {
       actions(box, button("重新核验链接", async () => mediaDesk(sid, code, await api("media/check", {...target, resource_id: e.id}), activityRevision)));
     }
     const recall = node("textarea");
-    const question = node("label", e.recall_prompt);
+    if (e.segment) {
+      const citation = node("a", "查看发布方字幕");
+      citation.href = e.segment.source;
+      citation.target = "_blank";
+      citation.rel = "noopener noreferrer";
+      box.append(node("p", "字幕核对片段 " + e.segment.start + "–" + e.segment.end + " 秒"), citation);
+    }
+    const question = node("label", e.segment?.question || e.recall_prompt);
     question.append(recall);
     box.append(question);
     actions(box, button("保存目标回忆", () => record("recall", recall.value)),

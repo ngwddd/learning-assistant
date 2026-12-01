@@ -334,6 +334,21 @@ def main():
                 output = {"protocol": plan["protocol"], "data": dataset["data"], "rubric_version": rubrics["version"],
                           "rubric_digest": digest(rubrics), "plan_digest": args.plan_digest, "records_digest": seal,
                           "arms": summarize(cases, reviewers, dataset.get("reviews", []))}
+    if args.mode == "report":
+        # Count only paired baseline / day-seven observations accepted by blinded reviewers.
+        gains = {}
+        for arm, windows in output["arms"].items():
+            transitions = windows["7d"].get("paired_with_baseline", {})
+            n = sum(transitions.values())
+            delta = 0
+            for transition, count in transitions.items():
+                before, after = transition.split("->")
+                delta += count * (int(after == "correct") - int(before == "correct"))
+            gains[arm] = {"paired": n, "gain_pp": round(100 * delta / n, 2) if n else None}
+        valid = all(row["paired"] for row in gains.values())
+        output["day_seven"] = {"groups": gains, "difference_in_gain_pp": round(
+            gains["intervention"]["gain_pp"] - gains["control"]["gain_pp"], 2) if valid else None,
+            "evidence": "synthetic" if dataset["data"] == "synthetic" else "paired_pilot" if valid else "pending"}
     print(json.dumps(output, ensure_ascii=False, indent=2))
 
 

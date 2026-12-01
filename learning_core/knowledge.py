@@ -69,6 +69,12 @@ def profile(store, limit, before=None):
                    "independent_tasks": competency.get(node["code"], {}).get("independent_tasks", 0),
                    "professional_evidence": competency.get(node["code"], {}).get("professional_evidence")}
                  for node in path["spec"]["nodes"]]
+        recalls = records.recall_by_node(db, path["id"])
+        for item in nodes:
+            evidence = competency.get(item["code"], {})
+            item["evidence_vector"] = {**dict.fromkeys("RUITD"), **evidence.get("evidence_vector", {}),
+                                       "R": recalls.get(item["code"])}
+            item["assistance_observed"] = evidence.get("assistance_observed", False)
         observations = records.observation_count(db, sid)
         result.append({"session_id": sid, "title": row["title"], "domains": confirmed["domains"],
                        "self_report": {"level": confirmed["level"], "subjects": confirmed.get("subjects", []),
