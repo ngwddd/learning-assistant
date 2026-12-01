@@ -8,6 +8,7 @@ from learning_services import exam_bank, video_resources
 from scripts.review_exam import resolve
 from storage.common import transaction
 from store import Store
+from tests.test_golden_baseline import client
 from tests.test_phase1_http import running
 from tests.test_phase2 import create, expect, WebModel
 
@@ -39,6 +40,10 @@ class StudioTest(TestCase):
             for i in active["items"]:
                 self.assertEqual(set(i), {"id", "prompt", "answer"})
             expect(call, "media/list", target, 409)
+            with client(Path(root) / "alpha") as mcp:
+                self.assertEqual(mcp.call("lesson_get", target)[1]["code"], "E_CONFLICT")
+            expect(call, "exam/save", {**identity, "revision": active["revision"],
+                                       "answers": [{"id":"different-paper", "answer":"15"}]}, 400)
             expect(call, "exam/state", identity, 404, token="beta")
             attempt = {**identity, "revision": active["revision"], "answers": [{"id":active["items"][0]["id"], "answer":"0"}]}
             saved = expect(call, "exam/save", attempt)["paper"]
@@ -55,6 +60,11 @@ class StudioTest(TestCase):
             reviewed = expect(call, "exam/state", identity)["paper"]
             self.assertEqual(reviewed["score"]["possible"], 2)
             self.assertEqual(len(reviewed["reviews"]), 2)
+            second = expect(call, "exam/prepare", {**target, "track": "math"})["paper"]
+            second = expect(call, "exam/start", {"paper_id": second["id"]})["paper"]
+            self.assertFalse(set(second["objectives"]) & set(reviewed["objectives"]))
+            expect(call, "exam/submit", submission, key="submit", expected=409)
+            expect(call, "exam/abort", {"paper_id":second["id"], "revision":second["revision"]})
             self.assertEqual(expect(call, "media/list", target)["activities"][0]["action"], "recall")
 
     def test_unavailable_resource_has_no_external_target(self):

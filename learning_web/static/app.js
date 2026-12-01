@@ -825,7 +825,7 @@ async function openCourse(sid, focusReview) {
     return;
   }
   const exam = await api("exam/state", {session_id: sid});
-  if (exam.paper?.status === "active" || exam.paper?.status === "prepared") return examDesk(sid, exam.paper.node_code, exam);
+  if (exam.paper?.status === "active" || exam.paper?.status === "prepared") return examDesk(exam.paper.session_id, exam.paper.node_code, exam);
   const course = data.path.spec;
   if (focusReview && data.practice?.review_nodes?.includes(focusReview)) {
     const pending = (data.pending_judgments || []).filter(record => record.node_code === focusReview);
@@ -1039,6 +1039,12 @@ $("#usage").addEventListener("click", () => perform(async () => {
 }, $("#usage")));
 async function restoreWorkspace() {
   state.sessionKey = await workspaceKey("session");
+  const assessment = await api("exam/state", {});
+  if (["prepared", "active"].includes(assessment.paper?.status)) {
+    state.session = assessment.paper.session_id;
+    sessionStorage.setItem(state.sessionKey, state.session);
+    return examDesk(state.session, assessment.paper.node_code, assessment);
+  }
   await restoreMaterials();
   await recent();
   await memories();
