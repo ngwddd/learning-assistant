@@ -207,35 +207,3 @@ async function learningPreferences() {
     await abilityProfile();
   }), button("返回能力档案", () => abilityProfile()));
 }
-
-async function diagnosticDesk(sid, code) {
-  const data = await api("learning/diagnostics", {session_id: sid, ...(code && {node_code: code})});
-  show("跨课程诊断");
-  for (const item of data.candidates) {
-    actions(result, button("用「" + item.ability + "」生成诊断题", async () => {
-      await api("learning/next_exercise", {session_id: sid, node_code: code,
-        diagnostic: {course_id: item.course_id, node_code: item.node_code}});
-      await openCourse(sid);
-    }));
-  }
-  if (!data.candidates.length) result.append(node("p", "当前没有可用于出题的相关旧能力。"));
-  for (const entry of data.diagnostics) {
-    const labels = {ok: "通过", fail: "未通过", partial: "部分通过", undecidable: "待判定"};
-    const state = labels[entry.result] || (entry.attempt_id ? "待判定" : "待作答");
-    const panel = section("课程 v" + entry.target_version + " · " + entry.node_code + " · " + state);
-    for (const attempt of entry.attempts || []) {
-      const record = node("details");
-      record.append(node("summary", attempt.created_at.replace("T", " ") + " · " + (labels[attempt.result] || "待判定")));
-      for (const review of attempt.revisions) {
-        const before = labels[review.previous.result] || review.previous.result;
-        const after = labels[review.current.result] || review.current.result;
-        const by = review.current.assurance === "human_review" ? "人工复核" : "模型复核";
-        record.append(node("p", by + " · " + before + " → " + after + (review.current.reason ? " · " + review.current.reason : "")));
-      }
-      panel.append(record);
-    }
-    actions(panel, button("查看源课程 v" + entry.source_version, () => openCourse(entry.source_course)));
-    result.append(panel);
-  }
-  actions(result, button("返回课程", () => openCourse(sid)));
-}

@@ -1,0 +1,303 @@
+"use strict";
+
+function courseFrame(course, title, step) {
+  show(title);
+  result.dataset.flow = "course";
+  const trail = node("div", "", "course-trail");
+  trail.append(button(course.title, () => courseOutline(course)));
+  if (step) trail.append(node("span", step));
+  result.prepend(trail);
+  focusLearningResult();
+}
+
+function courseOutline(course) {
+  show("课程目录");
+  const {sid, data, code, title} = course;
+  const list = node("ol", "", "path-bands");
+  for (const band of data.path.spec.bands) {
+    const item = node("li", band.name);
+    const outline = node("ul");
+    for (const id of band.nodes) {
+      const unit = data.path.spec.nodes.find(entry => entry.code === id);
+      if (!unit) continue;
+      const point = node("li", unit.name);
+      if (id === code) point.append(node("span", "当前学习", "current-unit"));
+      outline.append(point);
+    }
+    item.append(outline);
+    list.append(item);
+  }
+  result.append(node("p", title, "line-note"), list);
+  actions(result, button("返回学习", () => openCourse(sid), true),
+    button("课程设置", () => courseSettings(course)));
+  focusLearningResult();
+}
+
+async function courseSettings(course) {
+  const {sid, data, code} = course;
+  courseFrame(course, "课程设置");
+  if (code) {
+    actions(result, button("复习选择题", () => openLessonQuiz(sid, code, course.unit.name)),
+      button("相关视频", () => mediaDesk(sid, code)),
+      button("独立专项测评", () => examDesk(sid, code)));
+  }
+  const storage = await workspaceKey("replan:" + sid);
+  const replan = node("details");
+  replan.append(node("summary", "调整后续路径"),
+    adjustment(data.path.spec.bands, sid, JSON.parse(sessionStorage.getItem(storage) || "null"), storage));
+  result.append(replan);
+  const methods = node("details");
+  methods.append(node("summary", "学习方法与资料"));
+  methods.addEventListener("toggle", () => {
+    if (!methods.open || methods.childElementCount > 1) return;
+    perform(async () => {
+      const domain = await api("domain/strategy", {session_id: sid});
+      if (methods.childElementCount === 1) methods.append(domainWorkbench(domain, code, sid));
+    });
+  });
+  result.append(methods);
+}
+
+async function openCourse(sid, focusReview, stage) {
+  state.session = sid;
+  if (state.sessionKey) sessionStorage.setItem(state.sessionKey, sid);
+  const data = await api("learning/state", {session_id: sid});
+  const title = data.session?.title || "学习路径";
+  if (!data.path) {
+    show(title);
+    actions(result, button("生成学习路径", async () => {
+      if (data.session.stage === "A") await api("goals/confirm", {session_id: sid, terminal: data.session.raw_goal});
+      await draftCourse(sid);
+    }, true));
+    return;
+  }
+  const exam = await api("exam/state", {session_id: sid});
+  if (["active", "prepared"].includes(exam.paper?.status)) return examDesk(sid, exam.paper.node_code, exam);
+  const practice = data.practice || {};
+  const review = practice.review_nodes?.includes(focusReview) ? focusReview : practice.review_nodes?.[0];
+  const code = stage?.code || review || practice.ready_nodes?.[0] ||
+    (data.pending_judgments || [])[0]?.node_code;
+  const unit = data.path.spec.nodes.find(item => item.code === code);
+  const course = {sid, data, title, code, unit, review: code != null && code === review};
+  if (stage?.readOnly && unit) {
+    course.lesson = (await api("learning/lesson", courseScope(course))).lesson;
+    return courseBasics(course);
+  }
+  if (!unit && practice.checkpoint_ready) {
+    const gate = await api("learning/gate", {session_id: sid});
+    courseFrame(course, "阶段检查");
+    if (gate.band && gate.checkpoint) result.append(checkpointBlock(gate, sid));
+    return;
+  }
+  if (!unit) {
+    courseFrame(course, title);
+    if ((practice.complete || data.stage === "G") && !Object.keys(data.mastery_gaps || {}).length) {
+      actions(result, button("查看结课", async () => {
+        await api("learning/week", {session_id: sid});
+        await api("learning/gate", {session_id: sid});
+        const summary = await api("learning/graduate", {session_id: sid});
+        labelText(status, summary.graduation_validity?.status === "valid" ? "课程已确认结课。" : "请先完成复核。");
+      }, true));
+    } else {
+      const dates = Object.values(practice.mastery_practice || {}).map(item => item.available_at).filter(Boolean).sort();
+      result.append(node("p", dates[0] ? translate("下次复测") + " · " + new Date(dates[0]).toLocaleString()
+        : "当前没有待做内容，可以查看课程目录。", "lesson-copy"));
+    }
+    return;
+  }
+  const pending = (data.pending_judgments || []).find(item => item.node_code === code);
+  if (pending && !stage?.basics) return coursePending(course, pending);
+  if (stage?.basics || !course.review && !data.completed_lessons?.includes(code)) {
+    course.lesson = (await api("learning/lesson", courseScope(course))).lesson;
+    return courseBasics(course);
+  }
+  return coursePractice(course);
+}
+
+function courseScope(course) {
+  return {session_id: course.sid, node_code: course.code};
+}
+
+function nodeActivity(sid, code) {
+  return openCourse(sid, undefined, {code, basics: true, readOnly: true});
+}
+
+function courseBasics(course) {
+  courseFrame(course, course.unit.name, "基础概念");
+  const {lesson} = course;
+  if (!lesson) {
+    result.append(node("p", "本节还没有讲解。先补上基础和完整例子，再开始练习。", "lesson-copy"));
+    actions(result, button("准备本节讲解", async () => {
+      await api("domain/lesson", courseScope(course));
+      await openCourse(course.sid, undefined, {code: course.code, basics: true});
+    }, true));
+    return;
+  }
+  result.append(inquiryText(lesson.explanation, "lesson-copy"));
+  if (lesson.terms?.length) {
+    const terms = node("ul", "", "lesson-terms");
+    for (const term of lesson.terms) terms.append(node("li", term));
+    result.append(terms);
+  }
+  const extra = node("div", "", "lesson-help");
+  const explain = button("换个例子讲", async () => {
+    const reply = await api("learning/lesson_help", courseScope(course), undefined, "lesson-help:" + lesson.content_digest);
+    extra.replaceChildren(node("h3", "另一种解释"), inquiryText(reply.answer, "lesson-copy"));
+    explain.hidden = true;
+  });
+  actions(result, ...(lesson.example ? [button("看完整例子", () => readCourseExample(course, null, true), true)] : []), explain);
+  result.append(extra);
+}
+
+async function readCourseExample(course, after, allowPractice = false) {
+  course.lesson = (await api("learning/lesson", courseScope(course))).lesson;
+  if (!course.lesson?.example) return courseBasics(course);
+  courseExample(course, allowPractice);
+  if (after) actions(result, after);
+}
+
+function courseExample(course, allowPractice = true) {
+  courseFrame(course, course.unit.name, "完整示范");
+  const {lesson} = course;
+  result.append(node("p", lesson.example.prompt, "exercise-prompt"),
+    inquiryText(lesson.example.walkthrough, "lesson-copy"));
+  const practice = course.data.practice;
+  const canPractise = allowPractice &&
+    (practice?.ready_nodes?.includes(course.code) || practice?.review_nodes?.includes(course.code));
+  actions(result, ...(canPractise ? [button("做一道练习", async () => {
+    await api("learning/lesson", {...courseScope(course), completed: true, content_digest: lesson.content_digest});
+    await coursePractice(course);
+  }, true)] : []), button("回看基础", () => courseBasics(course)));
+}
+
+async function coursePractice(course, retry) {
+  const {sid, data, code, review} = course;
+  if (!review && data.practice?.method_nodes?.[code]) {
+    const chain = await api("domain/execution", courseScope(course));
+    if (!chain.execution_passed) {
+      courseFrame(course, course.unit.name, "练习");
+      result.append(methodSteps(chain, sid));
+      actions(result, button("回看例子", () => readCourseExample(course)));
+      return;
+    }
+  }
+  let day, task;
+  if (review) {
+    const current = await api("learning/review_tasks", courseScope(course));
+    task = current.tasks[0];
+  } else {
+    day = await api("learning/day", {session_id: sid});
+    task = day.tasks.find(item => item.node_code === code);
+  }
+  if (task) return courseExercise(course, task);
+  courseFrame(course, course.unit.name, review ? "复测" : "练习");
+  const waiting = day && (day.remaining_daily_minutes === 0 || day.warnings?.length && !day.next_task);
+  if (waiting) {
+    result.append(node("p", day.warnings?.[0] || "今天的学习时间已用完。下次可以从这里继续。", "lesson-copy"));
+    actions(result, button("回看例子", () => readCourseExample(course)));
+    return;
+  }
+  const generate = async () => {
+    await api("learning/next_exercise", {...courseScope(course), review, ...(retry && {retry_task_id: retry})});
+    await coursePractice(course);
+  };
+  const control = button(retry ? "重试生成" : "开始练习", generate, true);
+  control.hidden = !!retry;
+  actions(result, control, button("回看例子", () => readCourseExample(course, button("返回练习", () => coursePractice(course)))));
+  if (retry) {
+    try { await generate(); } finally { control.hidden = false; }
+  }
+}
+
+function courseExercise(course, task, saved = "", assist = "") {
+  courseFrame(course, course.unit.name, course.review ? "复测" : "练习");
+  result.append(inquiryText(task.prompt, "exercise-prompt"));
+  const field = input("你的答案", result, input => {
+    input.rows = 3;
+    input.maxLength = 8000;
+    input.value = saved;
+  }, "textarea");
+  const feedback = node("p", assist, "practice-hint");
+  feedback.setAttribute("role", "status");
+  feedback.hidden = !assist;
+  result.append(feedback);
+  const scope = {session_id: course.sid, task_id: task.id};
+  const submit = async () => {
+    if (!field.value.trim()) throw new Error("请先填写答案");
+    const reply = await api("learning/submit", {...scope, answer: field.value.trim()});
+    if (!reply.attempt_id) {
+      feedback.hidden = false;
+      feedback.textContent = reply.verification_note || translate("请按题目要求填写答案。");
+    } else if (reply.evidence === "pending-judge") {
+      await checkCourseAnswer(course, scope, reply.attempt_id, field.value, task.prompt);
+    } else {
+      courseFeedback(course, scope, reply, field.value, task.prompt);
+    }
+  };
+  const showHint = async () => {
+    const hint = await api("learning/hint", scope);
+    feedback.hidden = false;
+    feedback.textContent = hint.text || translate("没有更多提示，可以回看完整例子。");
+  };
+  actions(result, button("提交作答", submit, true), button("给我提示", showHint));
+  actions(result, button("回看例子", () => readCourseExample(course,
+    button("返回这道题", () => courseExercise(course, task, field.value, feedback.textContent)))));
+}
+
+async function checkCourseAnswer(course, scope, attemptId, answer, prompt, extra = "") {
+  const pending = {task_id: scope.task_id, attempt_id: attemptId, answer};
+  // A provider failure must leave the saved answer on a screen where it can be checked later.
+  const control = coursePending(course, pending);
+  control.disabled = true;
+  let saved;
+  try {
+    saved = await api("learning/evaluate", {...scope, attempt_id: attemptId,
+      ...(extra && {supporting_evidence: extra})});
+  } finally {
+    control.disabled = false;
+  }
+  if (saved.review_status === "needs_evidence") {
+    return coursePending(course, {...pending, reason: saved.reason});
+  }
+  courseFeedback(course, scope, saved, answer, prompt);
+}
+
+function coursePending(course, pending) {
+  courseFrame(course, course.unit.name, "作答反馈");
+  const {answer, reason, task_id, attempt_id} = pending;
+  result.append(node("p", "你的答案已保存。", "line-note"), node("p", answer, "learner-answer"));
+  if (reason) result.append(inquiryText(reason, "lesson-copy"));
+  const extra = input("补充你的思路（可选）", result, field => {field.rows = 2;}, "textarea");
+  const check = button("核对答案", () => checkCourseAnswer(course,
+    {session_id: course.sid, task_id}, attempt_id, answer, undefined, extra.value.trim()), true);
+  actions(result, check);
+  return check;
+}
+
+function courseFeedback(course, scope, feedback, answer, prompt) {
+  const outcome = feedback.judge || feedback.result;
+  const passed = outcome === "ok";
+  courseFrame(course, course.unit.name, "作答反馈");
+  const heading = passed ? "这题答对了" : outcome === "partial" ? "答对了一部分" : "这题还没答对";
+  const card = node("div", "", "feedback-card");
+  card.append(node("h3", heading));
+  if (prompt) card.append(inquiryText(prompt, "line-note"));
+  card.append(node("p", answer, "learner-answer"));
+  if (feedback.reason) card.append(inquiryText(feedback.reason, "lesson-copy"));
+  else if (feedback.hint_level > 0 && passed) card.append(node("p", "下一题试着不看提示，核对自己能否独立完成。"));
+  result.append(card);
+  const more = node("div");
+  const explain = button("查看本题解析", async () => {
+    const solved = await api("learning/explain", scope);
+    more.replaceChildren(inquiryText(solved.answer, "lesson-copy"));
+    explain.hidden = true;
+  });
+  if (!passed) {
+    actions(result, explain, button("换一道题练", () => coursePractice(course, scope.task_id), true));
+  } else {
+    actions(result, button("继续学习", () => openCourse(course.sid), true), explain);
+  }
+  actions(result, button("回看例子", () => readCourseExample(course,
+    button("返回作答反馈", () => courseFeedback(course, scope, feedback, answer, prompt)))));
+  result.append(more);
+}

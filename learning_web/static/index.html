@@ -9,40 +9,59 @@
 <script defer src="/intake.js"></script>
 <script defer src="/studio.js"></script>
 <script defer src="/study-ui.js"></script>
+<script defer src="/course-tools.js"></script>
+<script defer src="/course-flow.js"></script>
 <script defer src="/app.js"></script>
 <script defer src="/phase4.js"></script>
 <script defer src="/phase5.js"></script>
 </head>
 <body>
 <header class="site-header">
-  <button id="home" type="button" class="brand quiet">学习助手</button>
-  <div class="header-actions">
-  <button id="history-page" class="quiet" type="button">学习记录</button>
-  <button id="locale" class="quiet" type="button" aria-label="Switch language">English</button>
-  <button type="button" id="theme" class="quiet">深色</button>
-  <button type="button" id="connect" class="quiet">连接工作区</button></div>
+  <div class="header-inner">
+    <button id="home" type="button" class="brand quiet">学习助手</button>
+    <nav class="header-actions" aria-label="主导航">
+      <button id="history-page" class="quiet nav-link" type="button">学习记录</button>
+      <details id="settings-menu" class="header-settings">
+        <summary>设置</summary>
+        <div class="settings-items">
+          <button id="locale" class="quiet" type="button" aria-label="Switch language">English</button>
+          <button type="button" id="theme" class="quiet">深色</button>
+          <button type="button" id="connect" class="quiet">连接工作区</button>
+        </div>
+      </details>
+    </nav>
+  </div>
 </header>
 <main class="layout">
   <section class="hero" aria-labelledby="main-title">
     <div id="composer">
     <h1 id="main-title">今天想学什么？</h1>
-    <div class="modes" role="group" aria-label="学习方式">
-      <button type="button" data-mode="auto" aria-pressed="true"><strong>自动</strong><span>识别需求</span></button>
-      <button type="button" data-mode="answer" aria-pressed="false"><strong>了解</strong><span>单题解答</span></button>
-      <button type="button" data-mode="explore" aria-pressed="false"><strong>探索</strong><span>主题与分支</span></button>
-      <button type="button" data-mode="learn" aria-pressed="false"><strong>学会</strong><span>课程与练习</span></button>
-      <button type="button" data-mode="memory" aria-pressed="false"><strong>记住</strong><span>选择题自测</span></button>
-    </div>
-    <p id="mode-help" class="line-note">根据输入选择了解、探索、学会或记住。意图不明确时由你决定。</p>
+    <p class="home-intro">从一个问题开始。先读懂，再用一道题检验。</p>
     <form id="entry" class="entry">
-      <label class="sr-only" for="question">问题、学习目标或记忆卡片</label>
-      <textarea id="question" rows="3" maxlength="8000" required aria-describedby="mode-help" placeholder="例如，二细和三细有什么区别？"></textarea>
-      <div class="voice-row">
-        <button type="button" id="voice-input" class="quiet">语音输入</button>
-        <button type="button" id="keyboard-voice" class="quiet">键盘听写</button>
-        <select id="voice-language" aria-label="语音语言"><option value="zh-CN">中文</option><option value="en-US">English</option></select>
-        <span id="voice-status" class="line-note" role="status"></span>
+      <label class="sr-only" for="question">问题或学习目标</label>
+      <textarea id="question" rows="3" maxlength="8000" required placeholder="例如，我想从零学会数据库"></textarea>
+      <div class="entry-actions">
+        <details id="mode-choice">
+          <summary><span>学习方式</span><span id="selected-mode">自动</span></summary>
+          <div class="modes" role="group" aria-label="学习方式">
+            <button type="button" data-mode="auto" aria-pressed="true"><strong>自动</strong><span>识别需求</span></button>
+            <button type="button" data-mode="answer" aria-pressed="false"><strong>了解</strong><span>解释与示例</span></button>
+            <button type="button" data-mode="explore" aria-pressed="false"><strong>探索</strong><span>主题与分支</span></button>
+            <button type="button" data-mode="learn" aria-pressed="false"><strong>学会</strong><span>课程与练习</span></button>
+            <button type="button" data-mode="memory" aria-pressed="false"><strong>记住</strong><span>选择题自测</span></button>
+          </div>
+        </details>
+        <button type="submit" id="go">开始</button>
       </div>
+      <details class="voice-tools">
+        <summary>语音输入</summary>
+        <div class="voice-row">
+          <button type="button" id="voice-input" class="quiet">开始听写</button>
+          <button type="button" id="keyboard-voice" class="quiet">键盘听写</button>
+          <select id="voice-language" aria-label="语音语言"><option value="zh-CN">中文</option><option value="en-US">English</option></select>
+        </div>
+        <p id="voice-status" class="line-note" role="status"></p>
+      </details>
       <details id="material-row">
         <summary>学习资料</summary>
         <label for="materials">粘贴摘录</label><textarea id="materials" rows="2" maxlength="3000" placeholder="输入相关的知识、例题或笔记"></textarea>
@@ -55,7 +74,6 @@
         <p id="material-status" class="line-note" role="status"></p>
         <ul id="material-draft" class="plain-list"></ul>
       </details>
-      <div class="entry-actions"><span id="route-note" class="line-note" role="status"></span><button type="submit" id="go">识别学习方式</button></div>
     </form>
     </div>
     <p id="status" class="status" role="status" aria-live="polite"></p>
@@ -63,7 +81,10 @@
   </section>
   <aside class="sidebar" aria-label="学习记录">
     <section>
-      <details><summary>更多工具</summary>
+      <div class="section-heading"><h1>学习记录</h1><button id="refresh" type="button" class="quiet">刷新</button></div>
+      <ul id="recent" class="plain-list"></ul>
+    </section>
+    <details class="workspace-tools"><summary>更多工具</summary>
       <div class="study-links">
         <button id="agenda" class="quiet" type="button">今日学习</button>
         <button id="memory-desk" class="quiet" type="button">旧记忆工具</button>
@@ -72,20 +93,9 @@
         <button id="ability-profile" class="quiet" type="button">能力档案</button>
         <button id="practice-desk" class="quiet" type="button">周期实践</button>
       </div>
-      </details>
-    </section>
-    <section>
-      <div class="section-heading"><h2>最近学习</h2><button id="refresh" type="button" class="quiet">刷新</button></div>
-      <ul id="recent" class="plain-list"></ul>
-    </section>
-    <section>
       <div class="section-heading"><h2>模型用量</h2><button id="usage" type="button" class="quiet">查看</button></div>
       <p id="usage-info" class="line-note"></p>
-    </section>
-    <section hidden>
-      <div class="section-heading"><h2>记忆卡片</h2><button id="cards" type="button" class="quiet">查看</button></div>
-      <ul id="memory-list" class="plain-list"></ul>
-    </section>
+    </details>
   </aside>
 </main>
 <dialog id="access-dialog" aria-labelledby="access-title">

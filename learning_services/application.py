@@ -26,10 +26,18 @@ from learning_contracts.results import public_result
 from learning_contracts.generation import INPUTS as _EXTRAS
 
 _OPERATION_INPUTS = operation_inputs(TASK_KINDS)
+def _learning_state(store, args):
+    state = get_learning_state(store, args, review_details=True)
+    if state.get("path"):
+        _, seen = store.lesson_snapshot(state["session_id"], state["path"]["path_id"])
+        state["completed_lessons"] = sorted(seen)
+    return state
+
+
 _SERVICES = {
     "goals/open": ("session_open", open_goal),
     "goals/confirm": ("goal_confirm", confirm_goal),
-    "learning/state": ("learning_state", lambda store, args: get_learning_state(store, args, review_details=True)),
+    "learning/state": ("learning_state", _learning_state),
     "learning/day": ("day_start", start_day),
     "learning/lesson": ("lesson_get", get_lesson),
 }

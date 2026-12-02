@@ -41,6 +41,8 @@ def _day(value):
 
 def _state(value):
     result = _pick(value, "ok session_id title stage path_version next_action due_review_count total_nodes verified_nodes passed_nodes")
+    if "completed_lessons" in value:
+        result["completed_lessons"] = _strings(value["completed_lessons"])
     if "goal" in value:
         g = value["goal"]
         result["goal"] = _pick(g, "session_id terminal deadline hours_week") if isinstance(g, dict) else g
@@ -98,7 +100,7 @@ def public_result(route, value):
         # Domain responses are built from the method registry and the public research adapters.
         return value
     if route.startswith(("knowledge/", "memory/", "model/")) or route in {
-        "learning/next_exercise", "learning/hint", "learning/gate", "learning/sources",
+        "learning/next_exercise", "learning/hint", "learning/explain", "learning/lesson_help", "learning/gate", "learning/sources",
         "learning/week", "learning/checkpoint", "learning/graduate", "plans/history",
         "plans/replan", "plans/restore_preview", "plans/apply_replan", "plans/cancel_replan",
     }:
@@ -131,7 +133,7 @@ def public_result(route, value):
     if route == "goals/open":
         return _pick(value, "ok session_id stage note")
     result = _pick(value, "ok attempt_id result verdict judge assurance evidence review_status next_action "
-                          "review_interval_days reason revision_id checks_total")
+                          "review_interval_days reason revision_id checks_total verification_note hint_level node_passed")
     if "usage" in value:
         result["usage"] = _usage(value["usage"])
     return result

@@ -89,8 +89,10 @@ def main():
             with urlopen(prefix + "/", timeout=10) as page:
                 assert "学习助手" in page.read().decode("utf-8")
                 assert "connect-src 'self'" in page.headers["Content-Security-Policy"]
-            with urlopen(prefix + "/app.js", timeout=10) as script:
+            with urlopen(prefix + "/course-tools.js", timeout=10) as script:
                 assert b"plans/apply_replan" in script.read()
+            with urlopen(prefix + "/course-flow.js", timeout=10) as script:
+                assert b"learning/explain" in script.read()
             with urlopen(prefix + "/phase4.js", timeout=10) as script:
                 assert b"agenda/today" in script.read()
             with urlopen(prefix + "/phase5.js", timeout=10) as script:

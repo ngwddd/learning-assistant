@@ -43,10 +43,13 @@ ROUTES = {
                                         "items": {"type": "string", "maxLength": 3000}},
                           "relation": {"enum": list(RELATIONS)}}, ["question"]),
     "learning/next_exercise": ({**SID, "node_code": ID, "review": {"type": "boolean"}, "activity_revision": ID,
+                                "retry_task_id": ID,
                                 "diagnostic": {"type": "object", "properties": {"course_id": ID, "node_code": ID},
                                                "required": ["course_id", "node_code"], "additionalProperties": False}},
                                ["session_id", "node_code"]),
     "learning/hint": (TASK, list(TASK)),
+    "learning/explain": (TASK, list(TASK)),
+    "learning/lesson_help": ({**SID, "node_code": ID}, ["session_id", "node_code"]),
     "learning/checkpoint": ({**SID, "band_code": ID, "submission": TEXT}, ["session_id", "band_code", "submission"]),
     "learning/review_tasks": ({**SID, "node_code": ID}, ["session_id", "node_code"]),
     "learning/gate": (SID, list(SID)),
@@ -65,5 +68,5 @@ ROUTES = {
     "memory/save": ({"front": TEXT, "back": TEXT}, ["front", "back"]),
     "memory/list": ({}, []),
 }
-MODEL = {"domain/review", "domain/lesson", "domain/profile", "knowledge/interpret", "domain/research", "knowledge/answer", "learning/next_exercise", "learning/checkpoint", "plans/replan"}
+MODEL = {"learning/lesson_help", "domain/review", "domain/lesson", "domain/profile", "knowledge/interpret", "domain/research", "knowledge/answer", "learning/next_exercise", "learning/checkpoint", "plans/replan"}
 READ_ONLY = {"plans/compare", "learning/review_tasks", "domain/execution", "domain/strategy", "plans/history", "memory/list", "learning/sources", "knowledge/intent", "model/status"}

@@ -72,3 +72,40 @@ class ReviewFlowTest(TestCase):
             restore(archive, work/"restored")
             with closing(Store(work/"restored")) as store:
                 self.assertEqual(store.main.execute("SELECT COUNT(*) FROM web_quiz").fetchone()[0], 2)
+
+    def test_course_explanation_after_grading_and_distinct_retry(self):
+        class RetryModel(WebModel):
+            def generate(self, task, instructions, context, schema, **kwargs):
+                if task == "practice_question":
+                    self.retry_context = context["previous_exercise"]
+                    if kwargs.get("on_request"):
+                        kwargs["on_request"]()
+                    return Generation({"prompt": self.retry_prompt, "reference": "把两项金额分开，再相加。",
+                                       "hints": ["分别定位费用", "把两项相加", "用分项复核合计"],
+                                       "answer_type": "numeric", "expected": "13", "minutes": 2}, "fixture", 50, 25)
+                return super().generate(task, instructions, context, schema, **kwargs)
+
+        model = RetryModel()
+        with TemporaryDirectory() as root, running(root, model) as call:
+            course, published = create(call)
+            lesson = {**course, "node_code": "n01"}
+            exercise = published["first_session"]["tasks"][0]
+            scope = {**course, "task_id": exercise["id"]}
+            self.assertEqual(expect(call, "learning/state", course)["completed_lessons"], [])
+            expect(call, "learning/explain", scope, 409)
+            extra = expect(call, "learning/lesson_help", lesson)
+            self.assertTrue(extra["answer"])
+            self.assertEqual(expect(call, "learning/state", course)["completed_lessons"], [])
+            expect(call, "learning/explain", scope, 404, token="beta")
+            expect(call, "learning/lesson", {**lesson, "completed": True})
+            self.assertEqual(expect(call, "learning/state", course)["completed_lessons"], ["n01"])
+            self.assertEqual(expect(call, "learning/submit", {**scope, "answer": "3"})["result"], "fail")
+            feedback = expect(call, "learning/explain", scope)
+            self.assertIn("15", feedback["answer"])
+            request = {**lesson, "retry_task_id": exercise["id"]}
+            model.retry_prompt = exercise["prompt"]
+            expect(call, "learning/next_exercise", request, 502)
+            model.retry_prompt = "分别为六元水费和七元电费填写金额，核对账簿内二者合计。"
+            new = expect(call, "learning/next_exercise", request)
+            self.assertNotEqual(new["task_id"], exercise["id"])
+            self.assertEqual(model.retry_context["verdict"], "fail")
