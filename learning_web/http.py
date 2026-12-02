@@ -37,6 +37,8 @@ class LearningHTTPServer(ThreadingHTTPServer):
     # Close waits for in-flight request handlers before a workspace is removed.
     daemon_threads = False
     block_on_close = True
+    # Queue short connection bursts separately from the active-handler limit.
+    request_queue_size = 128
 
     def process_request(self, request, address):
         if self.slots is not None and not self.slots.acquire(blocking=False):
