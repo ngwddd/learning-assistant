@@ -89,12 +89,12 @@ async function api(path, data = {}, signal, logicalId) {
 async function perform(action, control) {
   const workspace = state.workspace;
   if (control) control.disabled = true;
-  status.textContent = "处理中…";
+  labelText(status, "处理中…");
   try {
     await action();
-    if (workspace === state.workspace && status.textContent === "处理中…") status.textContent = "";
+    if (workspace === state.workspace && status.dataset.studyLabel === "处理中…") labelText(status, "");
   } catch (error) {
-    if (workspace === state.workspace) status.textContent = error.name === "AbortError" ? "已取消等待。" : error.message;
+    if (workspace === state.workspace) labelText(status, error.name === "AbortError" ? "已取消等待。" : error.message);
   } finally {
     if (control && workspace === state.workspace) control.disabled = false;
   }
@@ -1002,6 +1002,7 @@ async function runEntry(mode, content) {
   } else if (mode === "memory") {
     const data = await api("knowledge/answer", {question: content, mode: "answer", bilingual: true,
       ...(materials.length ? {materials} : {})});
+    drawInquiry(content, data.answer, data.knowledge_id, [], {mode: "answer"});
     await recent();
     await openQuiz(data.knowledge_id, inquiryTitle(content));
   } else {
@@ -1104,7 +1105,7 @@ connectOnLoad().catch(error => { status.textContent = error.message; });
 
 function theme(value) {
   document.documentElement.dataset.theme = value;
-  $("#theme").textContent = value === "dark" ? "浅色" : "深色";
+  labelText($("#theme"), value === "dark" ? "浅色" : "深色");
 }
 theme(localStorage.getItem("study-theme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"));
 $("#theme").addEventListener("click", () => {

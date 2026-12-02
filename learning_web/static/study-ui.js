@@ -31,7 +31,7 @@ const labelsEN = {
   "下一题":"Next question","重新查看解析":"Review answers","复习完成":"Review complete","正确":"Correct",
   "再看看解析":"Read the explanation","语音输入":"Dictate","停止语音":"Stop dictation",
   "可点输入框并使用手机键盘上的麦克风。":"Tap the field and use the microphone on your phone keyboard.",
-  "正在听，请说话。":"Listening…","处理中…":"Working…","当前浏览器语音识别失败。":"Browser dictation failed.",
+  "正在听，请说话。":"Listening…","处理中…":"Working…","已取消等待。":"Stopped waiting.","当前浏览器语音识别失败。":"Browser dictation failed.",
   "先允许麦克风权限，或改用键盘听写。":"Allow microphone access or use keyboard dictation.",
   "输入相关的知识、例题或笔记":"Add notes, examples, or background",
   "例如，二细和三细有什么区别？":"For example, what is a database?",
