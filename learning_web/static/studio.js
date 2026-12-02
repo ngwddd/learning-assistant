@@ -82,7 +82,8 @@ function activeExam(sid, code, data, change, abort) {
   feedback.setAttribute("role", "status");
   result.append(clock);
   const inputs = p.items.map(item => {
-    const label = node("label", item.prompt);
+    const label = node("label");
+    label.append(inquiryText(item.prompt, "exercise-prompt"));
     const input = node("input");
     input.value = item.answer;
     input.maxLength = 500;

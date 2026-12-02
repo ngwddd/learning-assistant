@@ -37,6 +37,8 @@ class LearningHTTPServer(ThreadingHTTPServer):
     # Close waits for in-flight request handlers before a workspace is removed.
     daemon_threads = False
     block_on_close = True
+    # Queue short connection bursts separately from the active-handler limit.
+    request_queue_size = 128
 
     def process_request(self, request, address):
         if self.slots is not None and not self.slots.acquire(blocking=False):
@@ -69,7 +71,7 @@ _ASSETS = {"/": ("index.html", "text/html"), "/app.css": ("app.css", "text/css")
 def make_server(address, root, credentials, *, provider=None, origins=(), call_limit=25, token_limit=250_000,
                 prices=None, tls_context=None, requests_per_minute=0,
                 preauth_per_minute=0, max_connections=0, check_storage=False, private_ui=False,
-                password_hashes=None):
+                password_hashes=None, unlimited_workspaces=()):
     password_hashes = {} if password_hashes is None else password_hashes
     if (not isinstance(credentials, dict) or not isinstance(password_hashes, dict) or
             not (credentials or password_hashes) or credentials.keys() & password_hashes.keys() or
@@ -109,12 +111,19 @@ def make_server(address, root, credentials, *, provider=None, origins=(), call_l
             request_budget[app] = (now, available - int(allowed))
             return allowed
 
+    unlimited = frozenset(unlimited_workspaces)
+    if unlimited - (credentials.keys() | passwords.keys()):
+        raise ValueError("不限模型额度的工作区必须已配置登录")
     workspaces = workspace_paths(root, (*credentials, *passwords))
     isolated = {name for name, path in workspaces.items() if (path / ISOLATED_MARKER).exists()}
     if provider and len(isolated) == len(workspaces):
         raise ValueError("Archive recovery workspaces must run without a model provider")
-    applications = {name: Application(path, None if name in isolated else provider, call_limit=call_limit, token_limit=token_limit, prices=prices)
-                    for name, path in workspaces.items()}
+    applications = {
+        name: Application(path, None if name in isolated else provider,
+                          call_limit=None if name in unlimited else call_limit,
+                          token_limit=None if name in unlimited else token_limit, prices=prices)
+        for name, path in workspaces.items()
+    }
 
     if check_storage:
         for app in applications.values():
@@ -415,7 +424,8 @@ def main(argv=None):
                            max_connections=int(os.environ.get("STUDY_WEB_MAX_CONNECTIONS", 0)),
                            check_storage=os.environ.get("STUDY_WEB_CHECK_STORAGE") == "1",
                            private_ui=os.environ.get("STUDY_WEB_PRIVATE_UI") == "1",
-                           password_hashes=password_hashes)
+                           password_hashes=password_hashes,
+                           unlimited_workspaces=os.environ.get("STUDY_WEB_UNLIMITED_WORKSPACES", "").split())
     except (ValueError, OSError, sqlite3.Error, ToolError) as error:
         parser.error(str(error))
     def stop(_signum, _frame):

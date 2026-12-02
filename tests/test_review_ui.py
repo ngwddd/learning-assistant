@@ -30,7 +30,9 @@ class QuizModel(WebModel):
                 "options_zh": ["结构化数据集合", "铅笔", "时钟", "天气"],
                 "options_en": ["Structured data collection", "Pencil", "Clock", "Weather"],
                 "correct": 0, "explanation_zh": "数据库便于管理数据。", "explanation_en": "It stores managed data."}
-        return Generation({"items": [dict(item) for _ in range(3)]}, "fixture", 100, 100)
+        return Generation({"items": [dict(item, zh=zh, en=en) for zh, en in zip(
+            ("哪个是数据库？", "哪一种能保存结构化记录？", "如何集中管理数据？"),
+            ("Which is a database?", "What stores structured records?", "What helps manage data centrally?"))]}, "fixture", 100, 100)
 
 
 class ReviewFlowTest(TestCase):

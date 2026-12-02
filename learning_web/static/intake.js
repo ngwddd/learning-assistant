@@ -95,14 +95,33 @@ async function stageFiles(files) {
 
 function setupVoice() {
   const control = $("#voice-input"), feedback = $("#voice-status"), language = $("#voice-language");
-  const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
   const field = $("#question");
-  const keyboard = () => {
-    field.focus();
-    labelText(feedback, "可点输入框并使用手机键盘上的麦克风。");
-  };
-  $("#keyboard-voice").addEventListener("click", keyboard);
-  language.hidden = !Recognition || !window.isSecureContext;
+  $("#keyboard-voice").addEventListener("click", () => { field.focus(); labelText(feedback, "可点输入框并使用手机键盘上的麦克风。"); });
+  language.hidden = !(window.SpeechRecognition || window.webkitSpeechRecognition) || !window.isSecureContext;
+  bindVoice(field, control, feedback, language);
+  function attach() {
+    for (const target of document.querySelectorAll("textarea:not([data-voice]), #result input:not([type]):not([data-voice]), #result input[type=text]:not([data-voice])")) {
+      target.dataset.voice = "true";
+      if (target === field) continue;
+      const button = node("button", "语音输入", "quiet dictation");
+      button.type = "button";
+      const note = node("span", "", "line-note");
+      note.setAttribute("role","status");
+      const anchor = target.closest("label") || target;
+      anchor.after(button, note);
+      bindVoice(target, button, note, language);
+    }
+  }
+  attach();
+  new MutationObserver(attach).observe(document.body, {childList:true, subtree:true});
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden && speechSession) speechSession.abort();
+  });
+}
+
+function bindVoice(field, control, feedback, language) {
+  const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const keyboard = () => { field.focus(); labelText(feedback, "可点输入框并使用手机键盘上的麦克风。"); };
   control.addEventListener("click", () => {
     if (!Recognition || !window.isSecureContext) return keyboard();
     if (speechSession) {
@@ -118,12 +137,13 @@ function setupVoice() {
       speechSession = capture;
       let received = false, failed = false, next = 0;
       capture.onresult = event => {
-        if (capture !== speechSession) return;
+        if (capture !== speechSession || !field.isConnected || !field.getClientRects().length || field.disabled || field.readOnly) return;
         for (let index = Math.max(next, event.resultIndex || 0); index < event.results.length; index++) {
           if (!event.results[index].isFinal) break;
           const words = event.results[index][0].transcript.trim();
           if (words) {
-            field.value = (field.value + (field.value ? " " : "") + words).slice(0, field.maxLength);
+            field.value = (field.value + (field.value ? " " : "") + words).slice(0, field.maxLength < 0 ? undefined : field.maxLength);
+            field.dispatchEvent(new Event("input", {bubbles:true}));
             received = true;
           }
           next = index + 1;
@@ -152,9 +172,7 @@ function setupVoice() {
       keyboard();
     }
   });
-  document.addEventListener("visibilitychange", () => {
-    if (document.hidden && speechSession) speechSession.abort();
-  });
+
 }
 
 document.addEventListener("DOMContentLoaded", () => {
