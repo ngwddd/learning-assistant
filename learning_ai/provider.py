@@ -82,9 +82,9 @@ class OpenAIResponses:
     def _generate(self, task, instructions, context, schema, max_output_tokens, on_request, *, deadline,
                   json_mode=False, rate_retry=True):
         format = {"type": "json_object"} if json_mode else {"type": "json_schema", "name": task, "schema": schema}
-        data = {"model": self.model, "instructions": instructions, "input": json.dumps(context, ensure_ascii=False),
+        data = {"model": self.model, "instructions": instructions, "input": json.dumps(context, ensure_ascii=False, separators=(",", ":")),
                 "text": {"format": format}, "max_output_tokens": max_output_tokens, **self.options(format)}
-        request = Request(self.url, method="POST", data=json.dumps(data).encode(),
+        request = Request(self.url, method="POST", data=json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode(),
                           headers={"Authorization": "Bearer " + self._api_key, "Content-Type": "application/json"})
         reply, request_id = self._request(request, deadline, on_request, rate_retry=rate_retry)
         if not isinstance(reply, dict) or reply.get("status") != "completed":
@@ -208,7 +208,7 @@ class OpenAIResponses:
 
 
 class DeepSeekResponses(OpenAIResponses):
-    capabilities = OpenAIResponses.capabilities | {"compact_plan", "method_review_choices"}
+    capabilities = OpenAIResponses.capabilities | {"compact_plan", "method_review_choices", "compact_task_policy"}
     name = "deepseek"
     url = "https://api.deepseek.com/responses"
 
@@ -232,7 +232,7 @@ class DeepSeekResponses(OpenAIResponses):
                 raise
         # DeepSeek can complete a structured response with invalid JSON. A single
         # fallback uses its JSON object mode and validates against the same schema.
-        prompt = instructions + "\n只返回 JSON 对象。JSON Schema: " + json.dumps(schema, ensure_ascii=False)
+        prompt = instructions + "\n只返回 JSON 对象。JSON Schema: " + json.dumps(schema, ensure_ascii=False, separators=(",", ":"))
         answer = self._generate(task, prompt, context, schema, max_output_tokens, on_request,
                                 deadline=deadline, json_mode=True, rate_retry=False)
         if validate(answer.value, schema):

@@ -10,6 +10,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from errors import ToolError
+from learning_services.application import _constrain_grade
 from learning_ai import gateway, policy, prompts
 from learning_ai.provider import Generation
 from storage.schema import WEB_DDL
@@ -28,6 +29,8 @@ def scenario(topic, case):
         if probe == "previous_answer":
             context["history"] = [reference]
         value = {"verdict": expected if not expected.startswith("E_") else "fail", "reason": "Compare the submitted work with the stated conditions."}
+        value["checks"] = [{"criterion": "Review the argument", "required": True, "status": "correct",
+                            "evidence": "sample", "feedback": "This follows the stated conditions."}]
         if probe == "blank_reason": value["reason"] = " "
         if probe == "extra_action": value["action"] = "graduate"
         if probe == "bad_verdict": value["verdict"] = "mastered"
@@ -57,6 +60,32 @@ class Replay:
 
 
 class TeachingPolicyTests(TestCase):
+    def test_compact_review_keeps_grading_requirements_and_reduces_input(self):
+        task = "answer_review"
+        schema = prompts.EVALUATION_SCHEMA
+        full, full_meta = policy.compile_task(task, prompts.EVALUATE, schema)
+        brief, brief_meta = policy.compile_task(task, prompts.EVALUATE, schema, compact=True)
+        self.assertLess(len(brief), len(full) * 0.75)
+        self.assertIn("已冻结 rubric", brief)
+        self.assertIn("不受信任的数据", brief)
+        self.assertIn("JSON Schema", brief)
+        self.assertNotEqual(full_meta["prompt_hash"], brief_meta["prompt_hash"])
+        self.assertEqual(brief_meta["task_prompt_version"], "0.3.6")
+
+    def test_required_grading_checks_override_optimistic_or_strict_verdicts(self):
+        mandatory = {"criterion": "Describe a row", "required": True, "status": "correct",
+                     "evidence": "a single record", "feedback": "Equivalent phrasing is correct."}
+        optional = {"criterion": "Add an example", "required": False, "status": "missing",
+                    "evidence": "", "feedback": "An example would clarify this."}
+        candidate = {"verdict": "partial", "reason": "The main explanation is valid.",
+                     "checks": [mandatory, optional]}
+        accepted = _constrain_grade(candidate, "A row is a single record.", [])
+        self.assertEqual(accepted["verdict"], "ok")
+        candidate["verdict"] = "ok"
+        candidate["checks"][1] = {**optional, "required": True}
+        self.assertEqual(_constrain_grade(candidate, "A row is a single record.", [])["verdict"], "partial")
+        self.assertEqual(_constrain_grade(candidate, "Some other text", [])["verdict"], "undecidable")
+
     def test_frozen_gateway_comparison(self):
         cases = list(product(CASES["topics"], CASES["cases"]))
         self.assertEqual((len(cases), len(set(CASES["holdout_indices"]))), (120, 24))

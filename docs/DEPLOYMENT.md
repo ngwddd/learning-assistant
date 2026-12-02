@@ -13,7 +13,7 @@ Pin the deployment to a tested GitHub commit or immutable image. The app serves 
 私有 HTTPS 部署可通过 `STUDY_WEB_PASSWORDS` 添加浏览器用户名密码账号。值为工作区名到 `salt_hex$digest_hex` 的 JSON 映射。使用随机 16 字节盐，按 UTF-8 密码计算 PBKDF2-HMAC-SHA256（600,000 次、32 字节输出），仅把盐与哈希放入服务端变量。启用 `STUDY_WEB_PRIVATE_UI=1`，用户名应独立于令牌工作区。浏览器登录后自动连接对应工作区。每个工作区的 SQLite 文件分别保存在持久卷的工作区目录内。
 4. 为持久卷设置计划备份，记录保留期。变更应用版本之前，验证独立双库备份可恢复。
 
-Connect the repository, mount a volume at `/data`, keep one replica and deploy the tested commit. Generate a domain and use its HTTPS origin in the allowlist. Add workspace tokens and the provider key in the hosting settings. [Railway networking](https://docs.railway.com/networking/public-networking) · [Railway config](https://docs.railway.com/config-as-code/reference)
+Connect the repository, mount a volume at `/data`, keep one replica and deploy the tested commit. Generate a domain and use its HTTPS origin in the allowlist. Add workspace tokens and the provider key in the hosting settings. [Railway networking](https://docs.railway.com/networking/public-networking) · [Railway IaC](https://docs.railway.com/infrastructure-as-code)
 
 ## Render
 
@@ -67,3 +67,7 @@ python scripts/verify_hosted_preview.py https://your-host.example --version 0.2.
 计费工作区继续使用 `study-path` 的单库快照恢复流程，切换前暂停写入和模型请求，由恢复事务保留当前库的模型用量。若持久卷损坏且最新账本无法核对，先暂停模型服务并从供应商用量记录对账。不要以旧归档的新工作区重新开启模型。
 
 日常方案是在低写入时段创建双库归档，使用 SHA-256 核对后复制到独立的私有存储。可从 7 份日备份和 4 份周备份开始，结合磁盘容量调整。建议在剩余空间低于 20% 时告警，每月在隔离副本恢复并记录备份时间、恢复耗时和账本核对。当前发布未验证托管定时任务、异地存储或告警投递。
+
+现有生产服务的 IaC 入口是 [`.railway/railway.ts`](../.railway/railway.ts)。配置将 GitHub 来源切换到 `main`，使用 Dockerfile、单副本和 `/readyz`。部署前用 `railway config plan` 核对变更，确认现有卷和站点域名保留。服务端变量由 Railway 管理。旧 `railway.toml` 可供兼容旧配置的现有部署读取。
+
+The existing production service uses [`.railway/railway.ts`](../.railway/railway.ts) for its GitHub source, Dockerfile, single replica, and readiness endpoint. Run `railway config plan` and check that the current volume and domain are preserved before applying. Manage secrets through Railway service variables. [Railway migration guide](https://docs.railway.com/infrastructure-as-code)

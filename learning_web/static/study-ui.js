@@ -2,7 +2,7 @@
 
 let studyLocale = localStorage.getItem("study-locale") === "en" ? "en" : "zh";
 const labelsEN = {
-  "知识点":"Key concepts","学习提醒":"Study reminder","核心思路有了，再补充一下":"You have part of the idea. Here’s what to add.","这一点可以再试试":"Let’s revisit this point","再测一次":"Try again","不限":"Unlimited",
+  "知识点":"Key concepts","学习提醒":"Study reminder","核心思路有了，再补充一下":"You have part of the idea. Here’s what to add.","这一点可以再试试":"Let’s revisit this point","查看首次作答":"See first attempt","再测一次":"Try again","不限":"Unlimited",
   "设置":"Settings","学习方式":"Mode","开始":"Start","解释与示例":"Explanation and example",
   "从一个问题开始。先读懂，再用一道题检验。":"Start with a question. Learn the basics, then try one exercise.",
   "例如，我想从零学会数据库":"For example, I want to learn databases from scratch",
@@ -90,6 +90,7 @@ function labelText(element, text) {
 }
 
 function studyPage(page) {
+  stopVoiceSession();
   $("#learning-points").hidden = true;
   document.body.dataset.studyPage = page;
   $("#composer").hidden = page !== "home";
@@ -115,6 +116,8 @@ function applyStudyLanguage() {
   document.querySelectorAll("[data-content-language]").forEach(element => {
     element.hidden = element.dataset.contentLanguage !== studyLocale;
   });
+  const inquiry = $("#result:not([hidden]) [data-points-title]");
+  if (inquiry) renderInquiryPoints(inquiry);
   if (localeRendered && $("#result").contains(localeRendered.panel)) localeRendered.render();
 }
 
@@ -178,6 +181,12 @@ function inquiryText(response, className = "answer") {
     }
   }
   return content;
+}
+
+function renderInquiryPoints(answerBlock) {
+  const visibleAnswer = answerBlock.querySelector("[data-content-language]:not([hidden])") || answerBlock;
+  const headings = [...visibleAnswer.querySelectorAll("h3,strong")].slice(0, 4).map(el => el.textContent);
+  learningPoints(answerBlock.dataset.pointsTitle, headings, "");
 }
 
 function inquiryLanguages(response) {
@@ -252,6 +261,11 @@ async function openQuiz(id, title, initial, back = () => openInquiry(id)) {
       }
       if (index > 0) actions(panel, button("上一步", () => { index -= 1; render(); }));
     }
+    if (retest) actions(panel, button("查看首次作答", () => {
+      retest = false;
+      index = 0;
+      render();
+    }));
     actions(panel, button("返回记录", back));
   }
   localeRendered = {panel, render};

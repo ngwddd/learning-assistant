@@ -26,7 +26,25 @@ def master():
     return files("learning_ai").joinpath("teaching_policy_v1.txt").read_text(encoding="utf8").strip()
 
 
-def compile_task(task, instructions, schema, context=None):
+_COMPACT_SECTIONS = {
+    "intent": (1, 6, 7),
+    "translate_inquiry": (6, 7),
+    "review_quiz": (4, 6, 7),
+    "practice_alignment": (4, 5, 6, 7),
+    "answer_review": (5, 6, 7),
+}
+
+
+@lru_cache(maxsize=8)
+def _task_policy(task, compact):
+    full = master()
+    if not compact or task not in _COMPACT_SECTIONS:
+        return full
+    introduction, *sections = full.split("\n\n【")
+    return introduction + "".join("\n\n【" + sections[index - 1] for index in _COMPACT_SECTIONS[task])
+
+
+def compile_task(task, instructions, schema, context=None, *, compact=False):
     if task not in ACTIONS:
         raise ToolError("E_MODEL_CONFIG", "此活动不允许模型介入")
     version = os.environ.get("STUDY_TEACHING_POLICY", "1.0.0")
@@ -43,13 +61,14 @@ def compile_task(task, instructions, schema, context=None):
         if (task in ("course_plan", "replan_segment") and profile.get("confidence") == "needs_confirmation"
                 and isinstance(domains, list) and len(domains) > 1):
             focus += " 目标涉及多个领域时，把需要厘清的范围纳入前置诊断，避免擅自缩小目标。"
-        instructions = f"{master()}\n{focus}\n当前唯一授权任务：{task} / {ACTIONS[task]}。\n{instructions}"
+        instructions = f"{_task_policy(task, compact)}\n{focus}\n当前唯一授权任务：{task} / {ACTIONS[task]}。\n{instructions}"
     elif version != "legacy":
         raise ToolError("E_MODEL_CONFIG", "未知教学策略版本")
     digest = sha256(json.dumps([instructions, schema], ensure_ascii=False,
                                sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     return instructions, {"policy_version": version, "task_prompt_version": prompts.VERSION,
-                          "prompt_hash": digest, "strategy_version": strategy_id, "schema_version": "1"}
+                          "prompt_hash": digest, "strategy_version": strategy_id,
+                          "schema_version": "2" if task in {"answer_review", "review_quiz"} else "1"}
 
 
 def allowed_output(value, schema):

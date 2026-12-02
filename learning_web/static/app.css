@@ -190,8 +190,26 @@ button[aria-busy=true]::after, .status[data-study-label="处理中…"]::before 
 }
 @keyframes working { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { button[aria-busy=true]::after, .status::before { animation-duration: 3s; } }
-@media (min-width: 850px) {
-  .layout:has(#learning-points:not([hidden])) { max-width: 76rem; width: 100%; display: grid; grid-template-columns: minmax(12rem,1fr) minmax(0,3fr); gap: 2.5rem; }
-  #learning-points { position: sticky; top: 1.5rem; }
+#learning-points { margin-block-end: 1rem; }
+@media (min-width: 64rem) {
+  .header-inner { width: 100%; }
+  .layout {
+    width: 100%;
+    max-width: none;
+    min-height: calc(100svh - 4.2rem);
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 44rem minmax(0, 1fr);
+    column-gap: clamp(1rem, 2vw, 2rem);
+    padding-inline: clamp(1rem, 2.5vw, 3rem);
+  }
+  .hero, .sidebar { grid-column: 2; grid-row: 1; }
+  #learning-points {
+    grid-column: 1;
+    grid-row: 1;
+    max-width: 17rem;
+    width: 100%;
+    padding-inline: clamp(.5rem, 1.4vw, 1rem);
+    position: sticky;
+    top: 1.5rem;
+  }
 }
-@media (max-width: 849px) { #learning-points { margin-block-end: 1rem; } }

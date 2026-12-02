@@ -11,6 +11,7 @@ from unittest.mock import patch
 from errors import ToolError
 from learning_web.provider import DeepSeekResponses, OpenAIResponses
 from learning_web.prompts import EVALUATION_SCHEMA
+from tests.test_phase1_http import review_fixture
 
 
 class Response(BytesIO):
@@ -55,7 +56,7 @@ class ProviderTest(TestCase):
         result = {"status": "completed", "id": "deepseek-response", "output": [
             {"type": "reasoning", "content": []},
             {"type": "message", "content": [{"type": "output_text",
-                "text": '{"verdict":"ok","reason":"Both entries have a distinct category and amount."}'}]}]}
+                "text": json.dumps(review_fixture({"answer": "Both entries have a distinct category and amount."}))}]}]}
         model = DeepSeekResponses("temporary-fixture", plan_timeout=70, review_timeout=20)
         starts = []
         with patch("learning_web.provider.build_opener") as opener, patch("learning_web.provider.time.sleep"):
@@ -85,7 +86,7 @@ class ProviderTest(TestCase):
         starts = []
         with patch("learning_web.provider.build_opener") as opener:
             opener.return_value.open.side_effect = [response('{"verdict":'), response(
-                '{"verdict":"ok","reason":"Both amounts were checked separately."}')]
+                json.dumps(review_fixture({"answer": "Both amounts were checked separately."})))]
             result = model.generate("answer_review", "instructions", {}, EVALUATION_SCHEMA,
                                     max_output_tokens=900, on_request=lambda: starts.append(1))
             requests = opener.return_value.open.call_args_list

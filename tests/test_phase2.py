@@ -17,7 +17,7 @@ from learning_web.http import make_server
 from learning_web.provider import Generation
 from mcp_tools.research import t_research_log, t_source_dig
 from store import Store
-from tests.test_phase1_http import FixtureModel, running
+from tests.test_phase1_http import FixtureModel, review_fixture, running
 
 
 class WebModel(FixtureModel):
@@ -51,7 +51,7 @@ class WebModel(FixtureModel):
         if task == "guided_recall":
             return Generation({"category": "ready", "quote": ""}, "fixture", 50, 20)
         if task == "answer_review":
-            value = {"verdict": "ok", "reason": "逐项核对分类和分项计算过程"}
+            value = review_fixture(context)
         elif task == "practice_alignment":
             value = {"aligned": self.aligned, "reason": "以本节实际知识点核对题目"}
         elif task == "practice_question":

@@ -134,6 +134,9 @@ def public_result(route, value):
         return _pick(value, "ok session_id stage note")
     result = _pick(value, "ok attempt_id result verdict judge assurance evidence review_status next_action "
                           "review_interval_days reason revision_id checks_total verification_note hint_level node_passed")
+    if route == "learning/evaluate" and "checks" in value:
+        result["checks"] = [_pick(check, "id criterion required status feedback") for check in value["checks"]
+                            if "criterion" in check]
     if "usage" in value:
         result["usage"] = _usage(value["usage"])
     return result

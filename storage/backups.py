@@ -7,7 +7,7 @@ import sqlite3
 import uuid
 from contextlib import closing
 from tempfile import TemporaryDirectory
-from storage.archive_validation import EVIDENCE_EVENTS, check_exam_records, check_learning_event, check_model_ledger, check_task_objectives
+from storage.archive_validation import EVIDENCE_EVENTS, check_exam_records, check_learning_event, check_model_ledger, check_review_quizzes, check_task_objectives
 from storage.common import content_digest
 from storage.schema import MAIN_DDL, TPL_DDL, WEB_MIGRATION, migrate_main, migrate_tpl
 from pathlib import Path
@@ -127,6 +127,8 @@ def _check_database(conn, required, reference=None):
         _check_phase4_references(conn)
         _check_knowledge_references(conn)
         check_model_ledger(conn)
+        if 'web_quiz' in required:
+            check_review_quizzes(conn)
         if 'exam_paper' in required:
             check_exam_records(conn)
     queries = ("SELECT spec FROM path", "SELECT constraints FROM goal") if "path" in required else (

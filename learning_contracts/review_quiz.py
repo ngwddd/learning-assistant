@@ -1,0 +1,60 @@
+"""Contracts shared by quiz generation and workspace recovery."""
+from unicodedata import category, normalize
+
+from .validation import input_schema
+
+TEXT = {"type": "string", "minLength": 1, "maxLength": 800}
+CHOICE_IDS = ("a", "b", "c", "d")
+CHOICE = input_schema({"id": {"type": "string", "enum": list(CHOICE_IDS)}, "zh": TEXT, "en": TEXT},
+                      ["id", "zh", "en"], allow_extensions=False)
+ITEM = input_schema({"zh": TEXT, "en": TEXT, "options": {"type": "array", "minItems": 4,
+                     "maxItems": 4, "items": CHOICE}, "correct_id": CHOICE["properties"]["id"],
+                     "explanation_zh": TEXT, "explanation_en": TEXT},
+                    ["zh", "en", "options", "correct_id", "explanation_zh", "explanation_en"],
+                    allow_extensions=False)
+SCHEMA = input_schema({"items": {"type": "array", "minItems": 3, "maxItems": 3, "items": ITEM}},
+                      ["items"], allow_extensions=False)
+
+
+def _signature(value):
+    return "".join(char for char in normalize("NFKC", value).casefold()
+                   if not (char.isspace() or category(char).startswith("P")))
+
+
+def _text(value):
+    return isinstance(value, str) and 0 < len(value) <= 800 and bool(value.strip())
+
+
+def validate_quiz(items, answers, *, legacy=True):
+    if not isinstance(items, list) or len(items) not in (3, 4) or not isinstance(answers, dict):
+        raise ValueError("复习题组或答卷结构无效")
+    prompts = {"zh": set(), "en": set()}
+    for item in items:
+        if not isinstance(item, dict) or not all(
+            _text(item.get(key)) for key in ("zh", "en", "explanation_zh", "explanation_en")
+        ):
+            raise ValueError("复习题缺少题干或解析")
+        if "options" not in item and legacy:
+            if (type(item.get("correct")) is not int or item["correct"] not in range(4)
+                    or any(not isinstance(item.get("options_" + lang), list)
+                           or len(item["options_" + lang]) != 4
+                           or not all(map(_text, item["options_" + lang])) for lang in prompts)):
+                raise ValueError("历史复习题选项或答案索引无效")
+            continue
+        options = item.get("options")
+        if (not isinstance(options, list) or len(options) != 4
+                or not all(isinstance(option, dict) and option.get("id") in CHOICE_IDS for option in options)
+                or len({option["id"] for option in options}) != 4 or item.get("correct_id") not in CHOICE_IDS):
+            raise ValueError("复习题选项或正确答案 ID 无效")
+        for lang, seen in prompts.items():
+            signature = _signature(item[lang])
+            if not signature or signature in seen:
+                raise ValueError("复习题题干为空或重复")
+            seen.add(signature)
+            if not all(_text(option.get(lang)) for option in options):
+                raise ValueError("复习题选项为空")
+            if len({_signature(option[lang]) for option in options}) != 4:
+                raise ValueError("复习题选项重复")
+    if any(index not in {str(n) for n in range(len(items))} or type(choice) is not int or choice not in range(4)
+           for index, choice in answers.items()):
+        raise ValueError("复习题作答索引无效")

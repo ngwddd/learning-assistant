@@ -12,7 +12,8 @@ from . import prompts, policy
 def generate(store_scope, provider, task, instructions, context, schema, output_tokens, *, call_limit, token_limit, prices):
     if provider is None or "structured_output" not in provider.capabilities:
         raise ToolError("E_MODEL_CONFIG", "当前工作区未配置支持结构化输出的模型")
-    instructions, provenance = policy.compile_task(task, instructions, schema, context)
+    instructions, provenance = policy.compile_task(
+        task, instructions, schema, context, compact="compact_task_policy" in provider.capabilities)
     estimated_input = len(records.encoded([instructions, context, schema]).encode()) + 512
     tokens = estimated_input + output_tokens
     with store_scope() as store, transaction(store.main, immediate=True):

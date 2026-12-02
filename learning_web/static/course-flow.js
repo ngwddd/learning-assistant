@@ -282,7 +282,7 @@ async function checkCourseAnswer(course, scope, attemptId, answer, prompt, extra
     control.disabled = false;
   }
   if (saved.review_status === "needs_evidence") {
-    return coursePending(course, {...pending, reason: saved.reason});
+    return coursePending(course, {...pending, reason: saved.reason, checks: saved.checks});
   }
   courseFeedback(course, scope, saved, answer, prompt);
 }
@@ -291,12 +291,26 @@ function coursePending(course, pending) {
   courseFrame(course, course.unit.name, "作答反馈");
   const {answer, reason, task_id, attempt_id} = pending;
   result.append(node("p", "你的答案已保存。", "line-note"), inquiryText(answer, "learner-answer"));
-  if (reason) result.append(inquiryText(reason, "grading"));
+  if (reason) result.append(gradingFeedback(pending));
   const extra = input("补充你的思路（可选）", result, field => {field.rows = 2;}, "textarea");
   const check = button("核对答案", () => checkCourseAnswer(course,
     {session_id: course.sid, task_id}, attempt_id, answer, undefined, extra.value.trim()), true);
   actions(result, check);
   return check;
+}
+
+function gradingFeedback(feedback) {
+  const view = inquiryText(feedback.reason, "grading");
+  for (const check of feedback.checks || []) {
+    const [icon, style] = {
+      correct: ["✓", "grade-good"], incorrect: ["✗", "grade-fix"],
+      missing: ["?", "grade-check"], partial: ["?", "grade-check"]
+    }[check.status];
+    const row = node("p", "", style);
+    row.append(node("strong", icon + " " + check.criterion), document.createElement("br"), check.feedback);
+    view.append(row);
+  }
+  return view;
 }
 
 function courseFeedback(course, scope, feedback, answer, prompt) {
@@ -308,7 +322,7 @@ function courseFeedback(course, scope, feedback, answer, prompt) {
   card.append(node("h3", heading));
   if (prompt) card.append(inquiryText(prompt, "line-note"));
   card.append(inquiryText(answer, "learner-answer"));
-  if (feedback.reason) card.append(inquiryText(feedback.reason, "grading"));
+  if (feedback.reason) card.append(gradingFeedback(feedback));
   else if (feedback.hint_level > 0 && passed) card.append(node("p", "下一题试着不看提示，核对自己能否独立完成。"));
   result.append(card);
   const more = node("div");

@@ -8,7 +8,7 @@ from learning_contracts.library import ROUTES, READ_ONLY
 
 def execute(store, route, args):
     if route.startswith(("quiz/", "workspace/")):
-        return review_ui.execute(store.main, route, args)
+        return review_ui.execute(store, route, args)
     if route == "network/open":
         ident = args["id"]
         result = knowledge.open_note(store.main, ident)

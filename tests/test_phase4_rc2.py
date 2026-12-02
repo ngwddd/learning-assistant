@@ -134,7 +134,10 @@ class Phase4RC2(TestCase):
             def generate(self, task, instructions, context, schema, **options):
                 if task == "answer_review" and self.fail_next_answer:
                     options["on_request"]()
-                    return Generation({"verdict": "fail", "reason": "未提交能覆盖新情境的完整推导。"}, "fixture", 15, 20)
+                    return Generation({"verdict": "fail", "reason": "未提交能覆盖新情境的完整推导。", "checks": [{
+                        "criterion": "完整推导", "required": True, "status": "incorrect",
+                        "evidence": context["answer"], "feedback": "请核对推导的边界。",
+                    }]}, "fixture", 15, 20)
                 if task in ("practice_question", "transfer_question"):
                     options["on_request"]()
                     previous = context["assessment_purpose"] != "transfer"
