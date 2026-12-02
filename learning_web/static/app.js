@@ -400,8 +400,8 @@ $("#history-page").addEventListener("click", () => perform(async () => { await r
 $("#refresh").addEventListener("click", () => perform(recent, $("#refresh")));
 $("#usage").addEventListener("click", () => perform(async () => {
   const info = await api("model/status");
-  $("#usage-info").textContent = info.requests + " / " + info.call_limit + " 次请求 · " +
-    info.metered_tokens + " / " + info.token_limit + " 令牌" +
+  $("#usage-info").textContent = info.requests + " / " + (info.call_limit ?? translate("不限")) + " 次请求 · " +
+    info.metered_tokens + " / " + (info.token_limit ?? translate("不限")) + " 令牌" +
     (info.estimated_cost_usd == null ? "" : " · 估算 $" + info.estimated_cost_usd.toFixed(4)) +
     (info.past_deadline ? " · 有已超时的连接仍在结束中" : "");
 }, $("#usage")));

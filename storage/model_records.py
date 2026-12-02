@@ -53,14 +53,16 @@ def start_model(db, task, provider, version, tokens, provenance=None):
 
 
 def reserve_request(db, run, tokens, *, call_limit, token_limit):
-    count, total = db.execute(
-        "SELECT COALESCE(SUM(requests),0), COALESCE(SUM("
-        "CASE WHEN input_tokens IS NOT NULL AND output_tokens IS NOT NULL "
-        "THEN (requests-1)*reserved_tokens+input_tokens+output_tokens "
-        "ELSE requests*reserved_tokens END),0) FROM web_model_run"
-    ).fetchone()
-    if count >= call_limit or total + tokens > token_limit:
-        raise ToolError("E_MODEL_BUDGET", "工作区达到模型请求次数或令牌预算")
+    if call_limit is not None or token_limit is not None:
+        count, total = db.execute(
+            "SELECT COALESCE(SUM(requests),0), COALESCE(SUM("
+            "CASE WHEN input_tokens IS NOT NULL AND output_tokens IS NOT NULL "
+            "THEN (requests-1)*reserved_tokens+input_tokens+output_tokens "
+            "ELSE requests*reserved_tokens END),0) FROM web_model_run"
+        ).fetchone()
+        if (call_limit is not None and count >= call_limit
+                or token_limit is not None and total + tokens > token_limit):
+            raise ToolError("E_MODEL_BUDGET", "工作区达到模型请求次数或令牌预算")
     db.execute("UPDATE web_model_run SET requests=requests+1 WHERE id=?", (run,))
 
 

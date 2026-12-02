@@ -2,6 +2,7 @@
 
 let studyLocale = localStorage.getItem("study-locale") === "en" ? "en" : "zh";
 const labelsEN = {
+  "不限":"Unlimited",
   "设置":"Settings","学习方式":"Mode","开始":"Start","解释与示例":"Explanation and example",
   "从一个问题开始。先读懂，再用一道题检验。":"Start with a question. Learn the basics, then try one exercise.",
   "例如，我想从零学会数据库":"For example, I want to learn databases from scratch",

@@ -33,6 +33,10 @@ The backend caps open connections and applies a process-wide POST budget before 
 
 The app applies a workspace rate limit and stores model usage in SQLite. Use the hosting ingress for anonymous traffic limits. Configure prices and a budget on the server when cost estimates are needed.
 
+`STUDY_WEB_UNLIMITED_WORKSPACES` 接受以空格分隔、区分大小写的已配置工作区名。列出的工作区免除应用累计模型次数和令牌上限（包括由费用预算换算的令牌上限），继续记账并受请求频率限制。
+
+`STUDY_WEB_UNLIMITED_WORKSPACES` takes space-separated, case-sensitive names of configured workspaces. Those workspaces bypass application model call and token caps, including token caps derived from the cost budget. Usage accounting and request rate limits still apply.
+
 ## 备份、回滚与复验 / Backup, rollback and retest
 
 ```sh
