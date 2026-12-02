@@ -2,6 +2,35 @@
 
 let studyLocale = localStorage.getItem("study-locale") === "en" ? "en" : "zh";
 const labelsEN = {
+  "设置":"Settings","学习方式":"Mode","开始":"Start","解释与示例":"Explanation and example",
+  "从一个问题开始。先读懂，再用一道题检验。":"Start with a question. Learn the basics, then try one exercise.",
+  "例如，我想从零学会数据库":"For example, I want to learn databases from scratch",
+  "例如，数据库和电子表格有什么区别？":"For example, how is a database different from a spreadsheet?",
+  "例如，我想学会用电子表格记录开支":"For example, track expenses in a spreadsheet",
+  "例如，我想记住数据库的基础概念":"For example, review basic database concepts",
+  "解释这个问题":"Explain","开始复习":"Start review","开始听写":"Start dictation",
+  "问题或学习目标":"Question or learning goal","课程目录":"Course outline","当前学习":"Current lesson",
+  "课程设置":"Course settings","返回学习":"Return to lesson","复习选择题":"Review quiz",
+  "学习方法与资料":"Learning method and materials","调整后续路径":"Adjust the remaining path",
+  "下次复测":"Next review","基础概念":"The basics","完整示范":"Worked example","练习":"Practice",
+  "复测":"Review","换个例子讲":"Explain with a new example","另一种解释":"Another explanation","阶段检查":"Milestone check","作答反馈":"Feedback","看完整例子":"See a worked example",
+  "本节还没有讲解。先补上基础和完整例子，再开始练习。":"This lesson needs a foundation and worked example before practice.",
+  "准备本节讲解":"Prepare the lesson","回看基础":"Review the basics","回看例子":"Revisit the example",
+  "做一道练习":"Try one exercise","开始练习":"Start practice","给我提示":"Show a hint",
+  "你的答案":"Your answer","提交作答":"Submit answer","你的答案已保存。":"Your answer has been saved.",
+  "补充你的思路（可选）":"Add your reasoning (optional)","核对答案":"Check answer",
+  "这题答对了":"Correct","答对了一部分":"Partly correct","这题还没答对":"This answer needs another look",
+  "查看本题解析":"See the solution","返回这道题":"Return to this question","返回练习":"Return to practice",
+  "做一道新题":"Try a new question","换一道题练":"Practise with a different question",
+  "返回作答反馈":"Return to feedback","重试生成":"Try generating again","没有更多提示，可以回看完整例子。":"No further hints. Revisit the worked example.",
+  "下一题试着不看提示，核对自己能否独立完成。":"Try the next question independently.",
+  "继续追问":"Ask a follow-up","你在哪一步卡住了？":"Which step is unclear?","提交追问":"Ask",
+  "复习与资料":"Review and resources","请按题目要求填写答案。":"Use the response format requested by the question.",
+  "查看结课":"Check course completion","课程已确认结课。":"Course completion confirmed.",
+  "请先完成复核。":"Please complete the remaining review first.",
+  "今天的学习时间已用完。下次可以从这里继续。":"Your study time for today is up. You can resume here.",
+  "当前没有待做内容，可以查看课程目录。":"There is nothing due. You can browse the course outline.",
+
   "学习助手":"Learning Assistant","学习记录":"History","连接工作区":"Connect workspace","取消":"Cancel","连接":"Connect",
   "工作区访问令牌":"Workspace access token","今天想学什么？":"What would you like to learn?",
   "自动":"Auto","识别需求":"Choose a mode","了解":"Understand","单题解答":"One question","探索":"Explore",
@@ -88,7 +117,7 @@ function applyStudyLanguage() {
 }
 
 function setupStudyUI() {
-  document.querySelectorAll("header button, h1, h2, summary, button, .modes span, strong, #mode-help, label").forEach(element => {
+  document.querySelectorAll("header button, h1, h2, summary, summary span, button, .modes span, strong, .home-intro, label").forEach(element => {
     const text = element.firstChild?.nodeType === Node.TEXT_NODE ? element.firstChild.nodeValue.trim() : "";
     if (text && Object.hasOwn(labelsEN, text)) element.dataset.studyLabel = text;
   });
@@ -108,6 +137,32 @@ function inquiryTitle(question) {
   return question.trim().replace(/\s+/g," ").replace(/[?!？！。]+$/,"")
     .replace(/^(?:请问|我想(?:了解|学习)|what (?:is|are)\s+)/i,"")
     .replace(/(?:是什么|是什么意思|是做什么的)$/,"").trim().slice(0,56) || question.slice(0,56);
+}
+
+function inquiryText(response, className = "answer") {
+  const content = node("div", "", className);
+  const readable = response.replace(/\s+(?=[1-9][.、)]\s)/g, "\n");
+  for (const part of readable.split(/(```[\s\S]*?```)/g)) {
+    if (!part.trim()) continue;
+    if (part.startsWith("```") && part.endsWith("```")) {
+      const block = node("pre");
+      block.append(node("code", part.slice(3, -3).replace(/^[a-zA-Z][\w+-]*\r?\n/, "").trim()));
+      content.append(block);
+      continue;
+    }
+    for (const paragraph of part.trim().split(/\r?\n\s*\r?\n/)) {
+      const heading = paragraph.match(/^#{1,6}\s+([^\n]+)$/);
+      const line = node(heading ? "h3" : "p");
+      const text = heading ? heading[1] : paragraph.replace(/^#{1,6}\s+/gm, "");
+      for (const piece of text.split(/(\*\*[^*\n]+\*\*|`[^`\n]+`)/)) {
+        if (piece.startsWith("**") && piece.endsWith("**")) line.append(node("strong", piece.slice(2, -2)));
+        else if (piece.startsWith("`") && piece.endsWith("`")) line.append(node("code", piece.slice(1, -1)));
+        else line.append(piece);
+      }
+      content.append(line);
+    }
+  }
+  return content;
 }
 
 function inquiryLanguages(response) {
@@ -171,8 +226,8 @@ async function openQuiz(id, title, initial, back = () => openInquiry(id)) {
       });
       panel.append(list);
       if (item.selected != null) {
-        panel.append(node("p", item.selected === item.correct ? "正确" : "再看看解析"),
-          node("p", item["explanation_" + studyLocale], "answer"));
+        const label = item.selected === item.correct ? "正确" : "这题还没答对";
+        panel.append(node("h3", label), inquiryText(item["explanation_" + studyLocale], "lesson-copy"));
         actions(panel, button("下一题", () => { index += 1; render(); }, true));
       }
       if (index > 0) actions(panel, button("上一步", () => { index -= 1; render(); }));

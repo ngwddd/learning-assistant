@@ -12,7 +12,7 @@ function clearIntake() {
   stagedMaterials = [];
   speechSession?.abort();
   speechSession = undefined;
-  labelText($("#voice-input"), "语音输入");
+  labelText($("#voice-input"), "开始听写");
   if (!$("#voice-input").hidden) $("#voice-status").textContent = "";
   $("#material-status").textContent = "";
   renderStagedMaterials();
@@ -135,12 +135,12 @@ function setupVoice() {
         labelText(feedback, ["not-allowed", "service-not-allowed"].includes(event.error)
           ? "先允许麦克风权限，或改用键盘听写。" : "当前浏览器语音识别失败。");
         speechSession = undefined;
-        labelText(control, "语音输入");
+        labelText(control, "开始听写");
       };
       capture.onend = () => {
         if (capture !== speechSession) return;
         speechSession = undefined;
-        labelText(control, "语音输入");
+        labelText(control, "开始听写");
         if (!failed) labelText(feedback, received ? "可编辑识别文字，再提交。" : "可点输入框并使用手机键盘上的麦克风。");
       };
       labelText(control, "停止语音");
@@ -148,7 +148,7 @@ function setupVoice() {
       capture.start();
     } catch {
       speechSession = undefined;
-      labelText(control, "语音输入");
+      labelText(control, "开始听写");
       keyboard();
     }
   });

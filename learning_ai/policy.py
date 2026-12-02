@@ -11,7 +11,7 @@ from . import prompts
 
 ACTIONS = {
     "translate_inquiry": "translate_existing_explanation",
-    "review_quiz": "draft_practice_choices",
+    "review_quiz": "draft_practice_choices", "lesson_help": "explain_with_another_example",
     "guided_recall": "diagnose_recall", "intent": "classify", "knowledge_answer": "answer_or_explore", "domain_profile": "suggest_profile",
     "course_plan": "propose_plan", "replan_segment": "propose_revision", "practice_question": "draft_question",
     "practice_alignment": "check_alignment", "answer_review": "review_submission",
