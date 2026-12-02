@@ -35,6 +35,18 @@ function actions(container, ...buttons) {
   container.append(row);
 }
 
+function learningPoints(title, terms, reminder) {
+  const rail = $("#learning-points");
+  rail.replaceChildren(node("h2", "知识点"), node("strong", title));
+  if (terms.length) {
+    const list = node("ul");
+    for (const term of terms) list.append(node("li", term));
+    rail.append(list);
+  }
+  if (reminder) rail.append(node("h3", "学习提醒"), inquiryText(reminder, "line-note"));
+  rail.hidden = false;
+}
+
 function show(title) {
   studyPage("lesson");
   result.hidden = false;
@@ -89,7 +101,7 @@ async function api(path, data = {}, signal, logicalId) {
 
 async function perform(action, control) {
   const workspace = state.workspace;
-  if (control) control.disabled = true;
+  if (control) { control.disabled = true; control.setAttribute("aria-busy", "true"); }
   labelText(status, "处理中…");
   try {
     await action();
@@ -97,7 +109,7 @@ async function perform(action, control) {
   } catch (error) {
     if (workspace === state.workspace) labelText(status, error.name === "AbortError" ? "已取消等待。" : error.message);
   } finally {
-    if (control && workspace === state.workspace) control.disabled = false;
+    if (control && workspace === state.workspace) { control.disabled = false; control.removeAttribute("aria-busy"); }
   }
 }
 
@@ -142,7 +154,10 @@ async function answer(question, context = {}) {
 function drawInquiry(question, response, knowledgeId, followups = [], context = {}) {
   show(inquiryTitle(question));
   if (context.mode) result.append(node("p", context.mode === "explore" ? "探索 · 主题导览" : "了解 · 单题解答", "line-note"));
-  result.append(inquiryLanguages(response), node("p", "模型回答 · 来源未核验", "line-note"));
+  const answerBlock = inquiryLanguages(response);
+  const headings = [...(answerBlock.querySelector("[data-content-language]:not([hidden])") || answerBlock).querySelectorAll("h3,strong")].slice(0,4).map(el => el.textContent);
+  learningPoints(inquiryTitle(question), headings, "");
+  result.append(answerBlock, node("p", "模型回答 · 来源未核验", "line-note"));
   const isExplore = context.mode === "explore";
   const notes = node("details", "", "secondary-tools");
   notes.append(node("summary", "继续追问"));
@@ -378,11 +393,12 @@ function resetWorkspace(token) {
   else sessionStorage.removeItem("study-access");
   sessionStorage.removeItem("study-session");
   result.replaceChildren();
+  $("#learning-points").replaceChildren();
   studyPage("home");
   for (const id of ["#recent", "#usage-info", "#status"]) $(id).replaceChildren();
   for (const id of ["#question", "#materials"]) $(id).value = "";
   clearIntake();
-  for (const id of ["#go", "#refresh", "#usage"]) $(id).disabled = false;
+  for (const id of ["#go", "#refresh", "#usage"]) { $(id).disabled = false; $(id).removeAttribute("aria-busy"); }
 }
 
 $("#access-form").addEventListener("submit", event => {

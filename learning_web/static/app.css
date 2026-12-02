@@ -173,3 +173,25 @@ dialog input { margin-block: .5rem .8rem; }
   .result[data-flow="course"] .course-trail { margin-top: -.5rem; }
   .lesson-copy, .answer { line-height: 1.7; }
 }
+
+#learning-points { align-self: start; border-inline-start: 3px solid var(--line); padding: .1rem 1rem; overflow-wrap: anywhere; }
+#learning-points h2, #learning-points h3 { color: var(--muted); font-size: .85rem; margin: .5rem 0; }
+#learning-points li, .result li { margin-block: .45rem; }
+.result ol, .result ul { padding-inline-start: 1.65rem; }
+.grading p { padding: .55rem .8rem; border-radius: .4rem; }
+.grade-good { background: #e2f5e9; color: #184c2c; }
+.grade-check { background: #fff1bc; color: #594104; }
+.grade-fix { background: #fbe7e6; color: #762a28; }
+.dictation { font-size: .86rem; min-height: 2.4rem; margin-inline-end: .5rem; }
+button[aria-busy=true]::after, .status[data-study-label="处理中…"]::before {
+  content: ""; display: inline-block; width: .85em; height: .85em; margin-inline: .45em;
+  border: 2px solid currentColor; border-inline-end-color: transparent; border-radius: 50%;
+  animation: working .85s linear infinite;
+}
+@keyframes working { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { button[aria-busy=true]::after, .status::before { animation-duration: 3s; } }
+@media (min-width: 850px) {
+  .layout:has(#learning-points:not([hidden])) { max-width: 76rem; width: 100%; display: grid; grid-template-columns: minmax(12rem,1fr) minmax(0,3fr); gap: 2.5rem; }
+  #learning-points { position: sticky; top: 1.5rem; }
+}
+@media (max-width: 849px) { #learning-points { margin-block-end: 1rem; } }

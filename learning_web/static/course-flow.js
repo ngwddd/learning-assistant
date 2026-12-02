@@ -7,6 +7,7 @@ function courseFrame(course, title, step) {
   trail.append(button(course.title, () => courseOutline(course)));
   if (step) trail.append(node("span", step));
   result.prepend(trail);
+  if (course.unit) learningPoints(course.unit.name, course.lesson?.terms || [], course.unit.practice);
   focusLearningResult();
 }
 
@@ -152,14 +153,38 @@ function courseBasics(course) {
 async function readCourseExample(course, after, allowPractice = false) {
   course.lesson = (await api("learning/lesson", courseScope(course))).lesson;
   if (!course.lesson?.example) return courseBasics(course);
+  // Preserve the actual controls, including draft answers and their event handlers.
+  const rail = $("#learning-points");
+  function snapshot() {
+    return {body: [...result.childNodes], points: [...rail.childNodes], scroll: window.scrollY};
+  }
+  function restore(page) {
+    result.replaceChildren(...page.body);
+    rail.replaceChildren(...page.points);
+    window.scrollTo({top: page.scroll, behavior: "instant"});
+  }
+  const previous = snapshot();
   courseExample(course, allowPractice);
+  const next = snapshot();
+  const back = button("上一步", () => {
+    next.scroll = window.scrollY;
+    restore(previous);
+    const forward = button("下一步", () => {
+      previous.scroll = window.scrollY;
+      forward.remove();
+      restore(next);
+    });
+    result.querySelector(".course-trail")?.append(forward);
+  });
+  result.querySelector(".course-trail")?.prepend(back);
   if (after) actions(result, after);
+  next.body = [...result.childNodes];
 }
 
 function courseExample(course, allowPractice = true) {
   courseFrame(course, course.unit.name, "完整示范");
   const {lesson} = course;
-  result.append(node("p", lesson.example.prompt, "exercise-prompt"),
+  result.append(inquiryText(lesson.example.prompt, "exercise-prompt"),
     inquiryText(lesson.example.walkthrough, "lesson-copy"));
   const practice = course.data.practice;
   const canPractise = allowPractice &&
@@ -265,8 +290,8 @@ async function checkCourseAnswer(course, scope, attemptId, answer, prompt, extra
 function coursePending(course, pending) {
   courseFrame(course, course.unit.name, "作答反馈");
   const {answer, reason, task_id, attempt_id} = pending;
-  result.append(node("p", "你的答案已保存。", "line-note"), node("p", answer, "learner-answer"));
-  if (reason) result.append(inquiryText(reason, "lesson-copy"));
+  result.append(node("p", "你的答案已保存。", "line-note"), inquiryText(answer, "learner-answer"));
+  if (reason) result.append(inquiryText(reason, "grading"));
   const extra = input("补充你的思路（可选）", result, field => {field.rows = 2;}, "textarea");
   const check = button("核对答案", () => checkCourseAnswer(course,
     {session_id: course.sid, task_id}, attempt_id, answer, undefined, extra.value.trim()), true);
@@ -278,12 +303,12 @@ function courseFeedback(course, scope, feedback, answer, prompt) {
   const outcome = feedback.judge || feedback.result;
   const passed = outcome === "ok";
   courseFrame(course, course.unit.name, "作答反馈");
-  const heading = passed ? "这题答对了" : outcome === "partial" ? "答对了一部分" : "这题还没答对";
+  const heading = passed ? "这题答对了" : outcome === "partial" ? "核心思路有了，再补充一下" : "这一点可以再试试";
   const card = node("div", "", "feedback-card");
   card.append(node("h3", heading));
   if (prompt) card.append(inquiryText(prompt, "line-note"));
-  card.append(node("p", answer, "learner-answer"));
-  if (feedback.reason) card.append(inquiryText(feedback.reason, "lesson-copy"));
+  card.append(inquiryText(answer, "learner-answer"));
+  if (feedback.reason) card.append(inquiryText(feedback.reason, "grading"));
   else if (feedback.hint_level > 0 && passed) card.append(node("p", "下一题试着不看提示，核对自己能否独立完成。"));
   result.append(card);
   const more = node("div");
