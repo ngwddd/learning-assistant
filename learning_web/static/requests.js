@@ -14,7 +14,7 @@ async function requestHash(value) {
   return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
 }
 
-const readOnlyRoutes = new Set(["exam/state", "media/list", "learning/state", "memory/list", "plans/history", "learning/sources",
+const readOnlyRoutes = new Set(["workspace/recent", "quiz/state", "exam/state", "media/list", "learning/state", "memory/list", "plans/history", "learning/sources",
   "knowledge/intent", "learning/review_tasks", "plans/compare", "network/list", "network/detail", "profile/abilities", "library/list", "library/detail", "library/versions", "profile/preferences", "learning/diagnostics", "model/status", "domain/strategy", "domain/execution", "memory/items", "memory/stats", "memory/round", "practice/list", "agenda/today"]);
 readOnlyRoutes.add("library/extract");
 

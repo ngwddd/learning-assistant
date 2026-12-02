@@ -44,7 +44,9 @@ def to_course(store, args):
             raise ToolError("E_NOTFOUND", "该学习会话不存在")
         opened = {"session_id": sid}
     else:
-        opened = open_goal(store, {"raw_goal": args.get("goal", note["question"])})
+        from problem_identity import topic_label
+        raw_goal = args.get("goal", note["question"])
+        opened = open_goal(store, {"raw_goal": raw_goal, "title": topic_label(raw_goal)})
         sid = opened["session_id"]
     records.link_course(store.main, note["id"], sid)
     return opened

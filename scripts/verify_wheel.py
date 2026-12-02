@@ -35,7 +35,7 @@ def main():
     wheel, = directory.glob("*.whl")
     with ZipFile(wheel) as artifact:
         names = artifact.namelist()
-        assert {"learning_ai/teaching_policy_v1.txt", "learning_web/static/studio.js",
+        assert {"learning_ai/teaching_policy_v1.txt", "learning_web/static/studio.js", "learning_web/static/study-ui.js",
                 "learning_services/video_catalog.json"} <= set(names)
         assert len([n for n in names if n.startswith("schema/") and n.endswith(".json")]) == 5
         assert len([n for n in names if n.startswith("skill/") and n.endswith(".md")]) == 7

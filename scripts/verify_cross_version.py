@@ -74,7 +74,11 @@ def verify(tree_ref, version, *, same_schema, portable=False):
                                       "practice_observation", "practice_cycle_change", "study_agenda", "study_preferences",
                                       "knowledge_note", "knowledge_course", "memory_contact",
                                       "learner_preference", "learner_material", "learner_material_content", "course_diagnostic"} if scope == "main" else set())
-                    assert added == ((set() if same_schema else expected) | ({'exam_paper'} if scope == 'main' and version not in ('0.2.7', '0.2.9', '0.3.0') else set()))
+                    if scope == "main":
+                        expected_ui = {"web_hidden_course", "web_quiz", "web_inquiry_languages"}
+                        assert expected_ui <= added
+                        added -= expected_ui
+                    assert added == ((set() if same_schema else expected) | ({'exam_paper'} if scope == 'main' and version not in ('0.2.7', '0.2.9', '0.3.0', '0.3.2') else set()))
                     assert all(not rows for rows in table_rows(after, added).values())
             assert store.judgment_history(completed)[0]["attempt_id"] == attempt_id
             assert store.graduation_history(completed)[0]["basis"]["checkpoints"]["B1"] == checkpoint_id
@@ -126,6 +130,7 @@ with client(dest) as mcp:
 
 
 if __name__ == "__main__":
+    verify("v0.3.2", "0.3.2", same_schema=True, portable=True)
     verify("v0.3.0", "0.3.0", same_schema=True, portable=True)
     verify("v0.2.9", "0.2.9", same_schema=True, portable=True)
     verify("v0.2.7", "0.2.7", same_schema=True, portable=True)

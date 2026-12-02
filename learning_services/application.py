@@ -35,7 +35,7 @@ _SERVICES = {
 }
 _WRITE = (set(_SERVICES) | set(_EXTRAS) | set(course.ROUTES) | set(ongoing.ROUTES) | set(library.ROUTES) | set(studio.ROUTES)) - (
     {"learning/state"} | course.READ_ONLY | ongoing.READ_ONLY | library.READ_ONLY | studio.READ_ONLY)
-_MODEL_ROUTES = {"plans/generate", "learning/evaluate"} | course.MODEL | ongoing.MODEL
+_MODEL_ROUTES = {"plans/generate", "learning/evaluate"} | course.MODEL | ongoing.MODEL | {"quiz/prepare", "quiz/lesson", "network/translate"}
 
 
 class Application:
@@ -119,6 +119,10 @@ class Application:
                 finalize = lambda store: studio.media(store, route, args, advance=review)
             elif recall:
                 finalize = self._guided_recall(args)
+            elif route == "network/translate":
+                finalize = library.review_ui.prepare_translation(self, args)
+            elif route in ("quiz/prepare", "quiz/lesson"):
+                finalize = library.review_ui.prepare(self, args)
             elif route in ongoing.MODEL:
                 finalize = ongoing.prepare_model(self, route, args)
             elif route in course.MODEL:

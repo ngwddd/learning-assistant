@@ -1,13 +1,21 @@
 """HTTP contracts for the workspace knowledge network and capability profile."""
 
 from learning_core import knowledge
+from . import review_ui
 
 from learning_contracts.library import ROUTES, READ_ONLY
 
 
 def execute(store, route, args):
+    if route.startswith(("quiz/", "workspace/")):
+        return review_ui.execute(store.main, route, args)
     if route == "network/open":
-        return knowledge.open_note(store.main, args["id"])
+        ident = args["id"]
+        result = knowledge.open_note(store.main, ident)
+        cached = review_ui.translation(store.main, ident)
+        if cached:
+            result["localized_answer"] = cached
+        return result
     if route == "library/list":
         return knowledge.library(store.main, args.get("include_archived", False), args.get("before_id"))
     if route == "library/detail":

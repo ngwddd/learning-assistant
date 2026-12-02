@@ -89,3 +89,18 @@ dialog input { margin: .5rem 0 .8rem; }
 
 .study-links { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .7rem; }
 .result input[type=checkbox] { width: auto; margin-inline-start: .5rem; }
+
+/* A single learning surface remains active on desktop and on phones. */
+.layout { display: block; max-width: 53rem; padding-top: clamp(1.45rem, 5vw, 3.7rem); }
+.sidebar { border: 0; padding: 0; margin: 0; }
+.site-header { flex-wrap: wrap; gap: .45rem .8rem; }
+.header-actions { flex-wrap: wrap; }
+.header-actions button, .voice-row button { min-height: 2.75rem; }
+.result { margin-top: .75rem; }
+.history-row { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: .6rem; align-items: center; }
+.history-row button:first-child { text-align: left; }
+.quiz-page { min-height: 14rem; }
+.quiz-options { display: grid; gap: .55rem; }
+.quiz-options button { text-align: left; min-height: 3rem; }
+.quiz-options button.correct-option { border: 2px solid var(--fg); opacity: 1; }
+.video-source { display: inline-block; margin: .5rem .75rem .5rem 0; text-underline-offset: .2em; }

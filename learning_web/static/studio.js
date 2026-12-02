@@ -279,10 +279,11 @@ async function mediaDesk(sid, code, loaded, activityRevision) {
   const target = {session_id: sid, node_code: code};
   const data = loaded || await api("media/list", target);
   show("视频与主动回忆");
+  result.append(videoSearch(data.objective));
   result.append(node("p", "当前学习目标：" + data.objective),
     node("p", "可跳过视频直接看讲解。打开外链会连接发布方网站。建议为回忆留出两分钟。"));
   actions(result, button("直接进入文字活动", () => nodeActivity(sid, code)));
-  for (const e of data.resources.sort((a, b) => Number(b.matches) - Number(a.matches))) {
+  for (const e of data.resources.filter(item => item.matches)) {
     const box = section(e.title);
     box.append(node("p", [e.publisher, e.language, e.objective, e.matches ? "匹配本节点" : "资源目录"].join(" · ")));
     const record = async (action, answer) => {
