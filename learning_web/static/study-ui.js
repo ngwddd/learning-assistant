@@ -2,6 +2,7 @@
 
 let studyLocale = localStorage.getItem("study-locale") === "en" ? "en" : "zh";
 const labelsEN = {
+  "知识点":"Key concepts","学习提醒":"Study reminder","核心思路有了，再补充一下":"You have part of the idea. Here’s what to add.","这一点可以再试试":"Let’s revisit this point","再测一次":"Try again","不限":"Unlimited",
   "设置":"Settings","学习方式":"Mode","开始":"Start","解释与示例":"Explanation and example",
   "从一个问题开始。先读懂，再用一道题检验。":"Start with a question. Learn the basics, then try one exercise.",
   "例如，我想从零学会数据库":"For example, I want to learn databases from scratch",
@@ -89,6 +90,7 @@ function labelText(element, text) {
 }
 
 function studyPage(page) {
+  $("#learning-points").hidden = true;
   document.body.dataset.studyPage = page;
   $("#composer").hidden = page !== "home";
   $(".sidebar").hidden = page !== "history";
@@ -141,25 +143,38 @@ function inquiryTitle(question) {
 
 function inquiryText(response, className = "answer") {
   const content = node("div", "", className);
-  const readable = response.replace(/\s+(?=[1-9][.、)]\s)/g, "\n");
-  for (const part of readable.split(/(```[\s\S]*?```)/g)) {
-    if (!part.trim()) continue;
-    if (part.startsWith("```") && part.endsWith("```")) {
+  function inline(el, text) {
+    for (const piece of text.split(/(\*\*[^*\n]+\*\*|`[^`\n]+`)/)) {
+      if (piece.startsWith("**") && piece.endsWith("**")) el.append(node("strong", piece.slice(2,-2)));
+      else if (piece.startsWith("`") && piece.endsWith("`")) el.append(node("code", piece.slice(1,-1)));
+      else el.append(piece);
+    }
+  }
+  for (const part of response.split(/(`{3}[\s\S]*?`{3})/g)) {
+    if (part.startsWith("```")) {
       const block = node("pre");
-      block.append(node("code", part.slice(3, -3).replace(/^[a-zA-Z][\w+-]*\r?\n/, "").trim()));
+      block.append(node("code", part.slice(3,-3).replace(/^[\w+-]*\r?\n/, "")));
       content.append(block);
       continue;
     }
-    for (const paragraph of part.trim().split(/\r?\n\s*\r?\n/)) {
-      const heading = paragraph.match(/^#{1,6}\s+([^\n]+)$/);
-      const line = node(heading ? "h3" : "p");
-      const text = heading ? heading[1] : paragraph.replace(/^#{1,6}\s+/gm, "");
-      for (const piece of text.split(/(\*\*[^*\n]+\*\*|`[^`\n]+`)/)) {
-        if (piece.startsWith("**") && piece.endsWith("**")) line.append(node("strong", piece.slice(2, -2)));
-        else if (piece.startsWith("`") && piece.endsWith("`")) line.append(node("code", piece.slice(1, -1)));
-        else line.append(piece);
+    let list;
+    const lines = part.replace(/([ \t]+|(?<=[。；：！？]))(?=(?:\d{1,2}[）)、]|\d{1,2}\.(?=\s)|[①-⑳]))/gu,"\n");
+    for (const raw of lines.split(/\r?\n/)) {
+      const line = raw.trim();
+      if (!line) { list = null; continue; }
+      const item = line.match(/^(?:(\d{1,2})[）)、]|\d{1,2}\.\s+|[①-⑳]|([-*•])\s+)\s*(.+)$/u);
+      if (item) {
+        const tag = item[2] ? "ul" : "ol";
+        if (list?.localName !== tag) { list = node(tag); content.append(list); }
+        const li = node("li"); inline(li,item[3]); list.append(li);
+        continue;
       }
-      content.append(line);
+      list = null;
+      const mark = className === "grading" && line.match(/^([✓✔?？✗✘])\s*(.+)$/u);
+      const el = node(/^#{1,6}\s/.test(line) ? "h3" : "p");
+      if (mark) el.className = /[✓✔]/.test(mark[1]) ? "grade-good" : /[?？]/.test(mark[1]) ? "grade-check" : "grade-fix";
+      inline(el,line.replace(/^#{1,6}\s+/, ""));
+      content.append(el);
     }
   }
   return content;
@@ -196,6 +211,8 @@ async function openLessonQuiz(sid, nodeCode, title) {
 async function openQuiz(id, title, initial, back = () => openInquiry(id)) {
   let data = initial || await api("quiz/state", {id});
   if (!data.items.length) data = await api("quiz/prepare", {id});
+  let retest = false;
+  const choices = new Map();
   let index = data.items.findIndex(item => item.selected == null);
   if (index < 0) index = data.items.length;
   show(title);
@@ -204,15 +221,18 @@ async function openQuiz(id, title, initial, back = () => openInquiry(id)) {
   function render() {
     panel.replaceChildren();
     if (index >= data.items.length) {
-      const right = data.items.filter(item => item.selected === item.correct).length;
+      const right = data.items.filter((item, i) => (retest ? choices.get(i) : item.selected) === item.correct).length;
       panel.append(node("h3", "复习完成"), node("p", right + " / " + data.items.length));
-      actions(panel, button("重新查看解析", () => { index = 0; render(); }));
+      actions(panel, button("再测一次", () => { retest = true; choices.clear(); index = 0; render(); }, true),
+        button("重新查看解析", () => { index = 0; render(); }));
     } else {
       const item = data.items[index];
-      panel.append(node("p", (index + 1) + " / " + data.items.length, "line-note"), node("h3", item[studyLocale]));
+      const selected = retest ? choices.get(index) : item.selected;
+      panel.append(node("p", (index + 1) + " / " + data.items.length, "line-note"), inquiryText(item[studyLocale], "exercise-prompt"));
       const list = node("div", "", "quiz-options");
       item["options_" + studyLocale].forEach((option, choice) => {
         const optionButton = button(option, async () => {
+          if (retest) { choices.set(index, choice); render(); return; }
           list.querySelectorAll("button").forEach(control => { control.disabled = true; });
           try {
             data = await api("quiz/submit", {id, index, option: choice});
@@ -220,13 +240,13 @@ async function openQuiz(id, title, initial, back = () => openInquiry(id)) {
             render();
           }
         });
-        optionButton.disabled = item.selected != null;
-        if (item.selected != null && item.correct === choice) optionButton.classList.add("correct-option");
+        optionButton.disabled = selected != null;
+        if (selected != null && item.correct === choice) optionButton.classList.add("correct-option");
         list.append(optionButton);
       });
       panel.append(list);
-      if (item.selected != null) {
-        const label = item.selected === item.correct ? "正确" : "这题还没答对";
+      if (selected != null) {
+        const label = selected === item.correct ? "正确" : "这题还没答对";
         panel.append(node("h3", label), inquiryText(item["explanation_" + studyLocale], "lesson-copy"));
         actions(panel, button("下一题", () => { index += 1; render(); }, true));
       }

@@ -80,6 +80,25 @@ def running(root, model, **options):
 
 
 class PhaseOneHTTPTest(unittest.TestCase):
+    def test_unlimited_workspace_bypasses_budget_without_skipping_accounting(self):
+        with TemporaryDirectory() as root, running(root, FixtureModel(), call_limit=1,
+                                                   unlimited_workspaces=("alpha",)) as call:
+            for name in ("alpha", "beta"):
+                sid = call("goals/open", {"raw_goal": "学习记账"}, token=name)[1]["session_id"]
+                scope = {"session_id": sid}
+                self.assertEqual(call("goals/confirm", {**scope, "terminal": "学习记账"}, token=name)[0], 200)
+                status = call("plans/generate", scope, token=name)
+                if name == "alpha":
+                    self.assertEqual(status[0], 200, status)
+                    usage = call("model/status", {}, token=name)[1]
+                    self.assertIsNone(usage["call_limit"])
+                    self.assertIsNone(usage["token_limit"])
+                    self.assertEqual(usage["requests"], 2)
+                    self.assertGreater(usage["metered_tokens"], 0)
+                else:
+                    self.assertEqual((status[0], status[1]["code"]), (429, "E_MODEL_BUDGET"))
+                    self.assertEqual(call("model/status", {}, token=name)[1]["call_limit"], 1)
+
     def open(self, call):
         goal = "我想用电子表格记录每月开支"
         response = call("goals/open", {"raw_goal": goal}, key="new-course:" + uuid4().hex)
