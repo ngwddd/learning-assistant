@@ -9,6 +9,14 @@ STYLE = {"type": "string", "enum": ["balanced", "examples", "practice", "theory"
 TITLE = {"type": "string", "maxLength": 120, "pattern": r"\S"}
 REVISION = {"type": "integer", "minimum": 1}
 ROUTES = {
+    "workspace/recent": ({}, []),
+    "workspace/hide": ({"id": ID, "kind": {"enum": ["course", "inquiry"]}}, ["id", "kind"]),
+    "quiz/state": ({"id": ID}, ["id"]),
+    "quiz/lesson": ({"session_id": ID, "node_code": ID}, ["session_id", "node_code"]),
+    "quiz/prepare": ({"id": ID}, ["id"]),
+    "quiz/submit": ({"id": ID, "index": {"type": "integer", "minimum": 0, "maximum": 3},
+                     "option": {"type": "integer", "minimum": 0, "maximum": 3}}, ["id", "index", "option"]),
+    "network/translate": ({"id": ID}, ["id"]),
     "network/open": ({"id": ID}, ["id"]),
     "library/list": ({"include_archived": FLAG, "before_id": ID}, []),
     "library/extract": ({"filename": TITLE, "data": {"type": "string", "minLength": 1, "maxLength": 1398104}},
@@ -29,5 +37,5 @@ ROUTES = {
     "network/course": ({"id": ID, "session_id": ID, "goal": {"type": "string", "maxLength": 3000, "pattern": r"\S"}}, ["id"]),
     "profile/abilities": ({"limit": LIMIT, "before_id": ID}, []),
 }
-READ_ONLY = {"network/list", "network/detail", "profile/abilities", "library/list", "library/detail", "library/versions", "library/extract",
+READ_ONLY = {"workspace/recent", "quiz/state", "network/list", "network/detail", "profile/abilities", "library/list", "library/detail", "library/versions", "library/extract",
              "profile/preferences", "learning/diagnostics"}

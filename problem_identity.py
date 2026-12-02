@@ -22,6 +22,13 @@ def objective_digest(node):
     return sha256(encoded.encode()).hexdigest()
 
 
+def topic_label(question):
+    text = " ".join(question.split()).strip("?!？！。")
+    text = re.sub(r"^(?:请问|我想(?:了解|学习)|what (?:is|are)\s+)", "", text, flags=re.I)
+    text = re.sub(r"(?:是什么|是什么意思|是做什么的)$", "", text).strip()
+    return text[:56].strip() or question[:56]
+
+
 def _key(value):
     text = normalize("NFKC", value).strip().strip("?!。！？")
     segments = re.split(r"(\x22[^\x22]*\x22|\x27[^\x27]*\x27|\x60[^\x60]*\x60)", text)

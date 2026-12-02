@@ -8,7 +8,7 @@ const status = $("#status");
 
 function node(tag, text = "", className = "") {
   const element = document.createElement(tag);
-  element.textContent = text;
+  labelText(element, text);
   if (className) element.className = className;
   return element;
 }
@@ -36,6 +36,7 @@ function actions(container, ...buttons) {
 }
 
 function show(title) {
+  studyPage("lesson");
   result.hidden = false;
   result.replaceChildren(node("h2", title));
 }
@@ -100,15 +101,34 @@ async function perform(action, control) {
 }
 
 async function recent() {
-  const data = await api("learning/state", {});
+  const data = await api("workspace/recent");
   const list = $("#recent");
   list.replaceChildren();
-  for (const session of data.sessions) {
-    const row = node("li");
-    row.append(button(session.title, () => openCourse(session.session_id)));
+  for (const entry of data.history) {
+    const row = node("li", "", "history-row");
+    const title = entry.title;
+    const open = button(title, () => entry.kind === "course" ? openCourse(entry.id) : openInquiry(entry.id, title));
+    if (entry.kind === "inquiry") {
+      delete open.dataset.studyLabel;
+      open.textContent = title;
+      open.append(node("span", " · "), node("span", entry.mode === "explore" ? "探索" : "了解"));
+    }
+    const remove = button("删除", async () => {
+      if (!confirm(translate("从学习记录删除这条记录？"))) return;
+      await api("workspace/hide", {id: entry.id, kind: entry.kind});
+      if (entry.kind === "course" && sessionStorage.getItem(state.sessionKey) === entry.id) {
+        sessionStorage.removeItem(state.sessionKey);
+      }
+      const storage = await workspaceKey("course");
+      const job = JSON.parse(sessionStorage.getItem(storage) || "null");
+      if (job?.sessionId === entry.id) sessionStorage.removeItem(storage);
+      await recent();
+    });
+    remove.setAttribute("aria-label", translate("删除") + " " + title);
+    row.append(open, remove);
     list.append(row);
   }
-  if (!data.sessions.length) list.append(node("li", "还没有课程", "line-note"));
+  if (!data.history.length) list.append(node("li", "还没有学习记录", "line-note"));
 }
 
 async function memories() {
@@ -127,7 +147,8 @@ async function memories() {
 
 async function answer(question, context = {}) {
   if (!question) throw new Error("请输入想了解的问题");
-  const data = await api("knowledge/answer", {question, ...context});
+  const data = await api("knowledge/answer", {question, ...context, bilingual: true});
+  await recent();
   drawInquiry(question, data.answer, data.knowledge_id, data.followups, context);
 }
 
@@ -141,9 +162,9 @@ function inquiryText(response) {
 }
 
 function drawInquiry(question, response, knowledgeId, followups = [], context = {}) {
-  show(question);
+  show(inquiryTitle(question));
   if (context.mode) result.append(node("p", context.mode === "explore" ? "探索 · 主题导览" : "了解 · 单题解答", "line-note"));
-  result.append(inquiryText(response), node("p", "模型回答 · 来源未核验", "line-note"));
+  result.append(inquiryLanguages(response), node("p", "模型回答 · 来源未核验", "line-note"));
   if (context.mode !== "answer") {
     const branch = section("选择一个方向继续探索");
     const next = {parent_id: knowledgeId, mode: "explore", ...(context.materials && {materials: context.materials})};
@@ -156,12 +177,13 @@ function drawInquiry(question, response, knowledgeId, followups = [], context = 
     actions(result, button("探索相关方向", () => answer(question, {parent_id: knowledgeId, mode: "explore",
       ...(context.materials && {materials: context.materials})})));
   }
-  actions(result, button("保存为记忆卡", async () => {
-    const saved = await api("memory/import", {title: question.slice(0, 80),
-      knowledge_id: knowledgeId, cards: [{front: question, back: response}]});
-    await memoryDesk("", {}, saved.batch);
-  }), button("创建学习路径", () => newCourse(question, knowledgeId)),
-  button("查看关联", () => knowledgeDetail(knowledgeId)));
+  if (!response.includes("<<EN>>")) actions(result, button("翻译已保存的讲解", async () => {
+    const localized = await api("network/translate", {id: knowledgeId});
+    drawInquiry(question, localized.answer, knowledgeId, followups, context);
+  }));
+  actions(result, button("生成学习路径", () => newCourse(question, knowledgeId), true),
+    button("专项复习", () => openQuiz(knowledgeId, inquiryTitle(question))),
+    button("相关视频", () => relatedVideos(inquiryTitle(question), () => openInquiry(knowledgeId))));
 }
 
 function focusLearningResult() {
@@ -192,14 +214,16 @@ async function resumeJob(job, storage) {
   const suffix = path => job.id + "-" + path;
   const opened = job.knowledgeId
     ? await api("network/course", {id: job.knowledgeId, goal: job.goal}, undefined, suffix("open"))
-    : await api("goals/open", {raw_goal: job.goal}, undefined, suffix("open"));
+    : await api("goals/open", {raw_goal: job.goal, title: inquiryTitle(job.goal)}, undefined, suffix("open"));
   const sid = opened.session_id;
+  job.sessionId = sid;
+  sessionStorage.setItem(storage, JSON.stringify(job));
   state.session = sid;
   if (state.sessionKey) sessionStorage.setItem(state.sessionKey, sid);
   await api("goals/confirm", {session_id: sid, terminal: job.goal}, undefined, suffix("confirm"));
   await recent();
-  if (job.started) return draftCourse(sid, {job, storage});
-  await prepareCourse(sid, job, storage);
+  if (job.configure) return prepareCourse(sid, job, storage);
+  await draftCourse(sid, {job, storage});
 }
 
 async function prepareCourse(sid, job, storage) {
@@ -270,7 +294,7 @@ function showPendingJob(job, storage) {
   result.append(node("p", job.goal));
   actions(result, button("继续上次操作", () => resumeJob(job, storage), true), button("放弃本地草案", async () => {
     sessionStorage.removeItem(storage);
-    result.hidden = true;
+    studyPage("home");
   }));
 }
 
@@ -297,7 +321,7 @@ async function draftCourse(sid, workflow = null) {
     await api("plans/publish", {draft_id: draft.draft_id}, undefined, job ? job.id + "-publish-" + job.revision : undefined);
     if (storage) sessionStorage.removeItem(storage);
     await openCourse(sid);
-  }, true), button("重新生成草案", async () => {
+  }, true), ...(job ? [button("调整学习起点", () => prepareCourse(sid, job, storage))] : []), button("重新生成草案", async () => {
     if (job) {
       job.revision += 1;
       sessionStorage.setItem(storage, JSON.stringify(job));
@@ -870,13 +894,11 @@ async function openCourse(sid, focusReview) {
   }
   result.append(list);
   if (current) {
-    const anchor = {session_id: sid, node_code: current};
     actions(result, button("独立专项测评", () => examDesk(sid, current, exam)),
       button("视频与主动回忆", () => mediaDesk(sid, current)));
     const unit = course.nodes.find(item => item.code === current);
     actions(result, button("开始或继续节点训练", () => nodeActivity(sid, current)),
-      button("将当前节点加入记忆", () => memoryDesk(unit?.name || "", anchor)),
-      button("为当前节点安排实践", () => practiceDesk(anchor)));
+      button("专项复习", () => openLessonQuiz(sid, current, unit?.name || "")));
   }
   actions(result, button("跨课程诊断", () => diagnosticDesk(sid,
     data.practice?.ready_nodes?.includes(current) ? current : undefined)));
@@ -958,16 +980,17 @@ const modes = {
     "先梳理主题和关联，再沿原理、应用或其他方向追问。"],
   learn: ["学会", "例如，我想学会用电子表格记录月度开支", "设置学习目标",
     "从已有基础出发，生成分阶段路径，安排练习和验收。"],
-  memory: ["记住", "例如，记住这些英语词汇", "开始制卡",
-    "整理记忆卡，做主动回忆，并复习错项和到期项。"]
+  memory: ["记住", "例如，数据库是什么？", "生成选择题",
+    "根据问题生成选择题，答后查看解析。"]
 };
 document.querySelectorAll("[data-mode]").forEach(control => control.addEventListener("click", () => {
   state.mode = control.dataset.mode;
   document.querySelectorAll("[data-mode]").forEach(item => item.setAttribute("aria-pressed", String(item === control)));
   const [, placeholder, action, help] = modes[state.mode];
-  $("#question").placeholder = placeholder;
-  $("#go").textContent = action;
-  $("#mode-help").textContent = help;
+  $("#question").dataset.studyPlaceholder = placeholder;
+  $("#question").placeholder = translate(placeholder);
+  labelText($("#go"), action);
+  labelText($("#mode-help"), help);
   $("#route-note").textContent = "";
 }));
 
@@ -977,11 +1000,10 @@ async function runEntry(mode, content) {
   if (mode === "learn") {
     await newCourse(content);
   } else if (mode === "memory") {
-    const seed = [content, ...materials].join("\n\n");
-    if (Array.from(seed).length > 10000) {
-      $("#route-note").textContent += " · 已载入前 10000 字";
-    }
-    await memoryDesk(Array.from(seed).slice(0, 10000).join(""));
+    const data = await api("knowledge/answer", {question: content, mode: "answer", bilingual: true,
+      ...(materials.length ? {materials} : {})});
+    await recent();
+    await openQuiz(data.knowledge_id, inquiryTitle(content));
   } else {
     await answer(content, {mode, ...(materials.length ? {materials} : {})});
   }
@@ -1023,7 +1045,7 @@ function resetWorkspace(token) {
   else sessionStorage.removeItem("study-access");
   sessionStorage.removeItem("study-session");
   result.replaceChildren();
-  result.hidden = true;
+  studyPage("home");
   for (const id of ["#recent", "#memory-list", "#usage-info", "#status"]) $(id).replaceChildren();
   for (const id of ["#question", "#materials"]) $(id).value = "";
   $("#route-note").textContent = "";
@@ -1038,6 +1060,8 @@ $("#access-form").addEventListener("submit", event => {
   $("#access-dialog").close();
   perform(restoreWorkspace);
 });
+$("#home").addEventListener("click", () => studyPage("home"));
+$("#history-page").addEventListener("click", () => perform(async () => { await recent(); studyPage("history"); }));
 $("#refresh").addEventListener("click", () => perform(recent, $("#refresh")));
 $("#cards").addEventListener("click", () => perform(memories, $("#cards")));
 $("#usage").addEventListener("click", () => perform(async () => {
@@ -1057,7 +1081,6 @@ async function restoreWorkspace() {
   }
   await restoreMaterials();
   await recent();
-  await memories();
   const storage = await workspaceKey("course");
   const job = JSON.parse(sessionStorage.getItem(storage) || "null");
   if (job) return showPendingJob(job, storage);
@@ -1076,6 +1099,7 @@ async function connectOnLoad() {
   }
   if (state.token) await perform(restoreWorkspace);
 }
+setupStudyUI();
 connectOnLoad().catch(error => { status.textContent = error.message; });
 
 function theme(value) {

@@ -60,7 +60,7 @@ class LearningHTTPServer(ThreadingHTTPServer):
 
 _ASSETS = {"/": ("index.html", "text/html"), "/app.css": ("app.css", "text/css"),
            "/intake.js": ("intake.js", "text/javascript"),
-           "/studio.js": ("studio.js", "text/javascript"), "/app.js": ("app.js", "text/javascript"), "/requests.js": ("requests.js", "text/javascript"),
+           "/studio.js": ("studio.js", "text/javascript"), "/study-ui.js": ("study-ui.js", "text/javascript"), "/app.js": ("app.js", "text/javascript"), "/requests.js": ("requests.js", "text/javascript"),
            "/phase4.js": ("phase4.js", "text/javascript"), "/phase5.js": ("phase5.js", "text/javascript")}
 
 
@@ -245,6 +245,7 @@ def make_server(address, root, credentials, *, provider=None, origins=(), call_l
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Permissions-Policy", "microphone=(self)")
             self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; "
                              "connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
             self.end_headers()

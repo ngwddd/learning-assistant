@@ -12,7 +12,7 @@ function clearIntake() {
   stagedMaterials = [];
   speechSession?.abort();
   speechSession = undefined;
-  $("#voice-input").textContent = "语音输入";
+  labelText($("#voice-input"), "语音输入");
   if (!$("#voice-input").hidden) $("#voice-status").textContent = "";
   $("#material-status").textContent = "";
   renderStagedMaterials();
@@ -96,45 +96,64 @@ async function stageFiles(files) {
 function setupVoice() {
   const control = $("#voice-input"), feedback = $("#voice-status"), language = $("#voice-language");
   const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!Recognition) {
-    control.hidden = language.hidden = true;
-    feedback.textContent = "当前浏览器可使用键盘自带的听写功能。";
-    return;
-  }
-  control.title = "使用浏览器语音识别。识别服务可能由浏览器供应商提供。";
+  const field = $("#question");
+  const keyboard = () => {
+    field.focus();
+    labelText(feedback, "可点输入框并使用手机键盘上的麦克风。");
+  };
+  $("#keyboard-voice").addEventListener("click", keyboard);
+  language.hidden = !Recognition || !window.isSecureContext;
   control.addEventListener("click", () => {
+    if (!Recognition || !window.isSecureContext) return keyboard();
     if (speechSession) {
-      speechSession.stop();
+      try { speechSession.stop(); } catch { speechSession.abort(); }
       return;
     }
-    const capture = new Recognition(), field = $("#question");
-    capture.lang = language.value;
-    speechSession = capture;
-    let failed = false;
-    capture.onresult = event => {
-      if (capture !== speechSession) return;
-      const text = Array.from(event.results).filter(item => item.isFinal).map(item => item[0].transcript).join(" ");
-      if (text) field.value = (field.value + (field.value ? " " : "") + text).slice(0, field.maxLength);
-    };
-    capture.onerror = () => {
-      if (capture !== speechSession) return;
-      failed = true;
-      feedback.textContent = "未能识别语音。请检查麦克风权限，或使用键盘听写。";
-    };
-    capture.onend = () => {
-      if (capture !== speechSession) return;
-      speechSession = undefined;
-      control.textContent = "语音输入";
-      if (!failed) feedback.textContent = "可编辑识别文字，再提交。";
-    };
+    let capture;
     try {
+      capture = new Recognition();
+      capture.lang = language.value;
+      capture.continuous = false;
+      capture.interimResults = false;
+      speechSession = capture;
+      let received = false, failed = false, next = 0;
+      capture.onresult = event => {
+        if (capture !== speechSession) return;
+        for (let index = Math.max(next, event.resultIndex || 0); index < event.results.length; index++) {
+          if (!event.results[index].isFinal) break;
+          const words = event.results[index][0].transcript.trim();
+          if (words) {
+            field.value = (field.value + (field.value ? " " : "") + words).slice(0, field.maxLength);
+            received = true;
+          }
+          next = index + 1;
+        }
+      };
+      capture.onerror = event => {
+        if (capture !== speechSession) return;
+        failed = true;
+        labelText(feedback, ["not-allowed", "service-not-allowed"].includes(event.error)
+          ? "先允许麦克风权限，或改用键盘听写。" : "当前浏览器语音识别失败。");
+        speechSession = undefined;
+        labelText(control, "语音输入");
+      };
+      capture.onend = () => {
+        if (capture !== speechSession) return;
+        speechSession = undefined;
+        labelText(control, "语音输入");
+        if (!failed) labelText(feedback, received ? "可编辑识别文字，再提交。" : "可点输入框并使用手机键盘上的麦克风。");
+      };
+      labelText(control, "停止语音");
+      labelText(feedback, "正在听，请说话。");
       capture.start();
-      control.textContent = "停止听写";
-      feedback.textContent = "正在听写，浏览器可能使用在线识别。";
     } catch {
       speechSession = undefined;
-      feedback.textContent = "无法开始听写，请重试或使用键盘输入。";
+      labelText(control, "语音输入");
+      keyboard();
     }
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden && speechSession) speechSession.abort();
   });
 }
 

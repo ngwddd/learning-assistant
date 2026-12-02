@@ -198,6 +198,22 @@ CREATE TABLE IF NOT EXISTS web_receipt (
 CREATE TABLE IF NOT EXISTS web_draft (
     id TEXT PRIMARY KEY, plan TEXT NOT NULL, goal TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS web_memory (id INTEGER PRIMARY KEY, front TEXT NOT NULL, back TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS web_inquiry_languages (
+ note_id TEXT PRIMARY KEY REFERENCES knowledge_note(id),
+ answer TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS web_hidden_course (
+ session_id TEXT PRIMARY KEY REFERENCES session(id)
+);
+CREATE TABLE IF NOT EXISTS web_quiz (
+ note_id TEXT PRIMARY KEY REFERENCES knowledge_note(id),
+ items TEXT NOT NULL,
+ answers TEXT NOT NULL DEFAULT '{}',
+ session_id TEXT REFERENCES session(id),
+ node_code TEXT,
+ lesson_digest TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_web_quiz_lesson ON web_quiz(session_id,node_code,lesson_digest);
 CREATE TABLE IF NOT EXISTS web_model_run (
     id TEXT PRIMARY KEY, task TEXT NOT NULL, provider TEXT NOT NULL,
     model TEXT NOT NULL, prompt_version TEXT NOT NULL, schema_version TEXT NOT NULL,

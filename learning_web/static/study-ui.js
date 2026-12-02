@@ -1,0 +1,208 @@
+"use strict";
+
+let studyLocale = localStorage.getItem("study-locale") === "en" ? "en" : "zh";
+const labelsEN = {
+  "学习助手":"Learning Assistant","学习记录":"History","连接工作区":"Connect workspace","取消":"Cancel","连接":"Connect",
+  "工作区访问令牌":"Workspace access token","今天想学什么？":"What would you like to learn?",
+  "自动":"Auto","识别需求":"Choose a mode","了解":"Understand","单题解答":"One question","探索":"Explore",
+  "主题与分支":"Related topics","学会":"Learn","课程与练习":"Learning path","记住":"Review","选择题自测":"Multiple-choice quiz",
+  "识别学习方式":"Choose a learning mode","回答问题":"Answer","展开探索":"Explore","规划课程":"Create path",
+  "生成选择题":"Create quiz","专项复习":"Review quiz","学习资料":"Study materials","粘贴摘录":"Paste notes",
+  "选择文件":"Select files","也可拖入文件":"Or drop files","更多工具":"More tools","今日学习":"Today",
+  "旧记忆工具":"Flashcard tools","周期实践":"Recurring practice","知识网络":"Knowledge network","学习资料库":"Materials library","能力档案":"Progress",
+  "最近学习":"Recent study","刷新":"Refresh","模型用量":"Model usage","查看":"View","深色":"Dark","浅色":"Light",
+  "删除":"Delete","从学习记录删除这条记录？":"Remove this from study history?","还没有学习记录":"No study history yet",
+  "翻译已保存的讲解":"Translate saved explanation","返回记录":"Back to record","返回学习首页":"Back to home","继续学习":"Continue learning","上一步":"Back","下一步":"Next",
+  "生成学习路径":"Create learning path","相关视频":"Related videos","按当前主题查找视频":"Find videos for this topic",
+  "打开 YouTube 搜索":"Search YouTube","打开 Bilibili 搜索":"Search Bilibili",
+  "播放平台会按关键词显示最新结果。":"The video platform returns current results for your search.",
+  "课程预览":"Path preview","开始学习":"Start learning","调整学习起点":"Adjust starting point","重新生成草案":"Regenerate draft",
+  "可编辑识别文字，再提交。":"Edit the transcript before submitting.","键盘听写":"Keyboard dictation",
+  "例如，数据库是什么？":"For example, what is a database?","获取答案":"Get answer",
+  "查看探索方向":"Explore the topic","设置学习目标":"Create path",
+  "根据问题生成选择题，答后查看解析。":"Generate a multiple-choice quiz and get explanations.",
+  "输入一个问题、学习目标或想记住的内容":"Enter a question, goal, or topic",
+  "例如，通货膨胀和价格上涨有什么区别？":"For example, what is inflation?",
+  "例如，深入探索城市交通拥堵的原因":"For example, explore traffic congestion",
+  "例如，我想学会用电子表格记录月度开支":"For example, learn to track expenses in a spreadsheet",
+  "直接回答一个具体问题，给出简短解释。":"Get a short explanation of a specific question.",
+  "先梳理主题和关联，再沿原理、应用或其他方向追问。":"Explore the topic, its principles, and practical uses.",
+  "从已有基础出发，生成分阶段路径，安排练习和验收。":"Create a learning path with exercises and checkpoints.",
+  "下一题":"Next question","重新查看解析":"Review answers","复习完成":"Review complete","正确":"Correct",
+  "再看看解析":"Read the explanation","语音输入":"Dictate","停止语音":"Stop dictation",
+  "可点输入框并使用手机键盘上的麦克风。":"Tap the field and use the microphone on your phone keyboard.",
+  "正在听，请说话。":"Listening…","处理中…":"Working…","当前浏览器语音识别失败。":"Browser dictation failed.",
+  "先允许麦克风权限，或改用键盘听写。":"Allow microphone access or use keyboard dictation.",
+  "输入相关的知识、例题或笔记":"Add notes, examples, or background",
+  "例如，二细和三细有什么区别？":"For example, what is a database?",
+  "根据输入选择了解、探索、学会或记住。意图不明确时由你决定。":"We choose a mode from your question. You can choose when it is ambiguous.",
+  "基于一个主题逐步探索。":"Explore one topic step by step.",
+  "选择这次学习方式":"Choose a learning mode","探索 · 主题导览":"Explore · Topic guide","了解 · 单题解答":"Understand · One answer",
+  "模型回答 · 来源未核验":"AI explanation · sources not independently checked",
+  "探索相关方向":"Explore related topics","选择一个方向继续探索":"Choose a direction",
+  "也可以提出自己的问题":"Or ask a follow-up question","沿此分支追问":"Ask a follow-up","关联类型":"Relationship",
+  "继续课程草案":"Resume path draft","继续上次操作":"Resume","放弃本地草案":"Discard draft",
+  "开始或继续节点训练":"Continue this lesson","生成本次新题":"Create an exercise","先看讲解":"Read the lesson",
+  "独立尝试":"Try on your own","记录我的回忆":"Submit recall","核对最新作答":"Check latest answer",
+  "看完整讲解":"Read full explanation","再给一点提示":"Show a hint","跳过讲解去练习":"Skip to practice",
+  "独立专项测评":"Independent assessment","视频与主动回忆":"Video and recall","直接进入文字活动":"Continue with text"
+};
+
+function translate(text) {
+  return studyLocale === "en" ? labelsEN[text] || text : text;
+}
+
+function labelText(element, text) {
+  element.textContent = translate(text);
+  delete element.dataset.studyLabel;
+  if (Object.hasOwn(labelsEN, text)) element.dataset.studyLabel = text;
+  return element;
+}
+
+function studyPage(page) {
+  document.body.dataset.studyPage = page;
+  $("#composer").hidden = page !== "home";
+  $(".sidebar").hidden = page !== "history";
+  if (page !== "lesson") $("#result").hidden = true;
+  window.scrollTo({top: 0, behavior: "instant"});
+}
+
+let localeRendered;
+function applyStudyLanguage() {
+  document.documentElement.lang = studyLocale === "en" ? "en" : "zh-Hans";
+  document.title = translate("学习助手");
+  $("#locale").textContent = studyLocale === "en" ? "中文" : "English";
+  document.querySelectorAll("[data-study-label]").forEach(element => {
+    if (element.childElementCount === 0) element.textContent = translate(element.dataset.studyLabel);
+    else if (element.firstChild?.nodeType === Node.TEXT_NODE) {
+      element.firstChild.nodeValue = translate(element.dataset.studyLabel);
+    }
+  });
+  document.querySelectorAll("[data-study-placeholder]").forEach(element => {
+    element.placeholder = translate(element.dataset.studyPlaceholder);
+  });
+  document.querySelectorAll("[data-content-language]").forEach(element => {
+    element.hidden = element.dataset.contentLanguage !== studyLocale;
+  });
+  if (localeRendered && $("#result").contains(localeRendered.panel)) localeRendered.render();
+}
+
+function setupStudyUI() {
+  document.querySelectorAll("header button, h1, h2, summary, button, .modes span, strong, #mode-help, label").forEach(element => {
+    const text = element.firstChild?.nodeType === Node.TEXT_NODE ? element.firstChild.nodeValue.trim() : "";
+    if (text && Object.hasOwn(labelsEN, text)) element.dataset.studyLabel = text;
+  });
+  document.querySelectorAll("[placeholder]").forEach(element => {
+    element.dataset.studyPlaceholder = element.placeholder;
+  });
+  $("#locale").addEventListener("click", () => {
+    studyLocale = studyLocale === "zh" ? "en" : "zh";
+    localStorage.setItem("study-locale", studyLocale);
+    applyStudyLanguage();
+  });
+  studyPage("home");
+  applyStudyLanguage();
+}
+
+function inquiryTitle(question) {
+  return question.trim().replace(/\s+/g," ").replace(/[?!？！。]+$/,"")
+    .replace(/^(?:请问|我想(?:了解|学习)|what (?:is|are)\s+)/i,"")
+    .replace(/(?:是什么|是什么意思|是做什么的)$/,"").trim().slice(0,56) || question.slice(0,56);
+}
+
+function inquiryLanguages(response) {
+  const parts = response.split(/\s*<<EN>>\s*/, 2);
+  if (parts.length < 2 || !parts[0] || !parts[1]) return inquiryText(response);
+  const container = node("div");
+  for (const [index, language] of ["zh", "en"].entries()) {
+    const block = inquiryText(parts[index]);
+    block.dataset.contentLanguage = language;
+    block.lang = language === "en" ? "en" : "zh-Hans";
+    block.hidden = studyLocale !== language;
+    container.append(block);
+  }
+  return container;
+}
+
+async function openInquiry(id, title) {
+  const data = await api("network/open", {id});
+  const generation = data.note.generation || {};
+  const mode = generation.mode === "explore" ? "explore" : "answer";
+  drawInquiry(data.note.question || title, data.localized_answer || data.note.answer, id, generation.followups || [], {mode});
+  focusLearningResult();
+}
+
+async function openLessonQuiz(sid, nodeCode, title) {
+  const prepared = await api("quiz/lesson", {session_id: sid, node_code: nodeCode});
+  await recent();
+  await openQuiz(prepared.id, title, prepared, () => openCourse(sid));
+}
+
+async function openQuiz(id, title, initial, back = () => openInquiry(id)) {
+  let data = initial || await api("quiz/state", {id});
+  if (!data.items.length) data = await api("quiz/prepare", {id});
+  let index = data.items.findIndex(item => item.selected == null);
+  if (index < 0) index = data.items.length;
+  show(title);
+  const panel = node("div", "", "quiz-page");
+  result.append(panel);
+  function render() {
+    panel.replaceChildren();
+    if (index >= data.items.length) {
+      const right = data.items.filter(item => item.selected === item.correct).length;
+      panel.append(node("h3", "复习完成"), node("p", right + " / " + data.items.length));
+      actions(panel, button("重新查看解析", () => { index = 0; render(); }));
+    } else {
+      const item = data.items[index];
+      panel.append(node("p", (index + 1) + " / " + data.items.length, "line-note"), node("h3", item[studyLocale]));
+      const list = node("div", "", "quiz-options");
+      item["options_" + studyLocale].forEach((option, choice) => {
+        const optionButton = button(option, async () => {
+          list.querySelectorAll("button").forEach(control => { control.disabled = true; });
+          try {
+            data = await api("quiz/submit", {id, index, option: choice});
+          } finally {
+            render();
+          }
+        });
+        optionButton.disabled = item.selected != null;
+        if (item.selected != null && item.correct === choice) optionButton.classList.add("correct-option");
+        list.append(optionButton);
+      });
+      panel.append(list);
+      if (item.selected != null) {
+        panel.append(node("p", item.selected === item.correct ? "正确" : "再看看解析"),
+          node("p", item["explanation_" + studyLocale], "answer"));
+        actions(panel, button("下一题", () => { index += 1; render(); }, true));
+      }
+      if (index > 0) actions(panel, button("上一步", () => { index -= 1; render(); }));
+    }
+    actions(panel, button("返回记录", back));
+  }
+  localeRendered = {panel, render};
+  render();
+  focusLearningResult();
+}
+
+function videoSearch(topic) {
+  const section = node("section");
+  section.append(node("h3", "按当前主题查找视频"), node("p", topic),
+    node("p", "播放平台会按关键词显示最新结果。", "line-note"));
+  const query = encodeURIComponent(topic.slice(0, 100));
+  for (const [text, url] of [["打开 YouTube 搜索", "https://www.youtube.com/results?search_query="],
+                             ["打开 Bilibili 搜索", "https://search.bilibili.com/all?keyword="]]) {
+    const link = node("a", text, "video-source");
+    link.href = url + query;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    section.append(link);
+  }
+  return section;
+}
+
+function relatedVideos(topic, back) {
+  show("相关视频");
+  result.append(videoSearch(topic));
+  actions(result, button("返回记录", back));
+  focusLearningResult();
+}

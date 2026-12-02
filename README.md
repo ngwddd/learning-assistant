@@ -4,7 +4,7 @@
 
 Turn a learning goal and optional materials into a path you can adjust as you go. Try “I want to summarize my monthly spending in a spreadsheet. I have 15 minutes per session.” The assistant can plan your first lesson, track which exercises you completed independently, and pick up where you left off.
 
-[0.3.2 · 掌握度与恢复维护 / Mastery and restore maintenance](https://github.com/ngwddd/learning-assistant/releases/tag/v0.3.2) · [MIT License](LICENSE)
+[0.3.3 · 学习体验更新 / Learning workflow update](https://github.com/ngwddd/learning-assistant/releases/tag/v0.3.3) · [MIT License](LICENSE)
 
 0.2 改善工作区重复打开的开销，并验证与 0.1.9 的双向快照恢复。Version 0.2 reduces repeated workspace initialization and verifies snapshot recovery in both directions with 0.1.9.
 
@@ -22,7 +22,7 @@ At a course node, open an independent assessment to save answers, submit, review
 | **系统学习** · 从目标生成分阶段课程，按先修关系学习讲解、做练习、用提示，并在阶段末检查掌握情况。 | **Take a course.** Follow prerequisite-aware lessons and exercises, request hints, and check progress at each milestone. |
 | **调整路径** · 学完前两章后，可以要求「第三章多做项目」。先预览差异，再应用调整；仍适用的学习记录会保留。 | **Replan as you learn.** After two chapters, ask for more projects in chapter three. Preview the changes and carry forward evidence that still applies. |
 | **按领域练习** · 数学节点可以提交推导和反例，编程节点记录实现和边界测试，实践节点记录活动与恢复情况。 | **Practise by domain.** Submit derivations and counterexamples in maths, implementations and boundary tests in programming, or activity and recovery observations in practical training. |
-| **持续复习** · 用主动回忆和间隔复习巩固记忆，在今日任务中安排课程复测与周期实践。 | **Keep learning.** Use active recall and spaced review, with course retests and recurring practice in your daily agenda. |
+| **持续复习** · 从讲解、学习记录或课程节点直接生成选择题，逐题反馈，下次继续答。 | **Keep learning.** Generate a quiz directly from an explanation, study record or lesson. Get feedback after each answer and resume later. |
 
 ## 开始使用 · Quick start
 
@@ -71,7 +71,7 @@ Run the command below from the source checkout to check the MCP interface, cours
 python -X utf8 verify_mvp.py
 ```
 
-[代码结构 · Architecture (中文)](docs/COUPLING.md) · [版本说明 · Release notes](docs/0.3.2.md) · [历次发布 · Release history](https://github.com/ngwddd/learning-assistant/releases)
+[代码结构 · Architecture (中文)](docs/COUPLING.md) · [版本说明 · Release notes](docs/0.3.3.md) · [历次发布 · Release history](https://github.com/ngwddd/learning-assistant/releases)
 
 <details>
 <summary>版本文档索引 · Version documentation index (中文)</summary>

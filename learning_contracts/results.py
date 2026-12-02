@@ -86,6 +86,8 @@ def _state(value):
 
 
 def public_result(route, value):
+    if route.startswith(("workspace/", "quiz/")):
+        return value
     if route in ("plans/compare", "learning/diagnostics") or route.startswith(("network/", "profile/", "library/", "exam/", "media/")):
         return value
     if route == "learning/review_tasks":
