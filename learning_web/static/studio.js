@@ -81,14 +81,17 @@ function activeExam(sid, code, data, change, abort) {
   const feedback = node("p", "已加载服务器草稿", "line-note");
   feedback.setAttribute("role", "status");
   result.append(clock);
-  const inputs = p.items.map(item => {
-    const label = node("label");
-    label.append(inquiryText(item.prompt, "exercise-prompt"));
+  const inputs = p.items.map((item, index) => {
+    const prompt = inquiryText(item.prompt, "exercise-prompt");
+    prompt.id = "exam-question-" + index;
     const input = node("input");
+    input.id = "exam-answer-" + index;
+    input.setAttribute("aria-describedby", prompt.id);
     input.value = item.answer;
     input.maxLength = 500;
-    label.append(input);
-    result.append(label);
+    const label = node("label", translate("你的答案") + " " + (index + 1));
+    label.htmlFor = input.id;
+    result.append(prompt, label, input);
     return [item.id, input];
   });
   const independent = node("input");

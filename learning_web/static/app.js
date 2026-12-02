@@ -155,8 +155,8 @@ function drawInquiry(question, response, knowledgeId, followups = [], context = 
   show(inquiryTitle(question));
   if (context.mode) result.append(node("p", context.mode === "explore" ? "探索 · 主题导览" : "了解 · 单题解答", "line-note"));
   const answerBlock = inquiryLanguages(response);
-  const headings = [...(answerBlock.querySelector("[data-content-language]:not([hidden])") || answerBlock).querySelectorAll("h3,strong")].slice(0,4).map(el => el.textContent);
-  learningPoints(inquiryTitle(question), headings, "");
+  answerBlock.dataset.pointsTitle = inquiryTitle(question);
+  renderInquiryPoints(answerBlock);
   result.append(answerBlock, node("p", "模型回答 · 来源未核验", "line-note"));
   const isExplore = context.mode === "explore";
   const notes = node("details", "", "secondary-tools");

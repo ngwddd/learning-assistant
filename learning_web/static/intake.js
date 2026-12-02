@@ -2,6 +2,7 @@
 
 let stagedMaterials = [];
 let speechSession;
+const DICTATION_MS = 60_000;
 
 function currentMaterials() {
   const inline = $("#materials").value.trim();
@@ -10,8 +11,7 @@ function currentMaterials() {
 
 function clearIntake() {
   stagedMaterials = [];
-  speechSession?.abort();
-  speechSession = undefined;
+  stopVoiceSession();
   labelText($("#voice-input"), "开始听写");
   if (!$("#voice-input").hidden) $("#voice-status").textContent = "";
   $("#material-status").textContent = "";
@@ -113,66 +113,98 @@ function setupVoice() {
     }
   }
   attach();
-  new MutationObserver(attach).observe(document.body, {childList:true, subtree:true});
+  new MutationObserver(() => {
+    if (speechSession && !usableVoiceField(speechSession.field)) stopVoiceSession();
+    attach();
+  }).observe(document.body, {childList: true, subtree: true, attributes: true,
+    attributeFilter: ["hidden", "disabled", "readonly"]});
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden && speechSession) speechSession.abort();
+    if (document.hidden) stopVoiceSession();
   });
+}
+
+function usableVoiceField(field) {
+  return field.isConnected && field.getClientRects().length > 0 && !field.disabled && !field.readOnly;
+}
+
+function stopVoiceSession(message = "") {
+  const session = speechSession;
+  if (!session) return;
+  speechSession = undefined;
+  clearTimeout(session.timer);
+  clearTimeout(session.stopTimer);
+  try { session.recognition.abort(); } catch { /* recognition has already ended */ }
+  labelText(session.control, session.startLabel);
+  labelText(session.feedback, message);
 }
 
 function bindVoice(field, control, feedback, language) {
   const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-  const keyboard = () => { field.focus(); labelText(feedback, "可点输入框并使用手机键盘上的麦克风。"); };
+  const startLabel = control.id === "voice-input" ? "开始听写" : "语音输入";
+  const keyboardMessage = "可点输入框并使用手机键盘上的麦克风。";
   control.addEventListener("click", () => {
-    if (!Recognition || !window.isSecureContext) return keyboard();
-    if (speechSession) {
-      try { speechSession.stop(); } catch { speechSession.abort(); }
+    if (speechSession?.control === control) {
+      speechSession.finish();
       return;
     }
-    let capture;
-    try {
-      capture = new Recognition();
-      capture.lang = language.value;
-      capture.continuous = false;
-      capture.interimResults = false;
-      speechSession = capture;
-      let received = false, failed = false, next = 0;
-      capture.onresult = event => {
-        if (capture !== speechSession || !field.isConnected || !field.getClientRects().length || field.disabled || field.readOnly) return;
-        for (let index = Math.max(next, event.resultIndex || 0); index < event.results.length; index++) {
-          if (!event.results[index].isFinal) break;
-          const words = event.results[index][0].transcript.trim();
-          if (words) {
-            field.value = (field.value + (field.value ? " " : "") + words).slice(0, field.maxLength < 0 ? undefined : field.maxLength);
-            field.dispatchEvent(new Event("input", {bubbles:true}));
-            received = true;
-          }
-          next = index + 1;
-        }
-      };
-      capture.onerror = event => {
-        if (capture !== speechSession) return;
-        failed = true;
-        labelText(feedback, ["not-allowed", "service-not-allowed"].includes(event.error)
-          ? "先允许麦克风权限，或改用键盘听写。" : "当前浏览器语音识别失败。");
-        speechSession = undefined;
-        labelText(control, "开始听写");
-      };
-      capture.onend = () => {
-        if (capture !== speechSession) return;
-        speechSession = undefined;
-        labelText(control, "开始听写");
-        if (!failed) labelText(feedback, received ? "可编辑识别文字，再提交。" : "可点输入框并使用手机键盘上的麦克风。");
-      };
-      labelText(control, "停止语音");
-      labelText(feedback, "正在听，请说话。");
-      capture.start();
-    } catch {
-      speechSession = undefined;
-      labelText(control, "开始听写");
-      keyboard();
+    stopVoiceSession();
+    if (!usableVoiceField(field)) return;
+    if (!Recognition || !window.isSecureContext) {
+      field.focus();
+      labelText(feedback, keyboardMessage);
+      return;
     }
+    const recognition = new Recognition();
+    recognition.lang = language.value;
+    recognition.continuous = true;
+    recognition.interimResults = false;
+    let received = false;
+    let next = 0;
+    let restarted = false;
+    let stopping = false;
+    const transcriptMessage = () => received ? "可编辑识别文字，再提交。" : keyboardMessage;
+    const session = {field, control, feedback, recognition, startLabel, timer: null};
+    speechSession = session;
+    session.finish = () => {
+      if (stopping) return;
+      stopping = true;
+      session.stopTimer = setTimeout(() => stopVoiceSession(transcriptMessage()), 1500);
+      try { recognition.stop(); } catch { stopVoiceSession(transcriptMessage()); }
+    };
+    recognition.onresult = event => {
+      if (session !== speechSession || !usableVoiceField(field)) return;
+      for (let index = Math.max(next, event.resultIndex || 0); index < event.results.length; index++) {
+        if (!event.results[index].isFinal) break;
+        next = index + 1;
+        const words = event.results[index][0].transcript.trim();
+        if (!words) continue;
+        field.value = (field.value + (field.value ? " " : "") + words)
+          .slice(0, field.maxLength < 0 ? undefined : field.maxLength);
+        field.dispatchEvent(new Event("input", {bubbles: true}));
+        received = true;
+      }
+    };
+    recognition.onerror = event => {
+      if (session !== speechSession) return;
+      if (event.error === "no-speech" && !stopping && !restarted) return;
+      stopVoiceSession(["not-allowed", "service-not-allowed"].includes(event.error)
+        ? "先允许麦克风权限，或改用键盘听写。" : received ? transcriptMessage() : "当前浏览器语音识别失败。");
+    };
+    recognition.onend = () => {
+      if (session !== speechSession) return;
+      if (!stopping && !restarted && usableVoiceField(field)) {
+        // Some engines close a continuous stream at the first pause.
+        restarted = true;
+        next = 0;
+        try { recognition.start(); return; } catch { /* the keyboard remains available */ }
+      }
+      stopVoiceSession(transcriptMessage());
+    };
+    labelText(control, "停止语音");
+    labelText(feedback, "正在听，请说话。");
+    session.timer = setTimeout(session.finish, DICTATION_MS);
+    try { recognition.start(); } catch { stopVoiceSession(keyboardMessage); field.focus(); }
   });
-
 }
 
 document.addEventListener("DOMContentLoaded", () => {

@@ -257,7 +257,7 @@ def prepare_model(app, route, args):
         with app.store() as store:
             if parent_id:
                 parent = knowledge.get(store.main, parent_id)
-                context["parent"] = {"question": parent["question"], "previous_model_answer": parent["answer"][:1800]}
+                context["parent"] = {"question": parent["question"], "previous_model_answer": parent["answer"].partition("<<EN>>")[0].rstrip()[:1800]}
                 parent_digest = knowledge.content_digest([parent["question"], parent["answer"]])
             basis = knowledge.memory_basis(store.main, memory_id) if memory_id else None
             if basis:

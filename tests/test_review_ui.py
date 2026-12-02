@@ -4,6 +4,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 
 from learning_ai.provider import Generation
+from learning_contracts.review_quiz import validate_quiz
 from learning_services.review_ui import topic_label
 from learning_web.backup import backup, restore
 from store import Store
@@ -27,9 +28,10 @@ class QuizModel(WebModel):
         if kwargs.get("on_request"):
             kwargs["on_request"]()
         item = {"zh": "哪个是数据库？", "en": "Which is a database?",
-                "options_zh": ["结构化数据集合", "铅笔", "时钟", "天气"],
-                "options_en": ["Structured data collection", "Pencil", "Clock", "Weather"],
-                "correct": 0, "explanation_zh": "数据库便于管理数据。", "explanation_en": "It stores managed data."}
+                "options": [{"id": key, "zh": zh, "en": en} for key, zh, en in zip(
+                    "abcd", ("结构化数据集合", "铅笔", "时钟", "天气"),
+                    ("Structured data collection", "Pencil", "Clock", "Weather"))],
+                "correct_id": "a", "explanation_zh": "数据库便于管理数据。", "explanation_en": "It stores managed data."}
         return Generation({"items": [dict(item, zh=zh, en=en) for zh, en in zip(
             ("哪个是数据库？", "哪一种能保存结构化记录？", "如何集中管理数据？"),
             ("Which is a database?", "What stores structured records?", "What helps manage data centrally?"))]}, "fixture", 100, 100)
@@ -56,6 +58,7 @@ class ReviewFlowTest(TestCase):
             option = prepared["items"][0]["options_en"].index("Structured data collection")
             answered = expect(call, "quiz/submit", {"id": ident, "index": 0, "option": option})
             self.assertEqual(answered["items"][0]["correct"], option)
+            self.assertEqual(answered["items"][0]["options_zh"][option], "结构化数据集合")
             self.assertEqual(expect(call, "quiz/state", {"id": ident}), answered)
             self.assertNotIn("correct", answered["items"][1])
             expect(call, "quiz/state", {"id": ident}, 404, token="beta")
@@ -63,6 +66,7 @@ class ReviewFlowTest(TestCase):
             scope, _ = create(call)
             lesson = expect(call, "quiz/lesson", {**scope, "node_code": "n01"})
             self.assertNotEqual(lesson["id"], ident)
+            expect(call, "quiz/submit", {"id": lesson["id"], "index": 0, "option": 0})
             expect(call, "workspace/hide", {"id": ident, "kind": "inquiry"})
             expect(call, "quiz/state", {"id": ident}, 404)
             expect(call, "workspace/hide", {"id": scope["session_id"], "kind": "course"})
@@ -74,6 +78,24 @@ class ReviewFlowTest(TestCase):
             restore(archive, work/"restored")
             with closing(Store(work/"restored")) as store:
                 self.assertEqual(store.main.execute("SELECT COUNT(*) FROM web_quiz").fetchone()[0], 2)
+
+    def test_quiz_rejects_normalized_duplicates_and_invalid_archive(self):
+        model = QuizModel()
+        items = model.generate("review_quiz", "", {}, {}).value["items"]
+        items[0]["en"] = "Ｃhoose a table?"
+        items[1]["en"] = "Choose a table！"
+        with self.assertRaises(ValueError):
+            validate_quiz(items, {}, legacy=False)
+        items[0]["en"], items[1]["en"] = "Choose a database", "Choose a table"
+        with self.assertRaises(ValueError):
+            validate_quiz(items, {"0": 4}, legacy=False)
+        with TemporaryDirectory() as root, closing(Store(root)) as store:
+            ident = store.main.execute("INSERT INTO knowledge_note (id, question, answer, created_at) "
+                                       "VALUES ('quiz-note', 'question', 'answer', '2026-01-01') RETURNING id").fetchone()[0]
+            store.main.execute("INSERT INTO web_quiz (note_id,items) VALUES (?,?)", (ident, "{broken"))
+            from storage.backups import validate_workspace_snapshot
+            with self.assertRaisesRegex(ValueError, "复习题"):
+                validate_workspace_snapshot(store.main, "main")
 
     def test_course_explanation_after_grading_and_distinct_retry(self):
         class RetryModel(WebModel):

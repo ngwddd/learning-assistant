@@ -42,6 +42,16 @@ class LearningHTTPServer(ThreadingHTTPServer):
 
     def process_request(self, request, address):
         if self.slots is not None and not self.slots.acquire(blocking=False):
+            body = b'{"code":"E_BUSY"}'
+            response = (b"HTTP/1.1 503 Service Unavailable\r\nRetry-After: 1\r\n"
+                        b"Connection: close\r\nContent-Type: application/json\r\n"
+                        + f"Content-Length: {len(body)}\r\n\r\n".encode() + body)
+            try:
+                request.settimeout(0.02)
+                request.recv(8192)
+                request.sendall(response)
+            except OSError:
+                pass
             self.shutdown_request(request)
             return
         try:
@@ -355,7 +365,7 @@ def main(argv=None):
     parser.add_argument("--host", default=os.environ.get("HOST", "127.0.0.1"))
     parser.add_argument("--port", default=os.environ.get("PORT", "8770"), type=int)
     parser.add_argument("--origin", action="append", default=None)
-    parser.add_argument("--requests-per-minute", type=int, default=os.environ.get("STUDY_WEB_REQUESTS_PER_MINUTE", "0"))
+    parser.add_argument("--requests-per-minute", type=int, default=os.environ.get("STUDY_WEB_REQUESTS_PER_MINUTE"))
     parser.add_argument("--provider", choices=("deepseek", "openai", "none"),
                         default=os.environ.get("STUDY_MODEL_PROVIDER", "deepseek"))
     parser.add_argument("--model", help="覆盖所选供应商的模型 ID")
@@ -371,6 +381,9 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if not args.root:
         parser.error("需要 --root 或 STUDY_WEB_ROOT")
+    hosted = args.host not in {"127.0.0.1", "::1", "localhost"}
+    if args.requests_per_minute is None:
+        args.requests_per_minute = 120 if hosted else 0
     if not 0 <= args.port <= 65535 or args.requests_per_minute < 0:
         parser.error("端口或请求频率无效")
     origins = args.origin if args.origin is not None else os.environ.get("STUDY_WEB_ORIGINS", "").split()
@@ -417,11 +430,12 @@ def main(argv=None):
         if args.tls_cert:
             tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             tls.load_cert_chain(args.tls_cert, args.tls_key)
+        preauth_per_minute = int(os.environ.get("STUDY_WEB_PREAUTH_PER_MINUTE", 600 if hosted else 0))
+        max_connections = int(os.environ.get("STUDY_WEB_MAX_CONNECTIONS", 96 if hosted else 0))
         http = make_server((args.host, args.port), args.root, clients, provider=provider, origins=origins,
                            call_limit=args.call_limit, token_limit=args.token_limit, prices=prices, tls_context=tls,
                            requests_per_minute=args.requests_per_minute,
-                           preauth_per_minute=int(os.environ.get("STUDY_WEB_PREAUTH_PER_MINUTE", 0)),
-                           max_connections=int(os.environ.get("STUDY_WEB_MAX_CONNECTIONS", 0)),
+                           preauth_per_minute=preauth_per_minute, max_connections=max_connections,
                            check_storage=os.environ.get("STUDY_WEB_CHECK_STORAGE") == "1",
                            private_ui=os.environ.get("STUDY_WEB_PRIVATE_UI") == "1",
                            password_hashes=password_hashes,
@@ -438,6 +452,8 @@ def main(argv=None):
         print(f"Study Path HTTP on {scheme}://{args.host}:{http.server_port}", flush=True)
         print(f"version={SERVER_VERSION} storage_check={'passed' if os.environ.get('STUDY_WEB_CHECK_STORAGE') == '1' else 'disabled'}",
               flush=True)
+        print(f"max_connections={max_connections} requests_per_workspace_per_minute={args.requests_per_minute} "
+              f"preauth_requests_per_minute={preauth_per_minute}", flush=True)
         try:
             http.serve_forever()
         except KeyboardInterrupt:

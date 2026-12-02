@@ -261,8 +261,12 @@ class Application:
             context["transfer_rubric"] = json.loads(task["problem_context"] or "{}")
             context["answer_key"] = json.loads(task["verification"]) if task["verification"] else None
         result, usage = self._model("answer_review", prompts.EVALUATE, context, prompts.EVALUATION_SCHEMA, 900)
+        result = _constrain_grade(result, answer, context["supporting_evidence"])
         if task.get("practice_role") == "transfer" and result["verdict"] == "ok" and not any(has_observation(item) for item in (answer, *context["supporting_evidence"])):
-            result = {"verdict": "undecidable", "reason": "仅提供最终结果，无法核对迁移题要求的操作过程。请补交实际步骤。"}
+            # The model must not certify transfer solely from a final value.
+            result["verdict"] = "undecidable"
+            result["checks"] = []
+            result["reason"] = "仅提供最终结果，无法核对迁移题要求的操作过程。请补交实际步骤。"
 
         def finalize(store):
             _, current_revision, _ = _pending_answer(store, sid, tid, attempt_id)
@@ -273,6 +277,30 @@ class Application:
                     "review_status": "needs_evidence" if feedback["judge"] == "undecidable" else "completed"}
 
         return finalize
+
+
+def _constrain_grade(result, answer, supporting_evidence):
+    submitted = [" ".join(text.split()).casefold() for text in (answer, *supporting_evidence)]
+    checks = []
+    for index, check in enumerate(result["checks"], 1):
+        status = check["status"]
+        evidence = " ".join(check["evidence"].split()).casefold()
+        if not evidence or not any(evidence in text for text in submitted):
+            if status in {"correct", "partial"}:
+                status = "missing"
+        checks.append({**check, "status": status, "id": f"c{index}", "passed": status == "correct"})
+    required = [check["status"] for check in checks if check["required"]]
+    if result["verdict"] == "undecidable" or not required:
+        verdict = "undecidable"
+    elif all(status == "correct" for status in required):
+        verdict = "ok"
+    elif any(status in {"correct", "partial"} for status in required):
+        verdict = "partial"
+    elif "incorrect" in required:
+        verdict = "fail"
+    else:
+        verdict = "undecidable"
+    return {**result, "verdict": verdict, "checks": checks}
 
 
 def _pending_answer(store, sid, tid, attempt_id):

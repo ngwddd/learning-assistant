@@ -1,10 +1,12 @@
 """Loopback HTTP/stdio and trusted model-provider acceptance."""
 
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
+from socket import create_connection
+from time import monotonic, sleep
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from uuid import uuid4
@@ -14,6 +16,14 @@ from errors import ToolError
 from learning_web.http import make_server
 from learning_web.provider import Generation
 from tests.test_golden_baseline import client
+
+
+def review_fixture(context, verdict="ok", reason="逐项核对了本题目标与学习者的作答"):
+    status = {"ok": "correct", "partial": "partial", "fail": "incorrect", "undecidable": "missing"}[verdict]
+    return {"verdict": verdict, "reason": reason, "checks": [{
+        "criterion": "符合本题要求", "required": True, "status": status,
+        "evidence": context.get("answer", "")[:40], "feedback": reason,
+    }]}
 
 
 class FixtureModel:
@@ -36,7 +46,7 @@ class FixtureModel:
         if task == "practice_alignment":
             return Generation({"aligned": True, "reason": "练习考查讲解的记账规则"}, "fixture", 40, 20)
         if task == "answer_review":
-            return Generation({"verdict": self.verdict, "reason": "逐一比对了两种记账分类及其示例"}, "fixture", 40, 20)
+            return Generation(review_fixture(context, self.verdict), "fixture", 40, 20)
         candidate = {
             "bands": [{"name": "登记固定支出", "skills": [{
                 "code": "n01", "name": "记录两笔支出", "practice": "分别登记公交和午餐费用", "minutes": 25,
@@ -80,6 +90,29 @@ def running(root, model, **options):
 
 
 class PhaseOneHTTPTest(unittest.TestCase):
+    def test_hosted_connection_limit_returns_retryable_response(self):
+        with TemporaryDirectory() as root, make_server(
+                ("127.0.0.1", 0), root, {"alpha": "a" * 40}, max_connections=96) as server:
+            worker = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02})
+            worker.start()
+            try:
+                with ExitStack() as connections:
+                    for _ in range(96):
+                        socket = connections.enter_context(create_connection(server.server_address, timeout=5))
+                        socket.sendall(b"GET /healthz HTTP/1.1\r\nHost: localhost\r\n")
+                    deadline = monotonic() + 5
+                    while server.slots._value and monotonic() < deadline:
+                        sleep(0.01)
+                    self.assertEqual(server.slots._value, 0)
+                    with self.assertRaises(HTTPError) as response:
+                        urlopen(f"http://127.0.0.1:{server.server_port}/healthz", timeout=5)
+                    with response.exception as overloaded:
+                        self.assertEqual((overloaded.code, overloaded.headers["Retry-After"]), (503, "1"))
+                        self.assertEqual(json.load(overloaded)["code"], "E_BUSY")
+            finally:
+                server.shutdown()
+                worker.join(5)
+
     def test_unlimited_workspace_bypasses_budget_without_skipping_accounting(self):
         with TemporaryDirectory() as root, running(root, FixtureModel(), call_limit=1,
                                                    unlimited_workspaces=("alpha",)) as call:

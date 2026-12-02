@@ -6,6 +6,7 @@ import json
 
 from answer_verification import validate_key
 from errors import ToolError
+from learning_contracts.review_quiz import validate_quiz
 from problem_identity import fingerprint
 from storage.common import content_digest
 
@@ -43,6 +44,19 @@ def _record_json(raw, expected, label):
     if not isinstance(value, expected):
         raise ValueError("快照记录的类型无效：" + label)
     return value
+
+
+def check_review_quizzes(conn):
+    for items, answers, sid, code, digest in conn.execute(
+            "SELECT items,answers,session_id,node_code,lesson_digest FROM web_quiz"):
+        validate_quiz(_record_json(items, list, "复习题"), _record_json(answers, dict, "复习作答"))
+        if sid is None and code is None and digest is None:
+            continue
+        if (not all(_string(value) for value in (sid, code, digest)) or not conn.execute(
+                "SELECT 1 FROM path, json_each(path.spec, '$.nodes') AS node "
+                "WHERE path.session_id=? AND json_extract(node.value,'$.code')=? LIMIT 1",
+                (sid, code)).fetchone()):
+            raise ValueError("快照复习题缺少关联课程节点")
 
 
 def _check_exam_items(items):
