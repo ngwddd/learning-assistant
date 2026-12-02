@@ -1,6 +1,7 @@
 # 学习助手 · Learning Assistant
 
-**从一个学习目标开始，跟着讲解、例题和练习学下去。**  
+**从一个学习目标开始，跟着讲解、例题和练习学下去。**
+
 **Turn a learning goal into a path with lessons, worked examples, and practice.**
 
 [简体中文](#简体中文) · [English](#english) · [私有体验站 / Private preview](https://learning-assistant-production-1e109be9.up.railway.app/) · [版本发布 / Releases](https://github.com/ngwddd/learning-assistant/releases) · [MIT](LICENSE)
@@ -63,7 +64,8 @@ The web and MCP interfaces share learning services. Each workspace stores its co
 
 ## 验证与版本 · Verification and releases
 
-在源码目录运行统一验收，覆盖 MCP、学习流程和数据库恢复。  
+在源码目录运行统一验收，覆盖 MCP、学习流程和数据库恢复。
+
 Run the acceptance suites from the source checkout to verify MCP, the learning workflow, and database recovery.
 
 ```sh
