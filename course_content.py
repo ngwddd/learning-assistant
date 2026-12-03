@@ -152,6 +152,7 @@ def compile_starters(draft, profile, lessons):
             "practice_role": exercise.get("practice_role", "practice"),
             "problem_family": exercise.get("problem_family"), "transfer_context": exercise.get("transfer_context"),
             "transfer_criterion": exercise.get("transfer_criterion"),
+            "criteria": exercise.get("criteria"),
         })
     first_nodes = {exercise["node_code"] for exercise in first}
     lesson_minutes = sum(lessons.get(code, {}).get("minutes", 0) for code in first_nodes)

@@ -11,7 +11,8 @@ from . import prompts
 
 ACTIONS = {
     "translate_inquiry": "translate_existing_explanation",
-    "review_quiz": "draft_practice_choices", "lesson_help": "explain_with_another_example",
+    "review_quiz": "draft_practice_choices", "review_quiz_check": "verify_practice_choices",
+    "lesson_help": "explain_with_another_example",
     "guided_recall": "diagnose_recall", "intent": "classify", "knowledge_answer": "answer_or_explore", "domain_profile": "suggest_profile",
     "course_plan": "propose_plan", "replan_segment": "propose_revision", "practice_question": "draft_question",
     "practice_alignment": "check_alignment", "answer_review": "review_submission",
@@ -30,6 +31,7 @@ _COMPACT_SECTIONS = {
     "intent": (1, 6, 7),
     "translate_inquiry": (6, 7),
     "review_quiz": (4, 6, 7),
+    "review_quiz_check": (4, 6, 7),
     "practice_alignment": (4, 5, 6, 7),
     "answer_review": (5, 6, 7),
 }
@@ -68,7 +70,8 @@ def compile_task(task, instructions, schema, context=None, *, compact=False):
                                sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     return instructions, {"policy_version": version, "task_prompt_version": prompts.VERSION,
                           "prompt_hash": digest, "strategy_version": strategy_id,
-                          "schema_version": "2" if task in {"answer_review", "review_quiz"} else "1"}
+                          "schema_version": "3" if task in {"answer_review", "course_plan", "practice_question"}
+                          else "2" if task == "review_quiz" else "1"}
 
 
 def allowed_output(value, schema):

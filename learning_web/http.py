@@ -16,7 +16,7 @@ import os
 import ssl
 from pathlib import Path
 from time import monotonic
-from threading import BoundedSemaphore, Lock
+from threading import BoundedSemaphore, Lock, Thread
 import sqlite3
 from urllib.parse import urlsplit
 import signal
@@ -42,17 +42,15 @@ class LearningHTTPServer(ThreadingHTTPServer):
 
     def process_request(self, request, address):
         if self.slots is not None and not self.slots.acquire(blocking=False):
-            body = b'{"code":"E_BUSY"}'
-            response = (b"HTTP/1.1 503 Service Unavailable\r\nRetry-After: 1\r\n"
-                        b"Connection: close\r\nContent-Type: application/json\r\n"
-                        + f"Content-Length: {len(body)}\r\n\r\n".encode() + body)
+            if not self.busy_slots.acquire(blocking=False):
+                self.shutdown_request(request)
+                return
             try:
-                request.settimeout(0.02)
-                request.recv(8192)
-                request.sendall(response)
-            except OSError:
-                pass
-            self.shutdown_request(request)
+                Thread(target=self.reply_busy, args=(request,), daemon=True).start()
+            except BaseException:
+                self.busy_slots.release()
+                self.shutdown_request(request)
+                raise
             return
         try:
             super().process_request(request, address)
@@ -60,6 +58,36 @@ class LearningHTTPServer(ThreadingHTTPServer):
             if self.slots is not None:
                 self.slots.release()
             raise
+
+    def reply_busy(self, request):
+        body = b'{"code":"E_BUSY"}'
+        response = (b"HTTP/1.1 503 Service Unavailable\r\nRetry-After: 1\r\n"
+                    b"Connection: close\r\nContent-Type: application/json\r\n"
+                    + f"Content-Length: {len(body)}\r\n\r\n".encode() + body)
+        try:
+            # Read enough of the request to avoid discarding the response when TCP closes.
+            # Slow clients get a small, separate pool and cannot block new connections.
+            until = monotonic() + 0.25
+            received = bytearray()
+            while len(received) < 8192 and b"\r\n\r\n" not in received:
+                remaining = until - monotonic()
+                if remaining <= 0:
+                    break
+                request.settimeout(remaining)
+                try:
+                    chunk = request.recv(8192 - len(received))
+                except TimeoutError:
+                    break
+                if not chunk:
+                    break
+                received.extend(chunk)
+            request.settimeout(0.25)
+            request.sendall(response)
+        except OSError:
+            pass
+        finally:
+            self.shutdown_request(request)
+            self.busy_slots.release()
 
     def process_request_thread(self, request, address):
         try:
@@ -346,6 +374,7 @@ def make_server(address, root, credentials, *, provider=None, origins=(), call_l
 
     server = LearningHTTPServer(address, Handler)
     server.slots = BoundedSemaphore(max_connections) if max_connections else None
+    server.busy_slots = BoundedSemaphore(8)
     if tls_context is not None:
         try:
             server.socket = tls_context.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)

@@ -5,12 +5,14 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
 from errors import ToolError
-from learning_services.application import _constrain_grade
+from answer_verification import check_answer
+from learning_services.application import Application, _constrain_grade
 from learning_ai import gateway, policy, prompts
 from learning_ai.provider import Generation
 from storage.schema import WEB_DDL
@@ -60,6 +62,41 @@ class Replay:
 
 
 class TeachingPolicyTests(TestCase):
+    def test_invalid_generated_key_gets_one_retry_and_unit_answers_are_scoped(self):
+        invalid = {"answer_type": "numeric", "expected": "4 A", "unit": "A",
+                   "criteria": [{"kind": "result", "text": "电流等于 4 A"}]}
+        valid = {**invalid, "expected": "4"}
+        workspace = TemporaryDirectory()
+        self.addCleanup(workspace.cleanup)
+        app = Application(workspace.name)
+        with patch.object(app, "_model", side_effect=[(invalid, {}), (valid, {})]) as model:
+            result, _ = app.generate_checked_exercises("practice_question", "practice", {}, {}, 100,
+                                                        lambda value: [value])
+        self.assertEqual(model.call_count, 2)
+        rule = prompts.exercise_verification(result)
+        for answer in ("4", "4.0", "4 A"):
+            self.assertEqual(check_answer(rule, answer)[0], "ok")
+        for answer in ("4 V", "100 V ÷ 25 Ω = 4 A"):
+            self.assertEqual(check_answer(rule, answer)[0], "undecidable")
+        self.assertEqual(check_answer(rule, "5 A")[0], "fail")
+        self.assertIn("5", check_answer(rule, "5 A")[1])
+        reasoning = {**valid, "criteria": [{"kind": "reasoning", "text": "写出欧姆定律和代入"}]}
+        self.assertIsNone(prompts.exercise_verification(reasoning))
+        with patch.object(app, "_model", return_value=(invalid, {})) as model, self.assertRaises(ToolError) as error:
+            app.generate_checked_exercises("practice_question", "practice", {}, {}, 100, lambda value: [value])
+        self.assertEqual((model.call_count, error.exception.code), (2, "E_MODEL_OUTPUT"))
+    def test_frozen_rubric_cannot_be_shrunk_or_credit_a_bare_value_for_reasoning(self):
+        frozen = [{"id": "c1", "text": "得到 4 A", "kind": "result"},
+                  {"id": "c2", "text": "写出欧姆定律并代入", "kind": "reasoning"}]
+        value = {"criterion": "c1", "required": False, "status": "correct", "evidence": "4 A", "feedback": "正确"}
+        candidate = {"verdict": "ok", "reason": "两项正确", "checks": [value]}
+        for altered in (candidate, {**candidate, "checks": [value, {**value, "criterion": "c2"}]}):
+            grade = _constrain_grade(altered, "4 A", [], frozen)
+            self.assertEqual(grade["verdict"], "partial")
+            self.assertEqual([row["required"] for row in grade["checks"]], [True, True])
+            self.assertEqual(grade["checks"][1]["status"], "missing")
+        with_work = {**candidate, "checks": [value, {**value, "criterion": "c2", "evidence": "I = V / R"}]}
+        self.assertEqual(_constrain_grade(with_work, "I = V / R = 4 A", [], frozen)["verdict"], "ok")
     def test_compact_review_keeps_grading_requirements_and_reduces_input(self):
         task = "answer_review"
         schema = prompts.EVALUATION_SCHEMA
@@ -70,7 +107,7 @@ class TeachingPolicyTests(TestCase):
         self.assertIn("不受信任的数据", brief)
         self.assertIn("JSON Schema", brief)
         self.assertNotEqual(full_meta["prompt_hash"], brief_meta["prompt_hash"])
-        self.assertEqual(brief_meta["task_prompt_version"], "0.3.8")
+        self.assertEqual(brief_meta["task_prompt_version"], "0.3.9")
 
     def test_required_grading_checks_override_optimistic_or_strict_verdicts(self):
         mandatory = {"criterion": "Describe a row", "required": True, "status": "correct",

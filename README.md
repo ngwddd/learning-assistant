@@ -51,7 +51,7 @@ Set `STUDY_WEB_CLIENTS` to a JSON object that maps each workspace name to a dist
 ```sh
 git clone https://github.com/ngwddd/learning-assistant.git
 cd learning-assistant
-git checkout v0.3.8
+git checkout v0.3.9
 python -m pip install .
 study-path-http --root ./workspaces
 ```
@@ -72,6 +72,6 @@ Run the acceptance suites from the source checkout to verify MCP, the learning w
 python -X utf8 verify_mvp.py
 ```
 
-私有 HTTPS 站点使用独立工作区登录。桌面与移动布局按可用宽度切换，浏览器听写受设备支持和权限影响。公开发布记录包含各版本的变更、制品和已知限制。 [V0.3.8](https://github.com/ngwddd/learning-assistant/releases/tag/v0.3.8) · [全部版本](https://github.com/ngwddd/learning-assistant/releases)
+私有 HTTPS 站点使用独立工作区登录。桌面与移动布局按可用宽度切换，浏览器听写受设备支持和权限影响。公开发布记录包含各版本的变更、制品和已知限制。 [V0.3.9](https://github.com/ngwddd/learning-assistant/releases/tag/v0.3.9) · [全部版本](https://github.com/ngwddd/learning-assistant/releases)
 
-The private HTTPS site uses workspace sign-in. The layout adapts to available width, and dictation depends on browser support and microphone permission. Release pages list version-specific changes, artifacts, and known limitations. [V0.3.8](https://github.com/ngwddd/learning-assistant/releases/tag/v0.3.8) · [Release history](https://github.com/ngwddd/learning-assistant/releases)
+The private HTTPS site uses workspace sign-in. The layout adapts to available width, and dictation depends on browser support and microphone permission. Release pages list version-specific changes, artifacts, and known limitations. [V0.3.9](https://github.com/ngwddd/learning-assistant/releases/tag/v0.3.9) · [Release history](https://github.com/ngwddd/learning-assistant/releases)

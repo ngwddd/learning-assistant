@@ -214,6 +214,11 @@ CREATE TABLE IF NOT EXISTS web_quiz (
  lesson_digest TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_web_quiz_lesson ON web_quiz(session_id,node_code,lesson_digest);
+CREATE TABLE IF NOT EXISTS web_quiz_retest (
+ id TEXT PRIMARY KEY, note_id TEXT NOT NULL REFERENCES web_quiz(note_id),
+ items TEXT NOT NULL, answers TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS idx_web_quiz_retest_note ON web_quiz_retest(note_id);
 CREATE TABLE IF NOT EXISTS web_model_run (
     id TEXT PRIMARY KEY, task TEXT NOT NULL, provider TEXT NOT NULL,
     model TEXT NOT NULL, prompt_version TEXT NOT NULL, schema_version TEXT NOT NULL,

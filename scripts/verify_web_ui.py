@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT))
 from errors import ToolError
 from learning_ai.provider import Generation
 from learning_web.http import make_server
-from tests.test_phase2 import WebModel
+from tests.test_review_ui import QuizModel
 
 
 ASSETS = ROOT / "learning_web" / "static"
@@ -32,13 +32,14 @@ def serve_assets(route):
 
 
 def verify(browser, width):
-    page = browser.new_page(viewport={"width": width, "height": 860}, is_mobile=width < 600,
+    page = browser.new_page(viewport={"width": width, "height": 860}, is_mobile=width < 600 and browser.browser_type.name != "firefox",
                             has_touch=width < 600)
     failures = []
     page.on("pageerror", lambda error: failures.append(str(error)))
     page.route("https://study.test/**", serve_assets)
     page.clock.install()
     page.add_init_script("""
+      sessionStorage.setItem("study-access", "a".repeat(40));
       window.SpeechRecognition = class {
         start() { window.capture = this; this.starts = (this.starts || 0) + 1; }
         stop() { this.onend(); }
@@ -87,9 +88,16 @@ def verify(browser, width):
     voice.click()
     page.evaluate("studyPage('home')")
     assert page.evaluate("capture.aborted && speechSession === undefined")
-    page.evaluate("""openQuiz('test', 'Database', {items:[{en:'Choose', zh:'选出',
-      options_en:['A','B','C','D'], options_zh:['甲','乙','丙','丁'], selected:0, correct:0,
-      explanation_en:'Explanation', explanation_zh:'解释'}]}, () => {})""")
+    first = {"en": "Choose", "zh": "选出", "options_en": ["A", "B", "C", "D"],
+             "options_zh": ["甲", "乙", "丙", "丁"], "selected": 0, "correct": 0,
+             "explanation_en": "Explanation", "explanation_zh": "解释"}
+    retry = {key: first[key] for key in ("en", "zh", "options_en", "options_zh")}
+    state = {"items": [first]}
+    page.route("**/v1/quiz/retest", lambda route: route.fulfill(json={**state,
+               "retest": {"id": "retry", "items": [retry]}}))
+    page.route("**/v1/quiz/submit", lambda route: route.fulfill(json={**state,
+               "retest": {"id": "retry", "items": [{**first, "selected": 1}]}}))
+    page.evaluate("state => openQuiz('test', 'Database', state, () => {})", state)
     page.get_by_role("button", name="Try again").click()
     page.get_by_role("button", name="B", exact=True).click()
     page.get_by_role("button", name="See first attempt").click()
@@ -99,7 +107,7 @@ def verify(browser, width):
     print(f"Browser regression passed at {width}px", flush=True)
 
 
-class AuditModel(WebModel):
+class AuditModel(QuizModel):
     generations = 0
 
     def __init__(self):
@@ -169,10 +177,38 @@ def verify_draft_flow(browser):
             page.get_by_role("button", name="开始第一节").click()
             page.get_by_text("基础概念", exact=True).wait_for()
             assert model.generations == 2
+            page.get_by_role("button", name="看完整例子").click()
+            page.get_by_role("button", name="做一道练习").click()
+            field = page.get_by_role("textbox", name="你的答案")
+            field.fill("保留我正在编辑的作答")
+            page.get_by_role("button", name="回看例子").click()
+            page.get_by_role("button", name="返回这道题").click()
+            assert field.input_value() == "保留我正在编辑的作答"
+            page.reload()
+            field.wait_for()
+            assert field.input_value() == "保留我正在编辑的作答"
+            field.fill("15")
+            page.get_by_role("button", name="提交作答").click()
+            page.get_by_text("这题答对了", exact=True).wait_for()
+            assert not page.evaluate("Object.keys(sessionStorage).some(key => key.includes(':answer:'))")
             page.locator("#history-page").click()
             page.locator("#recent").get_by_text("已开始课程", exact=True).wait_for()
             assert page.locator("#recent").get_by_text("已开始课程", exact=True).count() == 1
             assert page.locator("#recent").get_by_text("课程草案", exact=True).count() == 0
+            page.locator("#recent .history-row").filter(has_text="导线的磁力").locator("button").first.click()
+            page.get_by_text("复习与资料", exact=True).click()
+            page.get_by_role("button", name="开始 3 题自测").click()
+            for i in range(3):
+                page.locator(".quiz-options button").first.click()
+                page.get_by_role("button", name="下一题" if i < 2 else "查看结果").click()
+            page.get_by_role("button", name="再测一次").click()
+            page.locator(".quiz-options button").first.click()
+            page.get_by_role("button", name="下一题").click()
+            page.reload()
+            page.get_by_text("本次复测 · 重复练习", exact=True).wait_for()
+            assert page.locator(".quiz-page").get_by_text("2 / 3", exact=True).is_visible()
+            page.get_by_role("button", name="查看首次作答").click()
+            assert page.get_by_text("首次作答", exact=True).is_visible()
         finally:
             page.close()
             server.shutdown()
@@ -186,7 +222,8 @@ def verify_material_scope(browser):
                                                    {"alpha": "a" * 40}, provider=model) as server:
         thread = Thread(target=server.serve_forever, kwargs={"poll_interval": .02})
         thread.start()
-        context = browser.new_context(viewport={"width": 390, "height": 840}, is_mobile=True, has_touch=True)
+        context = browser.new_context(viewport={"width": 390, "height": 840},
+                                      is_mobile=browser.browser_type.name != "firefox", has_touch=True)
         context.add_init_script("sessionStorage.setItem('study-access', 'a'.repeat(40))")
         page = context.new_page()
         url = f"http://127.0.0.1:{server.server_port}/"
@@ -267,8 +304,9 @@ def verify_material_scope(browser):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--channel")
+    parser.add_argument("--browser", choices=("chromium", "firefox", "webkit"), default="chromium")
     args = parser.parse_args()
-    with sync_playwright() as playwright, playwright.chromium.launch(channel=args.channel) as browser:
+    with sync_playwright() as playwright, getattr(playwright, args.browser).launch(channel=args.channel) as browser:
         for width in (390, 1024, 1440):
             verify(browser, width)
         verify_draft_flow(browser)

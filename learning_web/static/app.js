@@ -2,7 +2,8 @@
 
 const $ = selector => document.querySelector(selector);
 const state = {mode: "auto", session: null, token: sessionStorage.getItem("study-access") || "",
-  workspace: new AbortController(), sessionKey: null};
+  workspace: new AbortController(), view: new AbortController(), sessionKey: null};
+const courseMaterials = new Map();
 const result = $("#result");
 const status = $("#status");
 
@@ -54,20 +55,27 @@ function show(title) {
   result.replaceChildren(node("h2", title));
 }
 
+function resetView() {
+  state.view.abort();
+  state.view = new AbortController();
+}
+
 async function api(path, data = {}, signal, logicalId) {
   if (!state.token) {
     $("#access-dialog").showModal();
     throw new Error("请先连接工作区");
   }
-  const {token, workspace} = state;
+  const {token, workspace, view} = state;
   const authorization = token.startsWith("basic:")
     ? {"X-Study-Workspace": token.slice(6)}
     : {"Authorization": "Bearer " + token};
   const handle = await requestKey(path, data, token, logicalId);
   workspace.signal.throwIfAborted();
+  view.signal.throwIfAborted();
   const request = new AbortController();
   const abort = () => request.abort();
   workspace.signal.addEventListener("abort", abort, {once: true});
+  view.signal.addEventListener("abort", abort, {once: true});
   signal?.addEventListener("abort", abort, {once: true});
   if (signal?.aborted) abort();
   let response, payload;
@@ -81,6 +89,7 @@ async function api(path, data = {}, signal, logicalId) {
     request.signal.throwIfAborted();
   } finally {
     workspace.signal.removeEventListener("abort", abort);
+    view.signal.removeEventListener("abort", abort);
     signal?.removeEventListener("abort", abort);
   }
   if (response.status === 401) {
@@ -109,7 +118,7 @@ async function perform(action, control) {
     await action();
     if (workspace === state.workspace && status.dataset.studyLabel === "处理中…") labelText(status, "");
   } catch (error) {
-    if (workspace === state.workspace) labelText(status, error.name === "AbortError" ? "已取消等待。" : error.message);
+    if (workspace === state.workspace && error.name !== "AbortError") labelText(status, error.message);
   } finally {
     if (control && workspace === state.workspace) { control.disabled = false; control.removeAttribute("aria-busy"); }
   }
@@ -122,8 +131,11 @@ async function recent() {
   for (const entry of data.history) {
     const row = node("li", "", "history-row");
     const title = entry.title;
-    const open = button(title, () => entry.kind === "course" ? openCourse(entry.id) :
-      entry.mode === "memory" ? openQuiz(entry.id, title) : openInquiry(entry.id, title));
+    const open = button(title, () => {
+      resetView();
+      return entry.kind === "course" ? openCourse(entry.id) :
+        entry.mode === "memory" ? openQuiz(entry.id, title) : openInquiry(entry.id, title);
+    });
     const kind = entry.kind === "course" ? (entry.pending ? "课程草案" : "已开始课程") :
       ({memory: "自测", explore: "探索"}[entry.mode] || "单次回答");
     delete open.dataset.studyLabel;
@@ -140,8 +152,7 @@ async function recent() {
         sessionStorage.removeItem(state.sessionKey);
       }
       const storage = await workspaceKey("course");
-      const job = JSON.parse(sessionStorage.getItem(storage) || "null");
-      if (job?.sessionId === entry.id) sessionStorage.removeItem(storage);
+      clearCourseJob(storage, entry.id);
       await recent();
     });
     remove.dataset.studyAria = "删除";
@@ -159,8 +170,7 @@ async function answer(question, context = {}, materials = []) {
   const request = {question, ...context, bilingual: true, with_practice: context.mode === "answer"};
   if (materials.length) request.materials = materialPayload(materials);
   const data = await api("knowledge/answer", request);
-  drawInquiry(question, data.answer, data.knowledge_id, data.followups, context,
-    {...data, used_materials: Boolean(materials.length)}, materials);
+  drawInquiry(question, data.answer, data.knowledge_id, data.followups, context, data, materials);
   await recent();
 }
 
@@ -207,9 +217,10 @@ function drawInquiry(question, response, knowledgeId, followups = [], context = 
   actions(result, button("生成学习路径", () => newCourse(question, next.omit_parent_answer ? undefined : knowledgeId, materials), true));
   const more = node("details", "", "secondary-tools");
   more.append(node("summary", "复习与资料"));
-  actions(more, button("专项复习", () => openQuiz(knowledgeId, inquiryTitle(question))),
+  actions(more, button("开始 3 题自测", () => openQuiz(knowledgeId, inquiryTitle(question), undefined, undefined,
+    {omitExplanation: Boolean(next.omit_parent_answer || reading.used_materials)})),
     button("相关视频", () => relatedVideos(inquiryTitle(question), () => openInquiry(knowledgeId))));
-  if (!response.includes("<<EN>>")) actions(more, button("翻译已保存的讲解", async () => {
+  if (!reading.used_materials && !response.includes("<<EN>>")) actions(more, button("翻译已保存的讲解", async () => {
     const localized = await api("network/translate", {id: knowledgeId});
     drawInquiry(question, localized.answer, knowledgeId, followups, context,
       {...reading, omit_parent_answer: next.omit_parent_answer}, materials);
@@ -232,14 +243,18 @@ async function workspaceKey(key) {
 async function newCourse(goal, knowledgeId, materials = []) {
   if (!state.token) return api("goals/open", {raw_goal: goal});
   const storage = await workspaceKey("course");
-  let job = JSON.parse(sessionStorage.getItem(storage) || "null");
+  let job = readCourseJob(storage);
   if (job && (job.goal !== goal || job.knowledgeId !== knowledgeId)) return showPendingJob(job, storage);
   if (!job) {
     const {pending_course: existing} = await api("workspace/recent");
     if (existing) return showPendingJob({goal: existing.title, sessionId: existing.id}, storage);
-    job = {id: crypto.randomUUID(), goal, knowledgeId, materials: materialPayload(materials), revision: 0};
-    sessionStorage.setItem(storage, JSON.stringify(job));
+    job = {id: crypto.randomUUID(), goal, knowledgeId, revision: 0};
   }
+  if (materials.length) {
+    job.hadTemporary = true;
+    courseMaterials.set(job.id, materialPayload(materials));
+  }
+  sessionStorage.setItem(storage, JSON.stringify(job));
   await resumeJob(job, storage);
 }
 
@@ -268,8 +283,10 @@ async function prepareCourse(sid, job, storage) {
   label.append(baseline);
   const summary = node("p", "建议调研 R" + data.profile.research_depth, "line-note");
   result.append(node("p", job.goal), label, summary);
+  courseMaterialNote(job);
   const saved = section("引用学习资料（最多三份）");
   const picked = new Set(job.materialIds || []);
+  const revisions = new Map((job.materialRefs || []).map(ref => [ref.id, ref.revision]));
   async function showMaterialOptions(beforeId) {
     const page = await api("library/list", beforeId ? {before_id: beforeId} : {});
     if (!page.items.length) return;
@@ -278,7 +295,16 @@ async function prepareCourse(sid, job, storage) {
       const box = input(item.title + " · v" + item.revision, options, field => {
         field.type = "checkbox"; field.checked = picked.has(item.id);
       });
-      box.addEventListener("change", () => box.checked ? picked.add(item.id) : picked.delete(item.id));
+      if (picked.has(item.id)) revisions.set(item.id, item.revision);
+      box.addEventListener("change", () => {
+        if (box.checked) {
+          picked.add(item.id);
+          revisions.set(item.id, item.revision);
+        } else {
+          picked.delete(item.id);
+          revisions.delete(item.id);
+        }
+      });
     }
     if (page.next) actions(more, button("加载更多资料", () => showMaterialOptions(page.next)));
     if (!saved.isConnected) result.append(saved);
@@ -297,6 +323,7 @@ async function prepareCourse(sid, job, storage) {
   actions(result, button("生成学习路径", async () => {
     if (picked.size > 3) throw new Error("请选择最多三份资料");
     job.materialIds = [...picked];
+    job.materialRefs = job.materialIds.filter(id => revisions.has(id)).map(id => ({id, revision: revisions.get(id)}));
     await confirm();
     if (job.subjects?.length || job.confirmedLevel) {
       await api("domain/confirm", {session_id: sid, subjects: job.subjects || [], level: job.confirmedLevel || "unknown",
@@ -320,9 +347,36 @@ async function prepareCourse(sid, job, storage) {
   result.append(researchForm(data.profile, data.research, sid, confirm));
 }
 
+function readCourseJob(storage) {
+  const job = JSON.parse(sessionStorage.getItem(storage) || "null");
+  if (job && Object.hasOwn(job, "materials")) {
+    job.hadTemporary = Boolean(job.hadTemporary || job.materials?.length);
+    delete job.materials;
+    sessionStorage.setItem(storage, JSON.stringify(job));
+  }
+  return job;
+}
+
+function courseMaterialNote(job) {
+  if (!job?.hadTemporary) return;
+  const active = courseMaterials.has(job.id);
+  const notice = node("p", active ? "临时资料仅供本次草案生成，刷新后如需使用请重新选择。"
+    : "临时资料已清除。重新生成前可从首页重选，或在学习起点选择资料库版本。", "line-note");
+  result.append(notice);
+  const clear = button("从草案清除临时资料", () => {
+    courseMaterials.delete(job.id);
+    labelText(notice, "临时资料已从后续生成中清除。");
+    clear.closest(".button-row").remove();
+  });
+  if (active) actions(result, clear);
+}
+
 function clearCourseJob(storage, sid) {
-  const current = JSON.parse(sessionStorage.getItem(storage) || "null");
-  if (current && current.sessionId === sid) sessionStorage.removeItem(storage);
+  const current = readCourseJob(storage);
+  if (current && current.sessionId === sid) {
+    courseMaterials.delete(current.id);
+    sessionStorage.removeItem(storage);
+  }
 }
 
 async function discardCourse(job, storage) {
@@ -349,8 +403,13 @@ function showPendingJob(job, storage) {
 
 async function draftCourse(sid, workflow = null) {
   const {job, storage} = workflow || {};
-  const prepared = job?.materials;
-  const materials = Array.isArray(prepared) ? prepared : (prepared ? [prepared] : []);
+  const materials = courseMaterials.get(job?.id) || [];
+  for (const ref of job?.materialRefs || []) {
+    const current = await api("library/detail", {id: ref.id});
+    if (current.revision !== ref.revision || current.archived) {
+      throw new Error(translate("资料版本已变化，请调整学习起点并重新选择资料。"));
+    }
+  }
   const request = {session_id: sid, method_execution: true, ...(materials.length ? {materials} : {}),
     ...(job?.subjects?.length ? {subjects: job.subjects} : {}),
     ...(job?.materialIds?.length ? {material_ids: job.materialIds} : {})};
@@ -365,6 +424,7 @@ function showCourseDraft(sid, draft, workflow) {
   const list = node("ol", "", "path-bands");
   for (const band of draft.outline) list.append(node("li", band.name + " · " + band.skills.join("、")));
   result.append(list);
+  courseMaterialNote(job);
   if (draft.prior_ability_candidates?.length) {
     const prior = section("可用于诊断的既有能力");
     for (const item of draft.prior_ability_candidates) {
@@ -392,7 +452,7 @@ const modes = {
   answer: ["了解", "例如，数据库和电子表格有什么区别？", "解释这个问题"],
   explore: ["探索", "例如，深入探索城市交通拥堵的原因", "展开探索"],
   learn: ["学会", "例如，我想学会用电子表格记录开支", "生成学习路径"],
-  memory: ["记住", "例如，我想记住数据库的基础概念", "开始复习"]
+  memory: ["记住", "例如，我想记住数据库的基础概念", "开始 3 题自测"]
 };
 document.querySelectorAll("[data-mode]").forEach(control => control.addEventListener("click", () => {
   state.mode = control.dataset.mode;
@@ -411,7 +471,7 @@ async function runEntry(mode, content, materials = currentMaterials()) {
   } else if (mode === "memory") {
     const data = await api("knowledge/answer", {question: content, mode: "memory", bilingual: true,
       ...(materials.length ? {materials: materialPayload(materials)} : {})});
-    drawInquiry(content, data.answer, data.knowledge_id, [], {mode: "answer"}, {}, materials);
+    drawInquiry(content, data.answer, data.knowledge_id, [], {mode: "answer"}, data, materials);
     await recent();
     await openQuiz(data.knowledge_id, inquiryTitle(content));
   } else {
@@ -452,6 +512,7 @@ function resetWorkspace(token) {
   state.token = token;
   state.session = null;
   state.sessionKey = null;
+  courseMaterials.clear();
   if (token && !token.startsWith("basic:")) sessionStorage.setItem("study-access", token);
   else sessionStorage.removeItem("study-access");
   sessionStorage.removeItem("study-session");
@@ -477,11 +538,16 @@ function showHome(materials = []) {
   $("#learning-points").replaceChildren();
   $("#question").value = "";
   $("#material-row").open = false;
+  if (state.sessionKey) sessionStorage.removeItem(state.sessionKey + ":quiz");
+  courseMaterials.clear();
   clearIntake(materials);
   studyPage("home");
 }
 $("#home").addEventListener("click", () => showHome());
-$("#history-page").addEventListener("click", () => perform(async () => { await recent(); studyPage("history"); }));
+$("#history-page").addEventListener("click", () => {
+  resetView();
+  perform(async () => { await recent(); studyPage("history"); });
+});
 $("#refresh").addEventListener("click", () => perform(recent, $("#refresh")));
 $("#usage").addEventListener("click", () => perform(async () => {
   const info = await api("model/status");
@@ -492,17 +558,19 @@ $("#usage").addEventListener("click", () => perform(async () => {
 }, $("#usage")));
 async function restoreWorkspace() {
   state.sessionKey = await workspaceKey("session");
+  const storage = await workspaceKey("course");
+  const job = readCourseJob(storage);
+  sessionStorage.removeItem(await workspaceKey("material-intake"));
   const assessment = await api("exam/state", {});
   if (["prepared", "active"].includes(assessment.paper?.status)) {
     state.session = assessment.paper.session_id;
     sessionStorage.setItem(state.sessionKey, state.session);
     return examDesk(state.session, assessment.paper.node_code, assessment);
   }
-  // Older releases restored temporary excerpts into unrelated questions.
-  sessionStorage.removeItem(await workspaceKey("material-intake"));
   const history = await recent();
-  const storage = await workspaceKey("course");
-  const job = JSON.parse(sessionStorage.getItem(storage) || "null");
+  const quiz = sessionStorage.getItem(state.sessionKey + ":quiz");
+  const previousQuiz = history.history.find(entry => entry.kind === "inquiry" && entry.id === quiz);
+  if (previousQuiz) return openQuiz(quiz, previousQuiz.title);
   if (job?.sessionId) {
     if (history.history.some(entry => entry.kind === "course" && entry.id === job.sessionId)) {
       return openCourse(job.sessionId, undefined, {workflow: {job, storage}});

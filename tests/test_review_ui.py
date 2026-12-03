@@ -1,4 +1,5 @@
 from contextlib import closing
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -17,6 +18,9 @@ class QuizModel(WebModel):
     translation_calls = 0
 
     def generate(self, task, instructions, context, schema, **kwargs):
+        if task == "review_quiz_check":
+            kwargs["on_request"]()
+            return Generation({"valid": True}, "fixture", 25, 5)
         if task == "translate_inquiry":
             self.translation_calls += 1
             if kwargs.get("on_request"):
@@ -38,6 +42,46 @@ class QuizModel(WebModel):
 
 
 class ReviewFlowTest(TestCase):
+    def test_retired_bicycle_question_keeps_first_choice_and_resumes_retest(self):
+        model = QuizModel()
+        items = model.generate("review_quiz", "", {}, {}).value["items"]
+        items[0] = {
+            "zh": "自行车在平路转弯时，什么提供向心力？", "en": "What provides centripetal force for a turning bicycle?",
+            "options_zh": ["重力", "支持力与重力的合力", "静摩擦力", "离心力"],
+            "options_en": ["Gravity", "Normal force plus weight", "Static friction", "Centrifugal force"],
+            "correct": 1, "explanation_zh": "支持力有水平分量。", "explanation_en": "The normal force has a horizontal component.",
+        }
+        with TemporaryDirectory() as root:
+            ident = "old-bicycle"
+            work = Path(root)
+            with running(root, model) as call:
+                with closing(Store(work / "alpha")) as store, store.main:
+                    store.main.execute("INSERT INTO knowledge_note(id,question,answer,created_at) VALUES (?,?,?,?)",
+                                       (ident, "骑车转弯内倾与向心力", "旧讲解", "2026-01-01"))
+                    store.main.execute("INSERT INTO web_quiz(note_id,items,answers) VALUES (?,?,?)",
+                                       (ident, json.dumps(items), '{"0":1,"1":0,"2":0}'))
+                request = {"id": ident}
+                original = expect(call, "quiz/state", request)["items"][0]
+                self.assertTrue(original["retired"])
+                self.assertEqual(original["selected"], 1)
+                self.assertNotIn("correct", original)
+                self.assertIn("静摩擦", original["explanation_zh"])
+                retest = expect(call, "quiz/retest", request)["retest"]
+                self.assertNotIn("correct", retest["items"][0])
+                choice = retest["items"][0]["options_en"].index("Static friction")
+                replay = expect(call, "quiz/submit", {**request, "retest_id": retest["id"], "index": 0, "option": choice})
+                self.assertEqual(replay["retest"]["items"][0]["correct"], choice)
+                self.assertEqual(replay["items"][0]["selected"], 1)
+                self.assertEqual(expect(call, "quiz/retest", request)["retest"], replay["retest"])
+            with running(root, model) as call:
+                self.assertEqual(expect(call, "quiz/state", {"id": ident}), replay)
+                expect(call, "quiz/state", {"id": ident}, 404, token="beta")
+            archive = backup(work / "alpha", work / "backups")
+            restore(archive, work / "restored")
+            with closing(Store(work / "restored")) as store:
+                self.assertEqual(json.loads(store.main.execute(
+                    "SELECT answers FROM web_quiz_retest").fetchone()[0]), {"0": choice})
+
     def test_answer_to_saved_draft_restore_publish_and_discard(self):
         with TemporaryDirectory() as root, running(root, QuizModel()) as call:
             note = expect(call, "knowledge/answer", {"question": "Learning from a question"})["knowledge_id"]
@@ -128,7 +172,8 @@ class ReviewFlowTest(TestCase):
                         kwargs["on_request"]()
                     return Generation({"prompt": self.retry_prompt, "reference": "把两项金额分开，再相加。",
                                        "hints": ["分别定位费用", "把两项相加", "用分项复核合计"],
-                                       "answer_type": "numeric", "expected": "13", "minutes": 2}, "fixture", 50, 25)
+                                       "answer_type": "numeric", "expected": "13", "minutes": 2, "unit": "",
+                                       "criteria": [{"text": "合计金额正确", "kind": "result"}]}, "fixture", 50, 25)
                 return super().generate(task, instructions, context, schema, **kwargs)
 
         model = RetryModel()

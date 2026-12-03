@@ -70,6 +70,18 @@ const labelsEN = {
   "先梳理主题和关联，再沿原理、应用或其他方向追问。":"Explore the topic, its principles, and practical uses.",
   "从已有基础出发，生成分阶段路径，安排练习和验收。":"Create a learning path with exercises and checkpoints.",
   "下一题":"Next question","重新查看解析":"Review answers","复习完成":"Review complete","正确":"Correct",
+  "开始 3 题自测":"Start a 3-question self-check","首次作答":"First attempt",
+  "本次复测 · 重复练习":"Current retry · repeat practice","继续复测":"Resume retry",
+  "旧题已纠正，原作答保留，该题不计分。":"This question was corrected. Your original choice is retained and this item is unscored.",
+  "原作答":"Original choice","答案单位":"Answer unit","填写最终数值":"Enter the final number",
+  "必做":"Required","补充":"Optional","作答原文":"Quoted answer",
+  "这道练习没能生成。可以重试，或回看例子。":"The exercise could not be generated. Try again or revisit the example.",
+  "临时资料仅供本次草案生成，刷新后如需使用请重新选择。":"Temporary materials are used for this draft only. Select them again after reloading.",
+  "临时资料已清除。重新生成前可从首页重选，或在学习起点选择资料库版本。":"Temporary materials were cleared. Select them again on the home page or select saved materials before regenerating.",
+  "从草案清除临时资料":"Remove temporary draft materials",
+  "临时资料已从后续生成中清除。":"Future drafts will omit these temporary materials.",
+  "资料版本已变化，请调整学习起点并重新选择资料。":"A saved source changed. Reopen the course setup and select it again.",
+  "随堂自查，不计入掌握度。":"This inline self-check does not affect mastery.",
   "再看看解析":"Read the explanation","语音输入":"Dictate","停止语音":"Stop dictation",
   "可点输入框并使用手机键盘上的麦克风。":"Tap the field and use the microphone on your phone keyboard.",
   "正在听，请说话。":"Listening…","处理中…":"Working…","已取消等待。":"Stopped waiting.","当前浏览器语音识别失败。":"Browser dictation failed.",
@@ -101,6 +113,7 @@ function labelText(element, text) {
 }
 
 function studyPage(page) {
+  resetView();
   stopVoiceSession();
   $("#learning-points").hidden = true;
   document.body.dataset.studyPage = page;
@@ -247,6 +260,7 @@ function inquiryLanguages(response) {
 function inquiryPractice(practice) {
   const panel = section("先答一道题");
   panel.classList.add("practice-block");
+  panel.append(node("p", "随堂自查，不计入掌握度。", "line-note"));
   panel.append(inquiryLanguages(practice.prompt_zh + "\n<<EN>>\n" + practice.prompt_en));
   const field = input("你的答案", panel, control => { control.rows = 2; }, "textarea");
   const solution = node("div", "", "practice-solution");
@@ -275,47 +289,63 @@ async function openLessonQuiz(sid, nodeCode, title) {
   await openQuiz(prepared.id, title, prepared, () => openCourse(sid));
 }
 
-async function openQuiz(id, title, initial, back = () => openInquiry(id)) {
+async function openQuiz(id, title, initial, back = () => openInquiry(id), {omitExplanation = false} = {}) {
   let data = initial || await api("quiz/state", {id});
-  if (!data.items.length) data = await api("quiz/prepare", {id});
-  let retest = false;
-  const choices = new Map();
-  let index = data.items.findIndex(item => item.selected == null);
-  if (index < 0) index = data.items.length;
+  if (!data.items.length) data = await api("quiz/prepare", {id, ...(omitExplanation && {omit_explanation: true})});
+  if (state.sessionKey) sessionStorage.setItem(state.sessionKey + ":quiz", id);
+  let retest = Boolean(data.retest);
+  const activeItems = () => retest ? data.retest.items : data.items;
+  function position() {
+    const items = activeItems();
+    const next = items.findIndex(item => !item.retired && item.selected == null);
+    return next < 0 ? items.length : next;
+  }
+  let index = position();
   show(title);
   const panel = node("div", "", "quiz-page");
   result.append(panel);
   function render() {
     panel.replaceChildren();
-    if (index >= data.items.length) {
-      const right = data.items.filter((item, i) => (retest ? choices.get(i) : item.selected) === item.correct).length;
-      panel.append(node("h3", "复习完成"), node("p", right + " / " + data.items.length));
-      actions(panel, button("再测一次", () => { retest = true; choices.clear(); index = 0; render(); }, true),
+    const items = activeItems();
+    panel.append(node("p", retest ? "本次复测 · 重复练习" : "首次作答", "line-note"));
+    if (index >= items.length) {
+      const graded = items.filter(item => !item.retired);
+      const right = graded.filter(item => item.selected === item.correct).length;
+      panel.append(node("h3", "复习完成"), node("p", right + " / " + graded.length));
+      if (items.some(item => item.retired)) panel.append(node("p", "旧题已纠正，原作答保留，该题不计分。", "line-note"));
+      actions(panel, button(!retest && data.retest && data.retest.items.some(item => item.selected == null)
+        ? "继续复测" : "再测一次", async () => {
+        data = await api("quiz/retest", {id});
+        retest = true;
+        index = position();
+        render();
+      }, true),
         button("重新查看解析", () => { index = 0; render(); }));
     } else {
-      const item = data.items[index];
-      const selected = retest ? choices.get(index) : item.selected;
-      panel.append(node("p", (index + 1) + " / " + data.items.length, "line-note"), inquiryText(item[studyLocale], "exercise-prompt"));
+      const item = items[index];
+      const {selected} = item;
+      panel.append(node("p", (index + 1) + " / " + items.length, "line-note"), inquiryText(item[studyLocale], "exercise-prompt"));
       const list = node("div", "", "quiz-options");
       item["options_" + studyLocale].forEach((option, choice) => {
         const optionButton = button(option, async () => {
-          if (retest) { choices.set(index, choice); render(); return; }
           list.querySelectorAll("button").forEach(control => { control.disabled = true; });
           try {
-            data = await api("quiz/submit", {id, index, option: choice});
+            data = await api("quiz/submit", {id, index, option: choice, ...(retest && {retest_id: data.retest.id})});
           } finally {
-            render();
+            if (panel.isConnected) render();
           }
         });
-        optionButton.disabled = selected != null;
+        optionButton.disabled = selected != null || Boolean(item.retired);
         if (selected != null && item.correct === choice) optionButton.classList.add("correct-option");
         list.append(optionButton);
       });
       panel.append(list);
-      if (selected != null) {
-        const label = selected === item.correct ? "正确" : "这题还没答对";
+      if (selected != null || item.retired) {
+        const label = item.retired ? "旧题已纠正，原作答保留，该题不计分。" :
+          selected === item.correct ? "正确" : "这题还没答对";
         panel.append(node("h3", label), inquiryText(item["explanation_" + studyLocale], "lesson-copy"));
-        actions(panel, button(index === data.items.length - 1 ? "查看结果" : "下一题",
+        if (item.retired && selected != null) panel.append(node("p", translate("原作答") + " · " + item["options_" + studyLocale][selected]));
+        actions(panel, button(index === items.length - 1 ? "查看结果" : "下一题",
           () => { index += 1; render(); }, true));
       }
       if (index > 0) actions(panel, button("上一步", () => { index -= 1; render(); }));
@@ -325,7 +355,10 @@ async function openQuiz(id, title, initial, back = () => openInquiry(id)) {
       index = 0;
       render();
     }));
-    actions(panel, button("返回记录", back));
+    actions(panel, button("返回记录", () => {
+      if (state.sessionKey) sessionStorage.removeItem(state.sessionKey + ":quiz");
+      return back();
+    }));
   }
   localeRendered = {panel, render};
   render();
