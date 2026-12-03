@@ -1,8 +1,9 @@
 """Contracts shared by quiz generation and workspace recovery."""
+from hashlib import sha256
+import json
 from unicodedata import category, normalize
 
 from answer_verification import _number
-from storage.common import content_digest
 from .validation import input_schema
 
 TEXT = {"type": "string", "minLength": 1, "maxLength": 800}
@@ -16,7 +17,8 @@ def item_key(item):
     else:
         pair = (item["options_zh"][item["correct"]], item["options_en"][item["correct"]])
     text = (item["zh"], item["en"], *pair, item["explanation_zh"], item["explanation_en"])
-    return content_digest([" ".join(normalize("NFKC", value).casefold().split()) for value in text])
+    canonical = [" ".join(normalize("NFKC", value).casefold().split()) for value in text]
+    return sha256(json.dumps(canonical, ensure_ascii=False).encode("utf8")).hexdigest()
 CHOICE = input_schema({"id": {"type": "string", "enum": list(CHOICE_IDS)}, "zh": TEXT, "en": TEXT},
                       ["id", "zh", "en"], allow_extensions=False)
 ITEM = input_schema({"zh": TEXT, "en": TEXT, "options": {"type": "array", "minItems": 4,
