@@ -12,6 +12,10 @@ services:
       mountPath: /data
       sizeGB: 1
     envVars:
+      - key: STUDY_AUTH_MODE
+        value: accounts
+      - key: STUDY_AUTH_DB
+        value: /data/auth/accounts.db
       - key: STUDY_WEB_CLIENTS
         sync: false
       - key: DEEPSEEK_API_KEY

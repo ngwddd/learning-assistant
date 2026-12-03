@@ -2,11 +2,16 @@
 from base64 import b64encode
 import json
 import os
+from pathlib import Path
 import subprocess
+import sys
 from time import sleep
 from urllib.error import URLError
 from urllib.request import Request, urlopen
 from uuid import uuid4
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from project_version import SERVER_VERSION
 
 IMAGE = "study-path:ci"
 URL = "http://127.0.0.1:18770"
@@ -26,9 +31,12 @@ def request(path, body=None, *, key=None):
         return json.load(response)
 
 
-def start(workspace="ci"):
+def start(workspace="ci-test", *, accounts=False):
+    mode = "accounts" if accounts else "legacy"
     docker("run", "-d", "--name", NAME, "-p", "127.0.0.1:18770:8080", "-e", "PORT=8080",
-           "-e", "STUDY_WEB_CLIENTS", "-e", "STUDY_MODEL_PROVIDER=none", "-v", NAME + ":/data", IMAGE,
+           "-e", "STUDY_WEB_CLIENTS", "-e", "STUDY_MODEL_PROVIDER=none", "-e", "STUDY_AUTH_MODE=" + mode,
+           "-e", "STUDY_WEB_ORIGINS=https://example.test",
+           "-v", NAME + ":/data", IMAGE,
            env={**os.environ, "STUDY_WEB_CLIENTS": json.dumps({workspace: TOKEN})})
     for _ in range(30):
         try:
@@ -38,6 +46,33 @@ def start(workspace="ci"):
             sleep(1)
     docker("logs", NAME)
     raise RuntimeError("Container health check failed")
+
+
+def verify_accounts(first, goal):
+    # The container listens over HTTP behind Railway. Its public browser origin is HTTPS.
+    # Carry the Secure cookie explicitly over this local Docker test transport.
+    headers = {"Content-Type": "application/json", "Origin": "https://example.test",
+               "X-Study-Auth": "1", "Idempotency-Key": "container-smoke-create"}
+
+    def auth_request(path, data=None):
+        with urlopen(Request(URL + path, json.dumps(data).encode() if data is not None else None, headers), timeout=15) as response:
+            return json.loads(response.read()), response.headers
+
+    start(accounts=True)
+    activation = {"username": "ci-test", "activation_code": TOKEN, "new_password": "a long unique container passphrase"}
+    state, response = auth_request("/v1/auth/activate", activation)
+    cookie = response["Set-Cookie"]
+    assert cookie.startswith("__Host-study_session=") and "Secure" in cookie and "HttpOnly" in cookie
+    headers.update({"Cookie": cookie.split(";", 1)[0], "X-CSRF-Token": state["csrf_token"]})
+    assert auth_request("/versionz")[0] == {"version": SERVER_VERSION}
+    assert auth_request("/v1/goals/open", goal)[0] == first
+    docker("stop", NAME)
+    docker("rm", NAME)
+    start(accounts=True)
+    assert auth_request("/v1/auth/session")[0] == state
+    assert auth_request("/v1/learning/state", {"session_id": first["session_id"]})[0]["session_id"] == first["session_id"]
+    docker("exec", "--user", "10001:10001", NAME, "study-path-auth", "backup", "/data/backups/ci-accounts.db")
+    docker("exec", "--user", "10001:10001", NAME, "study-path-auth", "restore-check", "/data/backups/ci-accounts.db")
 
 
 def sample_pdf():
@@ -73,7 +108,7 @@ def main():
         card = request("/v1/memory/save", {"front": "What is a contour line?", "back": "Equal elevation"})
         archive = subprocess.check_output(
             ["docker", "exec", "--user", "10001:10001", NAME, "study-path-backup",
-             "/data/workspaces/ci", "/data/backups"], text=True).strip()
+             "/data/workspaces/ci-test", "/data/backups"], text=True).strip()
         docker("exec", "--user", "10001:10001", NAME, "study-path-restore", archive, "/data/workspaces/recovered")
         docker("stop", NAME)
         docker("rm", NAME)
@@ -87,6 +122,9 @@ def main():
         assert request("/v1/goals/open", goal, key="container-smoke-create") == first
         assert request("/v1/memory/list", {})["cards"] == [card]
         assert request("/v1/learning/state", {"session_id": sid})["session_id"] == sid
+        docker("stop", NAME)
+        docker("rm", NAME)
+        verify_accounts(first, goal)
     finally:
         subprocess.run(["docker", "rm", "-f", NAME], check=False)
         docker("volume", "rm", NAME)

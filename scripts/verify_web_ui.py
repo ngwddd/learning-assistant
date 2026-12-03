@@ -15,6 +15,11 @@ sys.path.insert(0, str(ROOT))
 from errors import ToolError
 from learning_ai.provider import Generation
 from learning_web.http import make_server
+from learning_web.auth_admin import migrate_legacy
+from learning_web.auth_service import AuthService
+from learning_web.auth_store import AuthStore, auth_path
+from learning_web.workspace_registry import WorkspaceRegistry
+from tests.test_accounts import OLD_PASSWORD, account_server, old_hash
 from tests.test_review_ui import QuizModel
 
 
@@ -301,6 +306,53 @@ def verify_material_scope(browser):
     print("Browser verified attachment scope in the actual model payload, history, reload and new tab.", flush=True)
 
 
+def verify_account_ui(browser):
+    with TemporaryDirectory() as folder:
+        registry = WorkspaceRegistry(Path(folder).resolve() / "workspaces")
+        registry.provision("Student")
+        db = AuthStore(auth_path(registry.root))
+        db.initialize()
+        migrate_legacy(db, registry, {"Student": old_hash(OLD_PASSWORD)}, {}, frozenset(), apply=True)
+        with account_server(registry, AuthService(db)) as url:
+            context = browser.new_context(viewport={"width": 320, "height": 740})
+            page = context.new_page()
+            errors = []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.goto(url)
+            assert page.locator("#login-form").is_visible()
+            for width in (320, 390, 768, 1440):
+                page.set_viewport_size({"width": width, "height": 820})
+                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            page.locator("#login-locale").click()
+            page.get_by_role("heading", name="Sign in").wait_for()
+            page.locator("#login-theme").click()
+            assert page.evaluate("document.documentElement.dataset.theme") in ("light", "dark")
+            page.get_by_label("Username").fill("Student")
+            page.get_by_label("Password", exact=True).fill("incorrect example password")
+            page.get_by_role("button", name="Show", exact=True).click()
+            assert page.locator("#login-secret").get_attribute("type") == "text"
+            page.get_by_role("button", name="Hide", exact=True).click()
+            page.get_by_role("button", name="Sign in", exact=True).click()
+            page.locator("#login-feedback").get_by_text("The username or credential", exact=False).wait_for()
+            assert page.get_by_label("Username").input_value() == "Student"
+            page.get_by_label("Password", exact=True).fill(OLD_PASSWORD)
+            page.get_by_label("Password", exact=True).press("Enter")
+            page.wait_for_url("**/app")
+            page.locator("#question").wait_for()
+            second = context.new_page()
+            second.goto(url + "/app")
+            second.locator("#question").wait_for()
+            page.locator("#settings-menu summary").click()
+            page.get_by_role("button", name="Sign out", exact=True).click()
+            page.wait_for_url("**/login")
+            second.wait_for_url("**/login*")
+            assert page.get_by_role("heading", name="Sign in").is_visible()
+            assert page.evaluate("!Object.values(sessionStorage).some(value => value.includes('synthetic old'))")
+            assert not errors, errors
+            context.close()
+    print("Browser verified actual account login, both themes, 320–1440 px and cross-tab logout.", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--channel")
@@ -311,6 +363,7 @@ def main():
             verify(browser, width)
         verify_draft_flow(browser)
         verify_material_scope(browser)
+        verify_account_ui(browser)
 
 
 if __name__ == "__main__":

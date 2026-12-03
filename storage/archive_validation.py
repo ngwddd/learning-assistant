@@ -6,7 +6,8 @@ import json
 
 from answer_verification import validate_key
 from errors import ToolError
-from learning_contracts.review_quiz import validate_quiz
+from learning_contracts.review_quiz import ITEM, item_key, validate_quiz
+from validate import validate
 from problem_identity import fingerprint
 from storage.common import content_digest
 
@@ -47,6 +48,16 @@ def _record_json(raw, expected, label):
 
 
 def check_review_quizzes(conn):
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE name='quiz_erratum' AND type='table'").fetchone():
+        for fingerprint, index, reason, replacement, created, original in conn.execute(
+                "SELECT e.fingerprint,e.item_index,e.reason,e.replacement,e.created_at,q.items FROM quiz_erratum e "
+                "LEFT JOIN web_quiz q ON q.note_id=e.note_id"):
+            items = _record_json(original, list, "纠正原题")
+            option = _record_json(replacement, dict, "纠正替换题")
+            if (not _counter(index) or index >= len(items) or not _string(reason) or len(reason) > 400
+                    or not _timestamp(created) or validate(option, ITEM)
+                    or item_key(items[index]) != fingerprint or item_key(option) == fingerprint):
+                raise ValueError("快照错题纠正引用不匹配")
     if conn.execute("SELECT 1 FROM sqlite_master WHERE name='web_quiz_retest' AND type='table'").fetchone():
         for items, answers in conn.execute("SELECT items,answers FROM web_quiz_retest"):
             validate_quiz(_record_json(items, list, "复测题"), _record_json(answers, dict, "复测作答"))

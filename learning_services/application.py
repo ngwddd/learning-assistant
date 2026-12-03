@@ -244,16 +244,21 @@ class Application:
         return planning.generate(self, args)
 
     def generate_checked_exercises(self, task, instructions, context, schema, output_tokens, exercise_items):
+        usages = []
         for attempt in range(2):
-            value, usage = self._model(task, instructions, context, schema, output_tokens)
             try:
+                value, usage = self._model(task, instructions, context, schema, output_tokens)
+                usages.append(usage)
                 prompts.prepare_exercises(exercise_items(value))
-            except ToolError:
+            except ToolError as error:
+                if error.code not in {"E_MODEL_OUTPUT", "E_SCHEMA"}:
+                    raise
                 if attempt:
                     raise ToolError("E_MODEL_OUTPUT", "练习生成没有通过核对，请重试生成。") from None
                 instructions = prompts.retry_exercise(instructions)
             else:
-                return value, usage
+                return value, {**usage, "generation_attempts": attempt + 1,
+                               "returned_run_ids": [item["run_id"] for item in usages if "run_id" in item]}
 
     def check_alignment(self, context, exercises):
         context = {key: context[key] for key in ("node", "practice", "lesson", "node_strategy", "domain_strategy") if key in context}
@@ -288,6 +293,21 @@ class Application:
             instructions += "\n" + prompts.FROZEN_EVALUATION
         result, usage = self._model("answer_review", instructions, context, prompts.EVALUATION_SCHEMA, 1150 if frozen else 900)
         result = _constrain_grade(result, context["answer"], context["supporting_evidence"], frozen)
+        reasoning = [{key: check[key] for key in ("id", "criterion", "evidence")} for check in result["checks"]
+                     if check.get("kind") == "reasoning" and check["status"] in {"correct", "partial"}]
+        if reasoning:
+            checked, _ = self._model("reasoning_check", prompts.REASONING_CHECK,
+                                     {**{key: context[key] for key in ("prompt", "reference")}, "checks": reasoning},
+                                     prompts.REASONING_SCHEMA, 400)
+            accepted = set(checked["supported"])
+            if any(item["id"] not in accepted for item in reasoning):
+                positive = {item["id"] for item in reasoning}
+                for item in result["checks"]:
+                    if item["id"] in positive - accepted:
+                        item.update(status="missing", passed=False, feedback="这段引文没有充分支持该推理判据，请补充具体过程。")
+                remaining = {item["status"] for item in result["checks"] if item["required"]}
+                result["verdict"] = "partial" if remaining & {"correct", "partial"} else "undecidable"
+                result["reason"] = "请按逐项反馈补足推理依据。"
         if task.get("practice_role") == "transfer" and result["verdict"] == "ok" and not any(has_observation(item) for item in (answer, *context["supporting_evidence"])):
             # The model must not certify transfer solely from a final value.
             result["verdict"] = "undecidable"
@@ -306,6 +326,9 @@ class Application:
 
 
 _VALUE_ONLY = re.compile(r"[+-]?(?:\d+(?:[.,]\d+)?|\.\d+)(?:[eE][+-]?\d+)?\s*[a-zA-ZµμΩ°℃℉元%²³/·^0-9-]*[。.]?")
+_RESULT_PREFIX = re.compile(r"^(?:(?:答|结果|答案|电流(?:大小)?|结论|因此|所以)\s*(?:是|为|等于|[:：])?\s*|"
+                            r"(?:the\s+)?(?:result|answer|current|force|conclusion)\s*(?:is|equals|[:=])?\s*|[a-z]\s*=\s*)",
+                            re.IGNORECASE)
 
 
 def _constrain_grade(result, answer, supporting_evidence, frozen=()):
@@ -325,7 +348,8 @@ def _constrain_grade(result, answer, supporting_evidence, frozen=()):
         status = check["status"]
         evidence = check["evidence"].strip()
         matched = evidence and any(evidence in text for text in submitted)
-        needs_reasoning = check.get("kind") == "reasoning" and _VALUE_ONLY.fullmatch(evidence)
+        conclusion = _RESULT_PREFIX.sub("", evidence, count=1)
+        needs_reasoning = check.get("kind") == "reasoning" and _VALUE_ONLY.fullmatch(conclusion)
         if status in {"correct", "partial"} and (not matched or needs_reasoning):
             status = "missing"
             unsupported = unsupported or check["required"]
@@ -338,14 +362,16 @@ def _constrain_grade(result, answer, supporting_evidence, frozen=()):
     if result["verdict"] == "undecidable" or not required:
         verdict = "undecidable"
     elif all(status == "correct" for status in required):
-        verdict = "ok"
+        verdict = "undecidable" if frozen and result["verdict"] != "ok" else "ok"
+        unsupported = unsupported or verdict == "undecidable"
     elif any(status in {"correct", "partial"} for status in required):
         verdict = "partial"
     elif "incorrect" in required:
         verdict = "fail"
     else:
         verdict = "undecidable"
-    reason = "部分批改依据未能在作答中核对。可查看逐项反馈并重新复核。" if unsupported else result["reason"]
+    disagreement = bool(frozen and result["verdict"] != verdict)
+    reason = "部分批改依据未能在作答中核对。可查看逐项反馈并重新复核。" if unsupported or disagreement else result["reason"]
     return {**result, "verdict": verdict, "reason": reason, "checks": checks}
 
 
@@ -367,10 +393,9 @@ def _pending_answer(store, sid, tid, attempt_id):
         # Represent all earlier entries in order when possible, with excerpts for long histories.
         limit = min(4000, remaining // max(1, len(items) - index + 1))
         if limit < 24:
-            evidence.append(f"另有 {len(items) - index + 1} 条历史证据保留于记录，可由学习者按需补充")
             break
         excerpt = item[:limit]
-        evidence.append(excerpt if len(item) <= limit else excerpt + "（节选）")
+        evidence.append(excerpt)
         remaining -= len(excerpt)
     return row["answer"], revisions[0][0] if revisions else None, evidence
 

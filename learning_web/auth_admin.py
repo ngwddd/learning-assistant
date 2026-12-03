@@ -1,0 +1,184 @@
+"""Account provisioning and one-time legacy migration."""
+
+from getpass import getpass
+import json
+import os
+import re
+import shutil
+import sys
+from time import time
+from uuid import uuid4
+from secrets import token_urlsafe
+
+from storage.workspace_lock import workspace_lock
+from .auth_service import PUBLIC_FIELDS, digest, legacy_hash, new_password, username_key
+from .auth_store import USERS
+
+
+def legacy_config():
+    return (json.loads(os.environ.get("STUDY_WEB_PASSWORDS", "{}")),
+            json.loads(os.environ.get("STUDY_WEB_CLIENTS", "{}")),
+            frozenset(os.environ.get("STUDY_WEB_UNLIMITED_WORKSPACES", "").split()))
+
+
+def legacy_entries(registry, passwords, tokens, unlimited):
+    if not isinstance(passwords, dict) or not isinstance(tokens, dict) or passwords.keys() & tokens.keys():
+        raise ValueError("Conflicting legacy workspace configuration")
+    names = passwords.keys() | tokens.keys()
+    if unlimited - names or len({username_key(name) for name in names}) != len(names):
+        raise ValueError("Legacy quota or username conflict requires a manual mapping")
+    if names and (not registry.ready(names) or shutil.disk_usage(registry.root).free < 1024**2):
+        raise ValueError("An existing workspace is missing, unsafe, or the volume is full")
+    seen = set()
+    result = []
+    for name in sorted(names):
+        quota = "unlimited" if name in unlimited else "default"
+        if name in passwords:
+            result.append((name, quota, "password", legacy_hash(passwords[name])))
+        else:
+            token = tokens[name]
+            if not isinstance(token, str) or not re.fullmatch(r"[!-~]{32,256}", token) or token in seen:
+                raise ValueError("Invalid or duplicate legacy activation credential")
+            seen.add(token)
+            result.append((name, quota, "token", digest(token)))
+    return result
+
+
+def migrate_legacy(store, registry, passwords, tokens, unlimited, *, apply=False):
+    entries = legacy_entries(registry, passwords, tokens, unlimited)
+    summary = {"password_accounts": len(passwords), "activation_accounts": len(tokens), "already_imported": 0}
+    if not store.path.exists() and not apply:
+        return summary
+    if not store.ready():
+        raise ValueError("Initialize the account database before migration")
+    with store.connect(write=apply) as db:
+        for name, quota, kind, credential in entries:
+            key = username_key(name)
+            previous = db.execute(
+                "SELECT m.kind,u.username_key FROM legacy_imports m JOIN users u ON u.id=m.user_id WHERE m.workspace_key=?",
+                (name,)).fetchone()
+            if previous:
+                if (previous["kind"], previous["username_key"]) != (kind, key):
+                    raise ValueError("Legacy configuration conflicts with an earlier migration")
+                summary["already_imported"] += 1
+                continue
+            if db.execute(USERS + " WHERE u.username_key=? OR b.workspace_key=?", (key, name)).fetchone():
+                raise ValueError("Legacy user or workspace would overlap an existing account")
+            if apply:
+                now, ident = int(time()), uuid4().hex
+                encoded = credential if kind == "password" else None
+                status = "active" if encoded else "pending_activation"
+                db.execute("INSERT INTO users(id,username,username_key,password_hash,status,created_at,updated_at) "
+                           "VALUES (?,?,?,?,?,?,?)", (ident, name, key, encoded, status, now, now))
+                db.execute("INSERT INTO workspace_bindings VALUES (?,?,?,?)", (ident, name, quota, now))
+                db.execute("INSERT INTO legacy_imports VALUES (?,?,?,?)", (name, ident, kind, now))
+                if not encoded:
+                    db.execute("INSERT INTO auth_activation VALUES (?,?,?)", (ident, credential, now + 72 * 3600))
+                store.record(db, ident, "legacy_import")
+    return summary
+
+
+def open_deployed_auth(store, registry, *, migrate):
+    """Bootstrap once into a verified persistent layout, never recreate a lost identity DB."""
+    store.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with workspace_lock(store.path.parent / ".auth-init.lock", timeout=10):
+        marker = store.path.parent / ".initialized"
+        if marker.is_symlink():
+            raise ValueError("Account initialization marker must be a regular file")
+        if marker.exists():
+            if not store.ready():
+                raise ValueError("Account database missing or invalid after initialization")
+            return
+        if not store.path.exists():
+            if not migrate:
+                raise ValueError("Account database not initialized. Run study-path-auth init or a verified legacy migration.")
+            config = legacy_config()
+            if not legacy_entries(registry, *config):
+                raise ValueError("No verified legacy accounts available to migrate")
+            store.initialize()
+        if migrate:
+            migrate_legacy(store, registry, *legacy_config(), apply=True)
+        if not store.ready():
+            raise ValueError("Account database initialization incomplete")
+        marker.touch(mode=0o600, exist_ok=False)
+
+
+class AccountAdmin:
+    def __init__(self, store, registry):
+        self.store, self.registry = store, registry
+
+    def add(self, username, password, quota="default"):
+        key, ident, now = username_key(username), uuid4().hex, int(time())
+        encoded = new_password(password, key)
+        workspace = "ws-" + uuid4().hex
+        if self.registry.path(workspace).exists():
+            raise ValueError("Workspace allocation collided with an existing directory")
+        with self.store.connect(write=True) as db:
+            db.execute("INSERT INTO users(id,username,username_key,password_hash,status,created_at,updated_at,must_change_password) "
+                       "VALUES (?,?,?,?,'provisioning',?,?,1)", (ident, username, key, encoded, now, now))
+            db.execute("INSERT INTO workspace_bindings VALUES (?,?,?,?)", (ident, workspace, quota, now))
+            self.store.record(db, ident, "provision")
+        self.registry.provision(workspace)
+        self.manage(username, "repair")
+        return ident
+
+    def list(self):
+        with self.store.connect() as db:
+            return [{key: row[key] for key in PUBLIC_FIELDS.split()} for row in db.execute(USERS + " ORDER BY username_key")]
+
+    def manage(self, username, action, value=None):
+        key = username_key(username)
+        encoded = new_password(value, key) if action == "reset-password" else None
+        code = token_urlsafe(32) if action == "issue-activation" else None
+        now = int(time())
+        with self.store.connect() as db:
+            user = db.execute(USERS + " WHERE username_key=?", (key,)).fetchone()
+        if not user:
+            raise ValueError("Account does not exist")
+        ident = user["id"]
+        if action == "repair":
+            if user["status"] != "provisioning":
+                raise ValueError("Only interrupted provisioning can be repaired")
+            self.registry.repair(user["workspace_key"])
+        with self.store.connect(write=True) as db:
+            current = db.execute("SELECT * FROM users WHERE id=?", (ident,)).fetchone()
+            if current["auth_version"] != user["auth_version"] or current["status"] != user["status"]:
+                raise ValueError("Account changed during the operation")
+            status = current["status"]
+            if action == "issue-activation":
+                if status != "pending_activation":
+                    raise ValueError("Only pending accounts can receive an activation code")
+                db.execute("INSERT OR REPLACE INTO auth_activation VALUES (?,?,?)", (ident, digest(code), now + 72 * 3600))
+            elif action == "set-quota":
+                db.execute("UPDATE workspace_bindings SET quota_policy=? WHERE user_id=?", (value, ident))
+            else:
+                if action == "disable":
+                    status = "disabled"
+                    db.execute("DELETE FROM auth_activation WHERE user_id=?", (ident,))
+                elif action in ("enable", "repair"):
+                    if action == "enable" and status != "disabled":
+                        raise ValueError("Only disabled accounts can be enabled")
+                    status = "active" if current["password_hash"] else "pending_activation"
+                elif action == "reset-password":
+                    if status == "provisioning":
+                        raise ValueError("Repair the workspace before setting its password")
+                    status = "active" if status == "pending_activation" else status
+                    db.execute("UPDATE users SET password_hash=?,password_changed_at=?,must_change_password=1 WHERE id=?",
+                               (encoded, now, ident))
+                    db.execute("DELETE FROM auth_activation WHERE user_id=?", (ident,))
+                elif action != "revoke-sessions":
+                    raise ValueError("Unknown account operation")
+                db.execute("UPDATE users SET status=?,auth_version=auth_version+1,updated_at=? WHERE id=?",
+                           (status, now, ident))
+                db.execute("DELETE FROM auth_sessions WHERE user_id=?", (ident,))
+            self.store.record(db, ident, action)
+        return code
+
+
+def prompt_password():
+    if not sys.stdin.isatty():
+        raise ValueError("A private interactive terminal is required for password entry")
+    entered = getpass("New password: ")
+    if entered != getpass("Confirm new password: "):
+        raise ValueError("Passwords do not match")
+    return entered

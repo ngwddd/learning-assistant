@@ -2,6 +2,16 @@
 
 let studyLocale = localStorage.getItem("study-locale") === "en" ? "en" : "zh";
 const labelsEN = {
+  "修改密码":"Change password","退出登录":"Sign out","退出所有设备":"Sign out all devices",
+  "当前密码":"Current password","新密码":"New password","确认":"Confirm",
+  "密码已修改，其他设备已退出。":"Password changed. Other devices were signed out.",
+  "当前密码不正确或登录已过期。":"The current password is incorrect or the session expired.",
+  "请使用不同且不易猜测的 15 字符以上密码。":"Choose a different, hard-to-guess password of at least 15 characters.",
+  "尝试过于频繁，请稍后再试。":"Too many attempts. Try again later.",
+  "暂时无法完成，请稍后重试。":"This could not be completed. Try again later.",
+  "连接中断。请稍后重试同一操作。":"Connection interrupted. Retry the same action later.",
+  "服务繁忙，请稍后重试同一操作。":"The service is busy. Retry the same action later.",
+  "未提交的作答可在本标签页刷新后继续。":"Unsubmitted answers can be resumed after a reload in this tab.",
   "本次发送的资料":"Materials sent with this question", "带上资料开始新问题":"Start a new question with these materials",
   "临时资料只用于本题。":"Temporary materials apply to this question.", "移除":"Remove",
   "查看参考解析":"View worked solution", "模型批改":"AI grading",
@@ -72,6 +82,8 @@ const labelsEN = {
   "下一题":"Next question","重新查看解析":"Review answers","复习完成":"Review complete","正确":"Correct",
   "开始 3 题自测":"Start a 3-question self-check","首次作答":"First attempt",
   "本次复测 · 重复练习":"Current retry · repeat practice","继续复测":"Resume retry",
+  "原题复习，不计入独立掌握度。":"Review of previously seen questions. It does not count as independent mastery.",
+  "复测记录":"Retake history","较早记录，时间未知":"Earlier retake, date unavailable",
   "旧题已纠正，原作答保留，该题不计分。":"This question was corrected. Your original choice is retained and this item is unscored.",
   "原作答":"Original choice","答案单位":"Answer unit","填写最终数值":"Enter the final number",
   "必做":"Required","补充":"Optional","作答原文":"Quoted answer",
@@ -308,6 +320,7 @@ async function openQuiz(id, title, initial, back = () => openInquiry(id), {omitE
     panel.replaceChildren();
     const items = activeItems();
     panel.append(node("p", retest ? "本次复测 · 重复练习" : "首次作答", "line-note"));
+    if (retest) panel.append(node("p", "原题复习，不计入独立掌握度。", "line-note"));
     if (index >= items.length) {
       const graded = items.filter(item => !item.retired);
       const right = graded.filter(item => item.selected === item.correct).length;
@@ -355,6 +368,17 @@ async function openQuiz(id, title, initial, back = () => openInquiry(id), {omitE
       index = 0;
       render();
     }));
+    if (data.retest_history?.length) {
+      const records = node("details", "", "secondary-tools");
+      const list = node("ul", "", "plain-list");
+      records.append(node("summary", "复测记录"), list);
+      for (const old of data.retest_history) {
+        const label = old.created_at ? new Date(old.created_at).toLocaleString()
+          : translate("较早记录，时间未知");
+        list.append(node("li", label + " · " + old.correct + " / " + old.total, "line-note"));
+      }
+      panel.append(records);
+    }
     actions(panel, button("返回记录", () => {
       if (state.sessionKey) sessionStorage.removeItem(state.sessionKey + ":quiz");
       return back();

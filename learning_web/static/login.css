@@ -1,0 +1,35 @@
+.login-page { min-height: 100svh; }
+.login-header { width: min(100% - 2rem, 82rem); margin-inline: auto; min-height: 4.5rem; display:flex;
+  align-items:center; justify-content:space-between; gap: .55rem; border-bottom: 1px solid var(--line); }
+.login-header nav { display:flex; align-items:center; gap:.35rem; }
+.login-header nav button { min-height: 2.65rem; padding: .35rem .65rem; white-space: nowrap; }
+.login-brand { display:inline-flex; align-items:center; gap:.65rem; color:var(--fg); text-decoration:none;
+  font-size: .94rem; font-weight: 700; }
+.brand-mark { width: 1.4rem; height: 1.4rem; border-radius: 5px; background: var(--accent);
+  display: inline-block; position:relative; flex:none; }
+.brand-mark::before, .brand-mark::after { content:""; position:absolute; left: .35rem; height:2px;
+  background: var(--paper); border-radius:2px; }
+.brand-mark::before { top:.48rem; width:.7rem; }
+.brand-mark::after { top:.8rem; width:.48rem; }
+.login-main { display:grid; place-items:start center; padding:clamp(2.25rem, 10vh, 7.5rem) 1rem 2rem; }
+.login-card { width:min(100%, 27rem); background:var(--surface); border:1px solid var(--line);
+  border-radius:1.2rem; padding:clamp(1.25rem, 5vw, 2.25rem); box-shadow: 0 22px 55px rgba(20,28,21,.09); }
+.login-rule { background:var(--accent); height:3px; width:2rem; border-radius:3px; margin-bottom:1.1rem; }
+.login-card h1 { font-size:clamp(1.75rem, 6vw, 2.35rem); line-height:1.15; margin:0 0 .65rem; }
+.login-card p { margin:0; overflow-wrap:anywhere; }
+.login-card form { display:grid; gap:.95rem; margin-top:1.65rem; }
+.login-card label { display:block; margin-bottom:.4rem; font-weight:650; }
+.login-card input { width:100%; min-height: 2.95rem; font-size:1rem; }
+.password-field { position:relative; }
+.password-field input { padding-inline-end:5.5rem; }
+.password-field button { position:absolute; inset-inline-end:.2rem; top:.25rem; bottom:.25rem;
+  min-width: 4rem; padding:.2rem .55rem; border-color:transparent; background:transparent; }
+.login-card button:focus-visible, .login-card input:focus-visible, .login-header a:focus-visible,
+.login-header button:focus-visible { outline:2px solid var(--accent); outline-offset:3px; }
+.login-feedback { padding: .6rem .75rem; border-inline-start:2px solid var(--accent); background:var(--surface); }
+.login-submit { width:100%; min-height:3rem; }
+.login-options { margin-top:1.25rem; border-top:1px solid var(--line); padding-top:.75rem; color:var(--muted); }
+.login-options button { margin-bottom:.5rem; padding-inline:0; min-height:2.75rem; text-align:start;
+  border-color:transparent; background:transparent; color:var(--fg); }
+.login-options p, #new-secret-help { font-size:.875rem; }
+@media (max-width:400px) { .login-header nav button { font-size:.8rem; padding-inline:.45rem; } }

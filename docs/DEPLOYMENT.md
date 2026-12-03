@@ -1,5 +1,9 @@
 # 独立 Web 部署 / Standalone Web deployment
 
+V0.4.0 部署默认使用私有账号和自定义登录页。学习 API 需要 Cookie 与 CSRF。旧令牌模式命令是迁移前及兼容测试参考。服务初次启用账号前请按 [账号迁移与回滚](ACCOUNTS.md) 操作。
+
+V0.4.0 uses the account sign-in described in [account operations](ACCOUNTS.md). For the deployed account build, use `python scripts/verify_hosted_preview.py https://your-host.example --version 0.4.0 --username TestAccount` with a private password prompt. Use `--anonymous-only` for a public entry and readiness probe, and `--legacy --workspace verify` for older installs.
+
 以 GitHub Release 标签固定版本，容器同时提供原版 UI 和 HTTP API。GitHub 负责源码与 CI，托管服务负责 HTTPS 和运行。测试服务通过现有独立工作区令牌限制数据及 API 访问。公开域名会提供登录页面。需要限制整个页面的试点应在入口配置额外身份访问控制。
 
 Pin the deployment to a tested GitHub commit or immutable image. The app serves UI and API on the same HTTPS origin. Workspace bearer tokens protect records and API operations. An upstream access policy is needed if the landing page itself must be private.

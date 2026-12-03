@@ -15,7 +15,7 @@ ACTIONS = {
     "lesson_help": "explain_with_another_example",
     "guided_recall": "diagnose_recall", "intent": "classify", "knowledge_answer": "answer_or_explore", "domain_profile": "suggest_profile",
     "course_plan": "propose_plan", "replan_segment": "propose_revision", "practice_question": "draft_question",
-    "practice_alignment": "check_alignment", "answer_review": "review_submission",
+    "practice_alignment": "check_alignment", "answer_review": "review_submission", "reasoning_check": "verify_reasoning_quotes",
     "method_lesson": "teach", "method_review": "review_method", "research_compare": "compare_sources",
     "checkpoint_review": "review_checkpoint", "practice_cycle_candidates": "propose_practice",
     "memory_candidates": "propose_cards", "memory_recall_review": "review_recall",
@@ -34,6 +34,7 @@ _COMPACT_SECTIONS = {
     "review_quiz_check": (4, 6, 7),
     "practice_alignment": (4, 5, 6, 7),
     "answer_review": (5, 6, 7),
+    "reasoning_check": (5, 6, 7),
 }
 
 

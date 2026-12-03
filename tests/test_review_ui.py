@@ -42,6 +42,23 @@ class QuizModel(WebModel):
 
 
 class ReviewFlowTest(TestCase):
+    def test_correction_registry_is_pinned_to_an_exact_question(self):
+        from learning_services.quiz_corrections import BUILT_INS, corrections, register
+        replacement = next(iter(BUILT_INS.values()))[1]
+        model = QuizModel()
+        items = model.generate("review_quiz", "", {}, {}).value["items"]
+        with TemporaryDirectory() as root, closing(Store(root)) as store, store.main:
+            ident = "review-registered"
+            store.main.execute("INSERT INTO knowledge_note (id,question,answer,created_at) VALUES (?,?,?,?)",
+                               (ident, "Synthetic reference", "Example", "2026-01-01"))
+            store.main.execute("INSERT INTO web_quiz (note_id,items,answers) VALUES (?,?,?)",
+                               (ident, json.dumps(items), '{"0":1}'))
+            key = register(store.main, ident, 0, "Fixture correction", replacement)
+            self.assertIn(key, corrections(store.main, [items[0]]))
+            self.assertFalse(corrections(store.main, [{**items[0], "en": "Which normal force acts on a banked curve?"}]))
+            from storage.backups import validate_workspace_snapshot
+            validate_workspace_snapshot(store.main, "main")
+
     def test_retired_bicycle_question_keeps_first_choice_and_resumes_retest(self):
         model = QuizModel()
         items = model.generate("review_quiz", "", {}, {}).value["items"]

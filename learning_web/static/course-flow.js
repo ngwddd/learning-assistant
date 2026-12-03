@@ -281,6 +281,7 @@ function courseExercise(course, task, saved = "", assist = "") {
     if (field.value) sessionStorage.setItem(draftKey, field.value);
     else sessionStorage.removeItem(draftKey);
   });
+  if (accountMode) result.append(node("p", "未提交的作答可在本标签页刷新后继续。", "line-note"));
   if (task.answer_unit) result.append(node("p", translate("答案单位") + " · " + task.answer_unit, "line-note"));
   else if (task.verification_type === "numeric") result.append(node("p", "填写最终数值", "line-note"));
   const feedback = node("p", assist, "practice-hint");

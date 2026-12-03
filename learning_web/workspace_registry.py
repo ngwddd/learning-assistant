@@ -1,0 +1,71 @@
+"""Map authenticated accounts to the existing, isolated learning workspaces."""
+
+from collections import OrderedDict
+from pathlib import Path
+from threading import Lock
+from weakref import WeakValueDictionary
+
+from learning_services.application import Application
+from storage.workspace import WorkspaceRepository
+from .auth_service import WORKSPACE
+from .backup import ISOLATED_MARKER
+from .workspace_layout import databases, ready
+
+
+class WorkspaceRegistry:
+    def __init__(self, root, provider=None, *, call_limit=25, token_limit=250_000, prices=None):
+        self.root = Path(root).absolute()
+        if self.root.resolve() != self.root:
+            raise ValueError("Workspace root must be a physical path")
+        self.provider, self.prices = provider, prices
+        self.call_limit, self.token_limit = call_limit, token_limit
+        self.repositories = WeakValueDictionary()
+        self.cache = OrderedDict()
+        self.lock = Lock()
+
+    def path(self, key):
+        if not WORKSPACE.fullmatch(key):
+            raise ValueError("Invalid workspace key")
+        path = self.root / key
+        databases(path)
+        return path
+
+    def provision(self, key):
+        path = self.path(key)
+        # A new key must never claim an existing directory.
+        self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        path.mkdir(mode=0o700)
+        self.repair(key)
+
+    def repair(self, key):
+        with self.application(key, "default", provisioning=True).store():
+            pass
+        if not self.ready([key]):
+            raise ValueError("The learning databases could not be opened")
+
+    def ready(self, keys):
+        try:
+            return ready(self.path(key) for key in keys)
+        except ValueError:
+            return False
+
+    def application(self, key, quota, *, provisioning=False):
+        path = self.path(key)
+        if not provisioning and not all(file.is_file() for file in databases(path)):
+            raise ValueError("The assigned learning databases are missing")
+        with self.lock:
+            marker = path / ISOLATED_MARKER
+            provider = self.provider if not provisioning and not (marker.exists() or marker.is_symlink()) else None
+            cache_key = (key, quota, provider is not None)
+            if cache_key not in self.cache:
+                repo = self.repositories.get(key)
+                if repo is None:
+                    repo = self.repositories[key] = WorkspaceRepository(path)
+                unlimited = quota == "unlimited"
+                self.cache[cache_key] = Application(
+                    path, provider, call_limit=None if unlimited else self.call_limit,
+                    token_limit=None if unlimited else self.token_limit, prices=self.prices, repository=repo)
+                if len(self.cache) > 32:
+                    self.cache.popitem(last=False)
+            self.cache.move_to_end(cache_key)
+            return self.cache[cache_key]

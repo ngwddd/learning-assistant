@@ -1,7 +1,9 @@
 """Check a deployed private Learning Assistant over verified HTTPS."""
 import argparse
 from base64 import b64encode
+from getpass import getpass
 from html.parser import HTMLParser
+from http.cookiejar import CookieJar
 from pathlib import Path
 from hashlib import sha256
 import json
@@ -9,7 +11,65 @@ import os
 from time import perf_counter
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPCookieProcessor, HTTPRedirectHandler, Request, build_opener
+
+
+def verify_accounts(origin, version, username=None, password=None):
+    parsed = urlsplit(origin)
+    if parsed.scheme != "https" or not parsed.hostname or parsed.username is not None or origin != f"https://{parsed.netloc}":
+        raise ValueError("Pass the exact HTTPS origin without credentials or a trailing slash")
+    opener = build_opener(NoRedirect(), HTTPCookieProcessor(CookieJar()))
+
+    def call(path, expected, data=None, csrf=""):
+        headers = {"Origin": origin, "Content-Type": "application/json", "X-Study-Auth": "1", "X-CSRF-Token": csrf}
+        began = perf_counter()
+        try:
+            reply = opener.open(Request(origin + path, json.dumps(data).encode() if data is not None else None, headers), timeout=30)
+        except HTTPError as error:
+            reply = error
+        with reply:
+            raw = reply.read(2 * 1024 * 1024 + 1)
+            print(json.dumps({"path": path, "status": reply.code, "ms": round((perf_counter() - began) * 1000)}), flush=True)
+            if reply.code != expected or len(raw) > 2 * 1024 * 1024:
+                raise ValueError(f"{path}: unexpected status or response size")
+            return raw, reply.headers
+
+    for path in ("/healthz", "/readyz"):
+        if json.loads(call(path, 200)[0]) != {"ok": True}:
+            raise ValueError(f"{path}: unhealthy")
+    page, headers = call("/", 200)
+    if b'id="login-form"' not in page or "WWW-Authenticate" in headers:
+        raise ValueError("The public entry is not the account login page")
+    if call("/app", 303)[1].get("Location") != "/login":
+        raise ValueError("Anonymous app access did not redirect to sign in")
+    call("/v1/auth/session", 401)
+    call("/v1/workspace/recent", 401, {})
+    if username is None:
+        print("PASS: public sign-in, protected workspace, and readiness")
+        return
+    raw, headers = call("/v1/auth/login", 200, {"username": username, "password": password})
+    cookie = headers.get("Set-Cookie", "")
+    if not cookie.startswith("__Host-study_session=") or not all(
+            attribute in cookie for attribute in ("Secure", "HttpOnly", "SameSite=Lax", "Path=/")):
+        raise ValueError("Expected a secure, host-only session cookie")
+    state = json.loads(raw)
+    if state["must_change_password"]:
+        call("/v1/auth/logout", 204, {}, state["csrf_token"])
+        raise ValueError("The validation account must complete its password change first")
+    try:
+        if json.loads(call("/versionz", 200)[0]) != {"version": version}:
+            raise ValueError("Deployed version does not match")
+        app = call("/app", 200)[0]
+        manifest = PageAssets()
+        manifest.feed(app.decode("utf8"))
+        for asset in manifest.paths:
+            call(asset, 200)
+        call("/v1/workspace/recent", 403, {})
+        call("/v1/workspace/recent", 200, {}, state["csrf_token"])
+    finally:
+        call("/v1/auth/logout", 204, {}, state["csrf_token"])
+    call("/v1/auth/session", 401)
+    print("PASS: secure login, installed version, authenticated assets, CSRF and logout")
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -89,13 +149,22 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("origin")
     parser.add_argument("--version", required=True)
-    parser.add_argument("--workspace", required=True)
+    parser.add_argument("--workspace")
+    parser.add_argument("--username")
+    parser.add_argument("--legacy", action="store_true")
+    parser.add_argument("--anonymous-only", action="store_true")
     args = parser.parse_args()
     token = os.environ.get("STUDY_PREVIEW_TOKEN")
-    if not token:
-        parser.error("Load STUDY_PREVIEW_TOKEN from a private environment")
+    if args.legacy and (not token or not args.workspace):
+        parser.error("Load STUDY_PREVIEW_TOKEN and pass --workspace for legacy mode")
+    if not args.legacy and not args.anonymous_only and not args.username:
+        parser.error("Pass --username or --anonymous-only")
     try:
-        verify(args.origin, args.version, args.workspace, token)
+        if args.legacy:
+            verify(args.origin, args.version, args.workspace, token)
+        else:
+            password = None if args.anonymous_only else os.environ.get("STUDY_PREVIEW_PASSWORD") or getpass("Preview account password: ")
+            verify_accounts(args.origin, args.version, None if args.anonymous_only else args.username, password)
     except (ValueError, OSError) as error:
         parser.exit(1, f"Preview check failed: {error}\n")
 

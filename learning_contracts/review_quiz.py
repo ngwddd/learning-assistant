@@ -1,10 +1,24 @@
 """Contracts shared by quiz generation and workspace recovery."""
+from hashlib import sha256
+import json
 from unicodedata import category, normalize
 
+from answer_verification import _number
 from .validation import input_schema
 
 TEXT = {"type": "string", "minLength": 1, "maxLength": 800}
 CHOICE_IDS = ("a", "b", "c", "d")
+
+
+def item_key(item):
+    if "options" in item:
+        selected = next(value for value in item["options"] if value["id"] == item["correct_id"])
+        pair = (selected["zh"], selected["en"])
+    else:
+        pair = (item["options_zh"][item["correct"]], item["options_en"][item["correct"]])
+    text = (item["zh"], item["en"], *pair, item["explanation_zh"], item["explanation_en"])
+    canonical = [" ".join(normalize("NFKC", value).casefold().split()) for value in text]
+    return sha256(json.dumps(canonical, ensure_ascii=False).encode("utf8")).hexdigest()
 CHOICE = input_schema({"id": {"type": "string", "enum": list(CHOICE_IDS)}, "zh": TEXT, "en": TEXT},
                       ["id", "zh", "en"], allow_extensions=False)
 ITEM = input_schema({"zh": TEXT, "en": TEXT, "options": {"type": "array", "minItems": 4,
@@ -55,6 +69,11 @@ def validate_quiz(items, answers, *, legacy=True):
                 raise ValueError("复习题选项为空")
             if len({_signature(option[lang]) for option in options}) != 4:
                 raise ValueError("复习题选项重复")
+        if not legacy:
+            for option in options:
+                left, right = (_number(option[lang]) for lang in ("zh", "en"))
+                if left is not None and right is not None and left != right:
+                    raise ValueError("复习题中英文数值选项不一致")
     if any(index not in {str(n) for n in range(len(items))} or type(choice) is not int or choice not in range(4)
            for index, choice in answers.items()):
         raise ValueError("复习题作答索引无效")
