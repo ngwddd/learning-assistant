@@ -573,8 +573,10 @@ async function runEntry(mode, content, materials = currentMaterials(), count = 3
   }
   if (key && original === sessionStorage.getItem(key)) {
     sessionStorage.removeItem(key);
-    $("#question").value = "";
-    clearIntake();
+    if (document.body.dataset.studyPage !== "home") {
+      $("#question").value = "";
+      clearIntake();
+    }
   }
   focusLearningResult();
 }

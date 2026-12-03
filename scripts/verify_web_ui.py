@@ -237,7 +237,7 @@ def verify_material_scope(browser):
         filename = "observation.txt"
 
         def stage():
-            page.locator("#material-row summary").click()
+            page.locator("#material-row").evaluate("(details) => {details.open = true;}")
             page.locator("#materials").fill("Pasted excerpt 8453")
             page.locator("#material-files").set_input_files(
                 {"name": filename, "mimeType": "text/plain", "buffer": marker.encode()})
@@ -258,6 +258,7 @@ def verify_material_scope(browser):
 
         try:
             page.goto(url)
+            page.locator("#recent li").first.wait_for(state="attached")
             page.get_by_text("学习方式", exact=True).click()
             page.locator("[data-mode=answer]").click()
             stage()
@@ -293,8 +294,8 @@ def verify_material_scope(browser):
             page.locator("#home").click()
             stage()
             page.reload()
-            assert page.locator("#intake-materials .current-materials").is_hidden()
-            assert page.locator("#materials").input_value() == ""
+            expect(page.locator("#materials")).to_have_value("Pasted excerpt 8453")
+            assert page.locator("#intake-materials").get_by_text(filename).count() == 0
             other = context.new_page()
             other.goto(url)
             assert other.locator("#intake-materials .current-materials").is_hidden()
@@ -340,7 +341,7 @@ def verify_account_ui(browser):
             page.get_by_label("Password", exact=True).press("Enter")
             page.wait_for_url("**/app")
             page.locator("#question").wait_for()
-            page.locator("#recent li").first.wait_for()
+            page.locator("#recent li").first.wait_for(state="attached")
             page.locator("#question").fill("Synthetic home draft")
             page.locator("#material-row").evaluate("(details) => {details.open = true;}")
             page.locator("#materials").fill("A synthetic source excerpt")
