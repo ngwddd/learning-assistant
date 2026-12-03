@@ -289,12 +289,14 @@ class Application:
 def _constrain_grade(result, answer, supporting_evidence):
     submitted = [" ".join(text.split()).casefold() for text in (answer, *supporting_evidence)]
     checks = []
+    unsupported = False
     for index, check in enumerate(result["checks"], 1):
         status = check["status"]
         evidence = " ".join(check["evidence"].split()).casefold()
-        if not evidence or not any(evidence in text for text in submitted):
-            if status in {"correct", "partial"}:
-                status = "missing"
+        if status in {"correct", "partial"} and (not evidence or not any(evidence in text for text in submitted)):
+            status = "missing"
+            unsupported = unsupported or check["required"]
+            check = {**check, "evidence": "", "feedback": "模型引用未能在作答中核对，请重新复核此项。"}
         checks.append({**check, "status": status, "id": f"c{index}", "passed": status == "correct"})
     required = [check["status"] for check in checks if check["required"]]
     if result["verdict"] == "undecidable" or not required:
@@ -307,7 +309,8 @@ def _constrain_grade(result, answer, supporting_evidence):
         verdict = "fail"
     else:
         verdict = "undecidable"
-    return {**result, "verdict": verdict, "checks": checks}
+    reason = "部分批改依据未能在作答中核对。可查看逐项反馈并重新复核。" if unsupported else result["reason"]
+    return {**result, "verdict": verdict, "reason": reason, "checks": checks}
 
 
 def _pending_answer(store, sid, tid, attempt_id):

@@ -84,7 +84,11 @@ class TeachingPolicyTests(TestCase):
         candidate["verdict"] = "ok"
         candidate["checks"][1] = {**optional, "required": True}
         self.assertEqual(_constrain_grade(candidate, "A row is a single record.", [])["verdict"], "partial")
-        self.assertEqual(_constrain_grade(candidate, "Some other text", [])["verdict"], "undecidable")
+        unsupported = _constrain_grade(candidate, "Some other text", [])
+        self.assertEqual(unsupported["verdict"], "undecidable")
+        self.assertNotEqual(unsupported["reason"], candidate["reason"])
+        self.assertEqual(unsupported["checks"][0]["evidence"], "")
+        self.assertNotEqual(unsupported["checks"][0]["feedback"], mandatory["feedback"])
 
     def test_frozen_gateway_comparison(self):
         cases = list(product(CASES["topics"], CASES["cases"]))
