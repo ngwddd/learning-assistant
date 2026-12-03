@@ -69,8 +69,9 @@ def practice_observation_only(domain, goal):
     physical = (r"跑步|游泳|骑行|骑车|举重|健身|攀岩|瑜伽|球|滑雪|划船|田径|体能|体育|运动|力量训练|武术"
                 r"|\b(running|swim\w*|cycl\w*|fitness|lifting|strength|boxing|rowing|yoga|pilates|marathon|climb\w*"
                 r"|sport\w*|natación|ciclismo|musculation|natation|fußball|bouldering|skating|triathlon)\b|水泳|筋トレ|수영")
-    desk = (r"编程|程序设计|编程项目|计算机|软件开发|数学|写作|语言学习|英语口语|绘画|乐器|音乐"
-            r"|programming|coding|software development|python|javascript|sql|math(?:ematics)?|writing|language learning|music")
+    desk = (r"编程|程序设计|编程项目|计算机|软件开发|数据库|数学|写作|阅读|语言学习|英语口语|法语|英语|绘画|乐器|音乐"
+            r"|programming|coding|software development|databases?|python|javascript|sql|math(?:ematics)?|writing|"
+            r"reading|language learning|english|french|spanish|music")
     return bool(re.search(physical, domain + " " + goal, re.I)
                 or not re.fullmatch(desk, domain.strip(), re.I))
 

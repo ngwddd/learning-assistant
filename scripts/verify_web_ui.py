@@ -204,7 +204,8 @@ def verify_draft_flow(browser):
             page.get_by_text("复习与资料", exact=True).click()
             page.get_by_role("button", name="开始 3 题自测").click()
             for i in range(3):
-                page.locator(".quiz-options button").first.click()
+                page.locator(".quiz-options button").first.press("Enter")
+                page.wait_for_function("document.activeElement.matches('.quiz-page h3')")
                 page.get_by_role("button", name="下一题" if i < 2 else "查看结果").click()
             page.get_by_role("button", name="再测一次").click()
             page.locator(".quiz-options button").first.click()
@@ -339,6 +340,16 @@ def verify_account_ui(browser):
             page.get_by_label("Password", exact=True).press("Enter")
             page.wait_for_url("**/app")
             page.locator("#question").wait_for()
+            page.locator("#recent li").first.wait_for()
+            page.locator("#question").fill("Synthetic home draft")
+            page.locator("#material-row").evaluate("(details) => {details.open = true;}")
+            page.locator("#materials").fill("A synthetic source excerpt")
+            page.locator("#mode-choice").evaluate("(details) => {details.open = true;}")
+            page.locator("[data-mode=learn]").click()
+            page.reload()
+            page.wait_for_function("document.querySelector('#question').value === 'Synthetic home draft'")
+            assert page.locator("#materials").input_value() == "A synthetic source excerpt"
+            assert page.locator("[data-mode=learn]").get_attribute("aria-pressed") == "true"
             second = context.new_page()
             second.goto(url + "/app")
             second.locator("#question").wait_for()
@@ -347,7 +358,7 @@ def verify_account_ui(browser):
             page.wait_for_url("**/login")
             second.wait_for_url("**/login*")
             assert page.get_by_role("heading", name="Sign in").is_visible()
-            assert page.evaluate("!Object.values(sessionStorage).some(value => value.includes('synthetic old'))")
+            assert page.evaluate("!Object.values(sessionStorage).some(value => value.includes('Synthetic home draft'))")
             assert not errors, errors
             context.close()
     print("Browser verified actual account login, both themes, 320–1440 px and cross-tab logout.", flush=True)

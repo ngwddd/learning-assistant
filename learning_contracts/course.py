@@ -49,6 +49,7 @@ ROUTES = {
                                ["session_id", "node_code"]),
     "learning/hint": (TASK, list(TASK)),
     "learning/explain": (TASK, list(TASK)),
+    "learning/feedback": ({**SID, "attempt_id": ID}, list(SID)),
     "learning/lesson_help": ({**SID, "node_code": ID}, ["session_id", "node_code"]),
     "learning/checkpoint": ({**SID, "band_code": ID, "submission": TEXT}, ["session_id", "band_code", "submission"]),
     "learning/review_tasks": ({**SID, "node_code": ID}, ["session_id", "node_code"]),
@@ -70,3 +71,4 @@ ROUTES = {
 }
 MODEL = {"learning/lesson_help", "domain/review", "domain/lesson", "domain/profile", "knowledge/interpret", "domain/research", "knowledge/answer", "learning/next_exercise", "learning/checkpoint", "plans/replan"}
 READ_ONLY = {"plans/compare", "learning/review_tasks", "domain/execution", "domain/strategy", "plans/history", "memory/list", "learning/sources", "knowledge/intent", "model/status"}
+READ_ONLY.add("learning/feedback")

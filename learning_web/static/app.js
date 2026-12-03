@@ -155,10 +155,11 @@ async function perform(action, control) {
   }
 }
 
-async function recent() {
-  const data = await api("workspace/recent");
+async function recent(before) {
+  const data = await api("workspace/recent", before ? {before_id: before} : {});
   const list = $("#recent");
-  list.replaceChildren();
+  if (before) list.querySelector("[data-history-next]")?.remove();
+  else list.replaceChildren();
   for (const entry of data.history) {
     const row = node("li", "", "history-row");
     const title = entry.title;
@@ -189,10 +190,22 @@ async function recent() {
     remove.dataset.studyAria = "删除";
     remove.dataset.ariaSubject = title;
     remove.setAttribute("aria-label", translate("删除") + " " + title);
-    row.append(open, remove);
+    row.append(open);
+    if (entry.kind === "course" && !entry.pending) {
+      row.append(button("查看上次反馈", () => savedFeedback(entry.id, undefined, () => {
+        studyPage("history");
+      })));
+    }
+    row.append(remove);
     list.append(row);
   }
-  if (!data.history.length) list.append(node("li", "还没有学习记录", "line-note"));
+  if (!before && !data.history.length) list.append(node("li", "还没有学习记录", "line-note"));
+  if (data.next) {
+    const row = node("li");
+    row.dataset.historyNext = "";
+    row.append(button("加载更早的记录", () => recent(data.next)));
+    list.append(row);
+  }
   return data;
 }
 
@@ -217,7 +230,11 @@ function drawInquiry(question, response, knowledgeId, followups = [], context = 
   renderInquiryPoints(answerBlock);
   if (reading.inquiry_practice?.prompt_zh && reading.inquiry_practice?.prompt_en &&
       reading.inquiry_practice?.solution_zh && reading.inquiry_practice?.solution_en) {
-    result.append(inquiryPractice(reading.inquiry_practice));
+    const practice = inquiryPractice(reading.inquiry_practice);
+    practice.append(node("p", "正式自测会判分并保存结果。", "line-note"));
+    actions(practice, button("开始正式自测", () => openQuiz(knowledgeId, title, undefined, undefined,
+      {omitExplanation: materials.length > 0})));
+    result.append(practice);
   }
   const isExplore = context.mode === "explore";
   const notes = node("details", "", "secondary-tools");
@@ -250,7 +267,7 @@ function drawInquiry(question, response, knowledgeId, followups = [], context = 
   more.append(node("summary", "复习与资料"));
   actions(more, button("开始 3 题自测", () => openQuiz(knowledgeId, inquiryTitle(question), undefined, undefined,
     {omitExplanation: Boolean(next.omit_parent_answer || reading.used_materials)})),
-    button("相关视频", () => relatedVideos(inquiryTitle(question), () => openInquiry(knowledgeId))));
+    button("相关视频", () => relatedVideos(() => openInquiry(knowledgeId))));
   if (!reading.used_materials && !response.includes("<<EN>>")) actions(more, button("翻译已保存的讲解", async () => {
     const localized = await api("network/translate", {id: knowledgeId});
     drawInquiry(question, localized.answer, knowledgeId, followups, context,
@@ -445,7 +462,23 @@ async function draftCourse(sid, workflow = null) {
     ...(job?.subjects?.length ? {subjects: job.subjects} : {}),
     ...(job?.materialIds?.length ? {material_ids: job.materialIds} : {})};
   const id = job ? "draft-" + await requestHash([job.id, job.revision, request]) : undefined;
-  const draft = await api("plans/generate", request, undefined, id);
+  let draft;
+  try {
+    draft = await api("plans/generate", request, undefined, id);
+  } catch (error) {
+    if (!job || !["E_MODEL_OUTPUT", "E_EXERCISE_ALIGNMENT"].includes(error.code)) throw error;
+    show("继续课程草案");
+    result.append(node("p", job.goal), node("p", "这次未生成可用的首练。学习目标已保留，可以调整或重试。", "line-note"));
+    courseMaterialNote(job);
+    actions(result, button("重新生成草案", () => {
+      job.revision += 1;
+      sessionStorage.setItem(storage, JSON.stringify(job));
+      return draftCourse(sid, workflow);
+    }, true), button("调整学习起点", () => prepareCourse(sid, job, storage)),
+    button("放弃草案", () => discardCourse(job, storage)));
+    focusLearningResult();
+    return;
+  }
   showCourseDraft(sid, draft, workflow);
 }
 
@@ -483,20 +516,50 @@ const modes = {
   answer: ["了解", "例如，数据库和电子表格有什么区别？", "解释这个问题"],
   explore: ["探索", "例如，深入探索城市交通拥堵的原因", "展开探索"],
   learn: ["学会", "例如，我想学会用电子表格记录开支", "生成学习路径"],
-  memory: ["记住", "例如，我想记住数据库的基础概念", "开始 3 题自测"]
+  memory: ["记住", "例如，我想记住数据库的基础概念", "选择题量并开始"]
 };
-document.querySelectorAll("[data-mode]").forEach(control => control.addEventListener("click", () => {
-  state.mode = control.dataset.mode;
-  document.querySelectorAll("[data-mode]").forEach(item => item.setAttribute("aria-pressed", String(item === control)));
+function setEntryMode(mode) {
+  state.mode = Object.hasOwn(modes, mode) ? mode : "auto";
+  document.querySelectorAll("[data-mode]").forEach(item => item.setAttribute("aria-pressed", String(item.dataset.mode === state.mode)));
   const [label, placeholder, action] = modes[state.mode];
   $("#question").dataset.studyPlaceholder = placeholder;
   $("#question").placeholder = translate(placeholder);
   labelText($("#go"), action);
   labelText($("#selected-mode"), label);
   $("#mode-choice").open = false;
+}
+document.querySelectorAll("[data-mode]").forEach(control => control.addEventListener("click", () => {
+  setEntryMode(control.dataset.mode);
+  saveHomeDraft();
 }));
 
-async function runEntry(mode, content, materials = currentMaterials()) {
+function homeDraftKey() { return state.sessionKey && state.sessionKey + ":home"; }
+
+function saveHomeDraft() {
+  const key = homeDraftKey();
+  if (!key) return;
+  const question = $("#question").value, materials = $("#materials").value;
+  if (question.trim() || materials.trim() || state.mode !== "auto") {
+    sessionStorage.setItem(key, JSON.stringify({question, materials, mode: state.mode}));
+  } else sessionStorage.removeItem(key);
+}
+
+function restoreHomeDraft() {
+  const raw = homeDraftKey() && sessionStorage.getItem(homeDraftKey());
+  if (!raw) return false;
+  const {question, materials, mode} = JSON.parse(raw);
+  $("#question").value = question;
+  clearIntake(materials ? [{content: materials}] : []);
+  $("#material-row").open = Boolean(materials);
+  setEntryMode(mode);
+  return true;
+}
+
+$("#entry").addEventListener("input", saveHomeDraft);
+
+async function runEntry(mode, content, materials = currentMaterials(), count = 3) {
+  const key = homeDraftKey();
+  const original = key && sessionStorage.getItem(key);
   if (mode === "learn") {
     await newCourse(content, undefined, materials);
   } else if (mode === "memory") {
@@ -504,10 +567,24 @@ async function runEntry(mode, content, materials = currentMaterials()) {
       ...(materials.length ? {materials: materialPayload(materials)} : {})});
     drawInquiry(content, data.answer, data.knowledge_id, [], {mode: "answer"}, data, materials);
     await recent();
-    await openQuiz(data.knowledge_id, inquiryTitle(content));
+    await openQuiz(data.knowledge_id, inquiryTitle(content), undefined, undefined, {count});
   } else {
     await answer(content, {mode}, materials);
   }
+  if (key && original === sessionStorage.getItem(key)) {
+    sessionStorage.removeItem(key);
+    $("#question").value = "";
+    clearIntake();
+  }
+  focusLearningResult();
+}
+
+function chooseEntry(mode, content, materials) {
+  if (mode !== "memory") return runEntry(mode, content, materials);
+  show("选择自测题量");
+  actions(result, button("快速 · 1 题", () => runEntry(mode, content, materials, 1)),
+    button("标准 · 3 题", () => runEntry(mode, content, materials), true),
+    button("返回学习首页", () => showHome()));
   focusLearningResult();
 }
 
@@ -528,11 +605,11 @@ $("#entry").addEventListener("submit", event => {
       show("选择这次学习方式");
       result.append(node("p", "建议方式 · " + modes[suggestion][0]));
       actions(result, ...["answer", "explore", "learn", "memory"].map(option =>
-        button(modes[option][0] + " · " + modes[option][2], () => runEntry(option, content, materials), option === suggestion)));
+        button(modes[option][0] + " · " + modes[option][2], () => chooseEntry(option, content, materials), option === suggestion)));
       focusLearningResult();
       return;
     }
-    await runEntry(mode, content, materials);
+    await chooseEntry(mode, content, materials);
   }, $("#go"));
 });
 $("#connect").addEventListener("click", () => $("#access-dialog").showModal());
@@ -552,6 +629,7 @@ function resetWorkspace(token) {
   studyPage("home");
   for (const id of ["#recent", "#usage-info", "#status"]) $(id).replaceChildren();
   for (const id of ["#question", "#materials"]) $(id).value = "";
+  setEntryMode("auto");
   clearIntake();
   for (const id of ["#go", "#refresh", "#usage"]) { $(id).disabled = false; $(id).removeAttribute("aria-busy"); }
 }
@@ -573,6 +651,7 @@ function showHome(materials = []) {
   courseMaterials.clear();
   clearIntake(materials);
   studyPage("home");
+  if (!materials.length) restoreHomeDraft();
 }
 $("#home").addEventListener("click", () => showHome());
 $("#history-page").addEventListener("click", () => {
@@ -599,6 +678,7 @@ async function restoreWorkspace() {
     return examDesk(state.session, assessment.paper.node_code, assessment);
   }
   const history = await recent();
+  if (restoreHomeDraft()) return;
   const quiz = sessionStorage.getItem(state.sessionKey + ":quiz");
   const previousQuiz = history.history.find(entry => entry.kind === "inquiry" && entry.id === quiz);
   if (previousQuiz) return openQuiz(quiz, previousQuiz.title);
@@ -658,7 +738,7 @@ function clearOldBrowserState(keep = "") {
 
 function leaveAccount(expired) {
   document.body.hidden = true;
-  clearOldBrowserState();
+  if (!expired) clearOldBrowserState();
   resetWorkspace("");
   state.account = null;
   $("#account-form").reset();
@@ -693,7 +773,10 @@ async function checkAccount() {
   }
 }
 if (accountMode) {
-  accountChannel?.addEventListener("message", checkAccount);
+  accountChannel?.addEventListener("message", event => {
+    if (event.data === "logout") clearOldBrowserState();
+    checkAccount();
+  });
   window.addEventListener("focus", checkAccount);
   window.addEventListener("pagehide", () => { document.body.hidden = true; resetView(); });
   window.addEventListener("pageshow", event => { if (event.persisted) checkAccount(); });
@@ -701,7 +784,7 @@ if (accountMode) {
 
 $("#logout").addEventListener("click", () => perform(async () => {
   await accountRequest("logout", {}, state.account.csrf_token);
-  accountChannel?.postMessage("changed");
+  accountChannel?.postMessage("logout");
   leaveAccount(false);
 }, $("#logout")));
 let accountOperation;
@@ -714,6 +797,8 @@ function showAccountDialog(operation, title) {
   $("#account-new-group").hidden = operation !== "password/change";
   $("#account-new").disabled = operation !== "password/change";
   $("#account-new").required = operation === "password/change";
+  $("#account-confirm").disabled = operation !== "password/change";
+  $("#account-confirm").required = operation === "password/change";
   $("#account-dialog").showModal();
 }
 $("#change-password").addEventListener("click", () => showAccountDialog("password/change", "修改密码"));
@@ -722,26 +807,31 @@ $("#account-cancel").addEventListener("click", () => $("#account-dialog").close(
 $("#account-dialog").addEventListener("close", () => $("#account-form").reset());
 $("#account-form").addEventListener("submit", async event => {
   event.preventDefault();
-  const current = $("#account-current"), replacement = $("#account-new");
+  const current = $("#account-current"), replacement = $("#account-new"), confirmation = $("#account-confirm");
   const changing = accountOperation === "password/change";
+  if (changing && replacement.value !== confirmation.value) {
+    labelText($("#account-message"), "两次输入的密码不一致。");
+    confirmation.focus();
+    return;
+  }
   const data = {current_password: current.value, ...(changing && {new_password: replacement.value})};
   const controls = [...$("#account-form").querySelectorAll("input,button")].filter(control => !control.disabled);
   controls.forEach(control => { control.disabled = true; });
   labelText($("#account-message"), "处理中…");
   try {
     const active = await accountRequest(accountOperation, data, state.account.csrf_token);
-    accountChannel?.postMessage("changed");
+    accountChannel?.postMessage(changing ? "changed" : "logout");
     if (!changing) return leaveAccount(false);
     state.account = active;
     $("#account-dialog").close();
     labelText(status, "密码已修改，其他设备已退出。");
   } catch (error) {
-    const message = ({E_AUTH: "当前密码不正确或登录已过期。", E_PASSWORD_POLICY: "请使用不同且不易猜测的 15 字符以上密码。",
+    const message = ({E_AUTH: "当前密码不正确或登录已过期。", E_PASSWORD_POLICY: "请使用不同且不易猜测的 8 字符以上密码。",
       E_RATE_LIMIT: "尝试过于频繁，请稍后再试。"})[error.message] || "暂时无法完成，请稍后重试。";
     labelText($("#account-message"), message);
   } finally {
     controls.forEach(control => { control.disabled = false; });
-    current.value = replacement.value = "";
+    current.value = replacement.value = confirmation.value = "";
   }
 });
 

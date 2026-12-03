@@ -9,13 +9,14 @@ STYLE = {"type": "string", "enum": ["balanced", "examples", "practice", "theory"
 TITLE = {"type": "string", "maxLength": 120, "pattern": r"\S"}
 REVISION = {"type": "integer", "minimum": 1}
 ROUTES = {
-    "workspace/recent": ({}, []),
+    "workspace/recent": ({"before_id": ID}, []),
     "workspace/discard_draft": ({"id": ID}, ["id"]),
     "workspace/hide": ({"id": ID, "kind": {"enum": ["course", "inquiry"]}}, ["id", "kind"]),
     "quiz/state": ({"id": ID}, ["id"]),
     "quiz/lesson": ({"session_id": ID, "node_code": ID}, ["session_id", "node_code"]),
-    "quiz/prepare": ({"id": ID, "omit_explanation": FLAG}, ["id"]),
+    "quiz/prepare": ({"id": ID, "omit_explanation": FLAG, "count": {"enum": [1, 3]}}, ["id"]),
     "quiz/retest": ({"id": ID}, ["id"]),
+    "quiz/variant": ({"id": ID}, ["id"]),
     "quiz/submit": ({"id": ID, "index": {"type": "integer", "minimum": 0, "maximum": 3},
                      "option": {"type": "integer", "minimum": 0, "maximum": 3}, "retest_id": ID},
                     ["id", "index", "option"]),

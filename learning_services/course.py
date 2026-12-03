@@ -141,6 +141,24 @@ def execute_local(store, route, args):
         task, _ = _graded_practice(store, sid, args["task_id"])
         get_lesson(store, {"session_id": sid, "node_code": task["node_code"]})
         return Coach(store).explanation(task["id"])
+    if route == "learning/feedback":
+        need_session(store, sid)
+        if store.main.execute("SELECT 1 FROM web_hidden_course WHERE session_id=?", (sid,)).fetchone():
+            raise ToolError("E_NOTFOUND", "课程记录不可用")
+        row = store.main.execute(
+            """SELECT a.id,a.answer,a.judge_reason,a.judge_checks,a.hint_level,a.evidence,a.created_at,
+                      COALESCE(a.judge,a.result) AS judge,t.id AS task_id,t.node_code,t.prompt
+               FROM attempt a JOIN task t ON a.task_id=t.id AND a.session_id=t.session_id
+               WHERE a.session_id=? AND t.assessment=0 AND (? IS NULL OR a.id=?)
+               AND COALESCE(a.judge,a.result) IN ('ok','fail','partial','undecidable')
+               AND a.evidence NOT IN ('pending-judge','self-report','observed')
+               ORDER BY a.rowid DESC LIMIT 1""", (sid, args.get("attempt_id"), args.get("attempt_id"))).fetchone()
+        if not row:
+            return {"feedback": None}
+        checks = [item for item in _load(row["judge_checks"], []) if "criterion" in item]
+        return {"feedback": {"attempt_id": row["id"], "task_id": row["task_id"], "node_code": row["node_code"],
+                             "prompt": row["prompt"], "answer": row["answer"], "judge": row["judge"],
+                             "reason": row["judge_reason"], "checks": checks, "created_at": row["created_at"]}}
     if route == "learning/hint":
         check_task_session(store, args["task_id"], sid)
         require_current_task_plan(store, args["task_id"])

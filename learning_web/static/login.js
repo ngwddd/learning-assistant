@@ -7,7 +7,11 @@ const copy = {
   username: ["用户名", "Username"], password: ["密码", "Password"],
   show: ["显示", "Show"], hide: ["隐藏", "Hide"],
   newPassword: ["新密码", "New password"], currentPassword: ["当前密码", "Current password"],
-  passwordHelp: ["至少 15 个字符。可以使用长短语或密码管理器。", "Use at least 15 characters. A passphrase or password manager works well."],
+  passwordHelp: ["至少 8 个字符，避免常见密码。", "Use at least 8 characters and avoid common passwords."],
+  confirmPassword: ["再次输入新密码", "Confirm new password"],
+  mismatch: ["两次输入的密码不一致。", "The new passwords do not match."],
+  capsLock: ["大写锁定已开启。", "Caps Lock is on."],
+  legacyNotice: ["旧账号首次登录时可能需要更新密码。", "Existing accounts may be asked to update their password on first sign-in."],
   activationLink: ["激活旧访问令牌或邀请码", "Activate with a previous access token or invite code"],
   back: ["返回登录", "Back to sign in"],
   inviteOnly: ["私有注册。开通账号或重置密码，请联系维护者。", "Access is by invitation. Contact the maintainer for an account or password reset."],
@@ -17,7 +21,7 @@ const copy = {
   changeIntro: ["验证当前密码后，设置新密码即可继续学习。", "Confirm your current password, then choose a new one to continue."],
   working: ["处理中…", "Working…"], missing: ["请填写表单中的必填项。", "Fill in the required fields."],
   denied: ["用户名或凭据不正确，或账号暂不可用。", "The username or credential is incorrect, or the account is unavailable."],
-  policy: ["请使用至少 15 个字符且不易猜测的新密码。", "Choose a hard-to-guess password of at least 15 characters."],
+  policy: ["请使用至少 8 个字符且不易猜测的新密码。", "Choose a hard-to-guess password of at least 8 characters."],
   busy: ["服务暂时繁忙，请稍后再试。", "The service is busy. Try again shortly."],
   limit: ["尝试过于频繁，请稍后再试。", "Too many attempts. Please wait before trying again."],
   network: ["暂时无法连接。请检查网络并重试。", "Could not connect. Check your network and try again."],
@@ -31,6 +35,7 @@ let mode = "signIn", session, message, retryUntil = 0, cooldown;
 const form = field("login-form");
 const submitLogin = form.querySelector("[type=submit]");
 const username = field("login-name"), secret = field("login-secret"), replacement = field("new-secret");
+const confirmation = field("confirm-secret"), capsNotice = field("caps-notice");
 const t = key => copy[key][language];
 
 function paint() {
@@ -56,7 +61,9 @@ function setMode(next) {
   secret.maxLength = mode === "activate" ? 256 : 128;
   field("show-secret").dataset.copy = "show";
   field("show-secret").setAttribute("aria-pressed", "false");
-  replacement.value = "";
+  replacement.value = confirmation.value = "";
+  capsNotice.hidden = true;
+  field("legacy-notice").hidden = mode !== "signIn";
   field("new-secret-group").hidden = mode === "signIn";
   field("login-title").dataset.copy = mode;
   field("login-intro").dataset.copy = {activate: "activationIntro", change: "changeIntro", signIn: "intro"}[mode];
@@ -70,7 +77,7 @@ function setMode(next) {
 function lock(value) {
   form.dataset.busy = value ? "1" : "";
   form.setAttribute("aria-busy", String(value));
-  for (const element of [username, secret, replacement, field("show-secret"), field("activation-toggle")]) {
+  for (const element of [username, secret, replacement, confirmation, field("show-secret"), field("activation-toggle")]) {
     element.disabled = value;
   }
   if (value) message = "working";
@@ -109,12 +116,23 @@ field("activation-toggle").onclick = async () => {
   }
 };
 
+for (const input of [secret, replacement, confirmation]) {
+  for (const event of ["keydown", "keyup"]) input.addEventListener(event, e => { capsNotice.hidden = !e.getModifierState("CapsLock"); });
+  input.addEventListener("blur", () => { capsNotice.hidden = true; });
+}
+
 form.onsubmit = async event => {
   event.preventDefault();
   if (submitLogin.disabled) return;
   if ((mode !== "change" && !username.value) || !secret.value || (mode !== "signIn" && !replacement.value)) {
     message = "missing";
     paint();
+    return;
+  }
+  if (mode !== "signIn" && (replacement.value !== confirmation.value || [...replacement.value.trim()].length < 8)) {
+    message = replacement.value !== confirmation.value ? "mismatch" : "policy";
+    paint();
+    (message === "mismatch" ? confirmation : replacement).focus();
     return;
   }
   lock(true);
@@ -126,7 +144,7 @@ form.onsubmit = async event => {
     }, session.csrf_token) : await accountRequest("login", {username: username.value, password: secret.value});
     accountChannel?.postMessage("changed");
     if (session.must_change_password) return setMode("change");
-    secret.value = replacement.value = "";
+    secret.value = replacement.value = confirmation.value = "";
     window.location.replace("/app");
   } catch (error) {
     message = ({E_AUTH: "denied", E_PASSWORD_POLICY: "policy", E_RATE_LIMIT: "limit", E_BUSY: "busy"})[error.message]

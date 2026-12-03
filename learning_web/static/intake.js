@@ -42,6 +42,7 @@ function showIntakeMaterials() {
     if (!item.filename) $("#materials").value = "";
     else stagedMaterials = stagedMaterials.filter(file => file.id !== item.id);
     renderStagedMaterials();
+    saveHomeDraft();
   }));
 }
 

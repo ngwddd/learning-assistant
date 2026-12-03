@@ -6,7 +6,58 @@ const labelsEN = {
   "当前密码":"Current password","新密码":"New password","确认":"Confirm",
   "密码已修改，其他设备已退出。":"Password changed. Other devices were signed out.",
   "当前密码不正确或登录已过期。":"The current password is incorrect or the session expired.",
-  "请使用不同且不易猜测的 15 字符以上密码。":"Choose a different, hard-to-guess password of at least 15 characters.",
+  "请使用不同且不易猜测的 8 字符以上密码。":"Choose a different, hard-to-guess password of at least 8 characters.",
+  "再次输入新密码":"Confirm new password", "两次输入的密码不一致。":"The new passwords do not match.",
+  "加载更早的记录":"Load earlier history", "查看上次反馈":"View latest feedback",
+  "上次作答反馈":"Latest feedback", "还没有可查看的批改记录。":"There is no saved feedback yet.",
+  "现有证据不足":"Insufficient evidence", "查看作答证据":"View submitted evidence",
+  "视频搜索关键词":"Video search keywords", "即将发送":"Keywords to share",
+  "输入准备发送给视频平台的关键词。请勿包含姓名、编号或私有资料。":"Enter the keywords to share with the video search service. Leave out names, identifiers and private notes.",
+  "选择自测题量":"Choose quiz length", "快速 · 1 题":"Quick · 1 question", "标准 · 3 题":"Standard · 3 questions",
+  "选择题量并开始":"Choose a quiz length",
+  "本次复测 · 新情境":"Current retake · New context", "生成变式题":"Generate new scenarios",
+  "变式用于练习，暂不计入独立掌握度。":"These new scenarios are for practice. They do not count as independent mastery.",
+  "开始正式自测":"Start scored self-check", "正式自测会判分并保存结果。":"The scored self-check saves your result.",
+  "课程复测":"Course retest", "查看课程复测":"View course retest", "返回能力档案":"Back to progress",
+  "打开节点讲解":"Open lesson", "打开节点练习":"Open lesson practice",
+  "该知识点当前没有已开放的复测。可查看讲解或返回能力档案。":"No retest is available for this topic. Open the lesson or return to progress.",
+  "个人能力档案":"Learning progress", "设置学习偏好":"Learning preferences", "返回该课程":"Back to this course",
+  "查看证据与补练建议":"Evidence and next steps", "用课程术语卡回忆":"Recall lesson terms",
+  "未评估":"Not assessed", "初步证据":"Initial evidence", "可独立作答":"Independent practice",
+  "延迟复测通过":"Delayed retest passed", "新情境迁移通过":"Transfer passed",
+  "有证据":"Verified", "有反证":"Incorrect response observed", "部分覆盖":"Partial evidence",
+  "证据已过期":"Evidence expired", "待验证":"Unverified", "主动回忆":"Recall", "概念理解":"Understanding",
+  "闭卷回忆本课术语，先补尚未覆盖或答错的术语。":"Recall missing or incorrect terms without notes.",
+  "用自己的话解释原理、适用条件和反例，再核对依据。":"Explain the principle, its conditions and an exception in your own words.",
+  "选不同题型的未见题，在没有提示的情况下独立完成。":"Try a new problem type without hints.",
+  "在不同情境中应用同一方法，并说明哪些条件改变了。":"Apply the method in another context and explain which conditions changed.",
+  "间隔一段时间后复测，记录最近一次复看或练习的时间。":"Retest after a delay and record when you last studied this.",
+  "独立应用":"Application", "迁移":"Transfer", "延迟保持":"Retention",
+  "新建候选计划":"New practice plan", "计划名称":"Plan name", "实践领域":"Practice area",
+  "周期目标或调整说明":"Cycle goal or adjustment", "首个任务日期":"First task date",
+  "每天的实践任务（每行一项）":"Practice tasks, one per line", "每项预计分钟":"Minutes per task",
+  "休息与停止条件":"When to rest or stop", "生成候选待办":"Suggest tasks", "候选待办":"Suggested tasks",
+  "采用候选待办":"Use suggested tasks", "保存计划":"Save plan", "请填写周期目标":"Enter a goal for this cycle",
+  "请填写实践领域":"Enter a practice area", "请选择首个任务日期":"Choose the first task date",
+  "每项至少 1 分钟":"Allow at least one minute per task", "请填写至少一项实践任务":"Enter at least one task",
+  "根据实际状态安排休息，必要时取消":"Rest as needed and cancel if appropriate",
+  "记录已完成活动与当天条件":"Record the completed activity and its conditions",
+  "观察恢复并记录主观感受":"Observe recovery and record how it felt",
+  "复盘日志，标记不确定因素与需要进一步评估的情况":"Review the log and flag uncertainties for follow-up",
+  "记录实际活动和恢复情况":"Record activity and recovery", "比较记录并复盘影响因素":"Compare records and review contributing factors",
+  "新增资料":"Add material", "资料名称":"Title", "资料正文":"Content", "保存资料":"Save material",
+  "恢复资料":"Restore material", "归档资料":"Archive material", "查看资料版本":"Version history",
+  "资料历史版本":"Material versions", "与当前版本比较":"Compare with current version", "比较资料版本":"Compare versions",
+  "恢复为新版本":"Restore as a new version", "返回资料库":"Back to materials", "版本":"Version",
+  "隐藏归档":"Hide archived", "含归档资料":"Include archived", "未保存历史标题":"Historical title unavailable",
+  "从此版本制卡":"Create cards from this version", "下一页":"Next page",
+  "已归档":"Archived", "实际活动":"Actual activity", "实际分钟":"Actual minutes",
+  "恢复观察":"Recovery notes", "当天条件":"Conditions", "实际表现（没有量测可留空）":"Measured performance (optional)",
+  "主观疲劳 0–10":"Perceived fatigue (0–10)", "记录实际完成":"Log as completed", "记录未完成":"Log as missed",
+  "周期复盘":"Cycle review", "提交周期复盘":"Submit cycle review", "调整记录":"Change history",
+  "进行中":"Active", "已暂停":"Paused", "已停止":"Stopped", "暂停计划":"Pause plan", "停止计划":"Stop plan",
+  "恢复计划":"Resume plan", "确认后开始周期":"Confirm and start cycle", "已由调整替换":"Replaced by an adjustment",
+  "这次未生成可用的首练。学习目标已保留，可以调整或重试。":"The first exercise did not pass review. Your goal is saved. Adjust it or try again.",
   "尝试过于频繁，请稍后再试。":"Too many attempts. Try again later.",
   "暂时无法完成，请稍后重试。":"This could not be completed. Try again later.",
   "连接中断。请稍后重试同一操作。":"Connection interrupted. Retry the same action later.",
@@ -214,9 +265,36 @@ function inquiryText(response, className = "answer") {
     let list;
     const continuousMath = part.replace(/([=+×÷−])[^\S\r\n]*\r?\n[^\S\r\n]*(?=[\d(（])/gu, "$1 ");
     const lines = continuousMath.replace(/([ \t]+|(?<=[。；：！？]))(?=(?:\d{1,2}[）、]|[①-⑳]))/gu,"\n");
-    for (const raw of lines.split(/\r?\n/)) {
+    const rows = lines.split(/\r?\n/);
+    const cells = row => row.trim().replace(/^\||\|$/g, "").split("|").map(value => value.trim());
+    for (let i = 0; i < rows.length; i += 1) {
+      const raw = rows[i];
       const line = raw.trim();
       if (!line) { list = null; continue; }
+      if (line.includes("|") && rows[i + 1]?.includes("|")) {
+        const headers = cells(line), separator = cells(rows[i + 1]);
+        if (headers.length === separator.length && separator.every(cell => /^:?-{3,}:?$/.test(cell))) {
+          list = null;
+          const wrapper = node("div", "", "table-scroll"), table = node("table");
+          const head = node("thead"), body = node("tbody");
+          const row = values => {
+            const tr = node("tr");
+            values.forEach(value => { const td = node("td"); inline(td, value); tr.append(td); });
+            return tr;
+          };
+          const header = node("tr");
+          headers.forEach(value => { const th = node("th"); th.scope = "col"; inline(th, value); header.append(th); });
+          head.append(header);
+          i += 1;
+          while (rows[i + 1]?.includes("|") && cells(rows[i + 1]).length === headers.length) {
+            body.append(row(cells(rows[++i])));
+          }
+          table.append(head, body);
+          wrapper.append(table);
+          content.append(wrapper);
+          continue;
+        }
+      }
       const item = line.match(/^(?:(\d{1,2})[）)、]|\d{1,2}\.\s+|[①-⑳]|([-*•])\s+)\s*(.+)$/u);
       if (item) {
         const tag = item[2] ? "ul" : "ol";
@@ -301,9 +379,10 @@ async function openLessonQuiz(sid, nodeCode, title) {
   await openQuiz(prepared.id, title, prepared, () => openCourse(sid));
 }
 
-async function openQuiz(id, title, initial, back = () => openInquiry(id), {omitExplanation = false} = {}) {
+async function openQuiz(id, title, initial, back = () => openInquiry(id), {omitExplanation = false, count = 3} = {}) {
   let data = initial || await api("quiz/state", {id});
-  if (!data.items.length) data = await api("quiz/prepare", {id, ...(omitExplanation && {omit_explanation: true})});
+  if (!data.items.length) data = await api("quiz/prepare", {id, ...(count === 1 && {count}),
+    ...(omitExplanation && {omit_explanation: true})});
   if (state.sessionKey) sessionStorage.setItem(state.sessionKey + ":quiz", id);
   let retest = Boolean(data.retest);
   const activeItems = () => retest ? data.retest.items : data.items;
@@ -316,11 +395,12 @@ async function openQuiz(id, title, initial, back = () => openInquiry(id), {omitE
   show(title);
   const panel = node("div", "", "quiz-page");
   result.append(panel);
-  function render() {
+  function render(focus = false) {
     panel.replaceChildren();
     const items = activeItems();
-    panel.append(node("p", retest ? "本次复测 · 重复练习" : "首次作答", "line-note"));
-    if (retest) panel.append(node("p", "原题复习，不计入独立掌握度。", "line-note"));
+    const variant = retest && data.retest.kind === "variant";
+    panel.append(node("p", variant ? "本次复测 · 新情境" : retest ? "本次复测 · 重复练习" : "首次作答", "line-note"));
+    if (retest) panel.append(node("p", variant ? "变式用于练习，暂不计入独立掌握度。" : "原题复习，不计入独立掌握度。", "line-note"));
     if (index >= items.length) {
       const graded = items.filter(item => !item.retired);
       const right = graded.filter(item => item.selected === item.correct).length;
@@ -331,9 +411,16 @@ async function openQuiz(id, title, initial, back = () => openInquiry(id), {omitE
         data = await api("quiz/retest", {id});
         retest = true;
         index = position();
-        render();
+        render(true);
       }, true),
-        button("重新查看解析", () => { index = 0; render(); }));
+        button("重新查看解析", () => { index = 0; render(true); }));
+      if (!data.retest?.items.some(item => !item.retired && item.selected == null)) actions(panel,
+        button("生成变式题", async () => {
+          data = await api("quiz/variant", {id});
+          retest = true;
+          index = position();
+          render(true);
+        }));
     } else {
       const item = items[index];
       const {selected} = item;
@@ -345,7 +432,7 @@ async function openQuiz(id, title, initial, back = () => openInquiry(id), {omitE
           try {
             data = await api("quiz/submit", {id, index, option: choice, ...(retest && {retest_id: data.retest.id})});
           } finally {
-            if (panel.isConnected) render();
+            if (panel.isConnected) render(true);
           }
         });
         optionButton.disabled = selected != null || Boolean(item.retired);
@@ -359,9 +446,9 @@ async function openQuiz(id, title, initial, back = () => openInquiry(id), {omitE
         panel.append(node("h3", label), inquiryText(item["explanation_" + studyLocale], "lesson-copy"));
         if (item.retired && selected != null) panel.append(node("p", translate("原作答") + " · " + item["options_" + studyLocale][selected]));
         actions(panel, button(index === items.length - 1 ? "查看结果" : "下一题",
-          () => { index += 1; render(); }, true));
+          () => { index += 1; render(true); }, true));
       }
-      if (index > 0) actions(panel, button("上一步", () => { index -= 1; render(); }));
+      if (index > 0) actions(panel, button("上一步", () => { index -= 1; render(true); }));
     }
     if (retest) actions(panel, button("查看首次作答", () => {
       retest = false;
@@ -383,31 +470,53 @@ async function openQuiz(id, title, initial, back = () => openInquiry(id), {omitE
       if (state.sessionKey) sessionStorage.removeItem(state.sessionKey + ":quiz");
       return back();
     }));
+    if (focus) {
+      const target = panel.querySelector("h3, .exercise-prompt");
+      const feedback = panel.querySelector("h3");
+      if (feedback || target) {
+        (feedback || target).tabIndex = -1;
+        (feedback || target).focus();
+      }
+    }
   }
   localeRendered = {panel, render};
   render();
   focusLearningResult();
 }
 
-function videoSearch(topic) {
+function videoSearch() {
   const section = node("section");
-  section.append(node("h3", "按当前主题查找视频"), node("p", topic),
-    node("p", "播放平台会按关键词显示最新结果。", "line-note"));
-  const query = encodeURIComponent(topic.slice(0, 100));
+  section.append(node("h3", "按当前主题查找视频"),
+    node("p", "输入准备发送给视频平台的关键词。请勿包含姓名、编号或私有资料。", "line-note"));
+  const field = input("视频搜索关键词", section, control => { control.maxLength = 100; });
+  const preview = node("p", "", "line-note");
+  const links = node("div", "", "button-row");
+  section.append(preview, links);
   for (const [text, url] of [["打开 YouTube 搜索", "https://www.youtube.com/results?search_query="],
                              ["打开 Bilibili 搜索", "https://search.bilibili.com/all?keyword="]]) {
     const link = node("a", text, "video-source");
-    link.href = url + query;
     link.target = "_blank";
     link.rel = "noopener noreferrer";
-    section.append(link);
+    link.dataset.provider = url;
+    links.append(link);
   }
+  const update = () => {
+    const query = field.value.trim();
+    preview.textContent = query ? translate("即将发送") + " · " + query : "";
+    links.hidden = !query;
+    for (const link of links.children) {
+      if (query) link.href = link.dataset.provider + encodeURIComponent(query);
+      else link.removeAttribute("href");
+    }
+  };
+  field.addEventListener("input", update);
+  update();
   return section;
 }
 
-function relatedVideos(topic, back) {
+function relatedVideos(back) {
   show("相关视频");
-  result.append(videoSearch(topic));
+  result.append(videoSearch());
   actions(result, button("返回记录", back));
   focusLearningResult();
 }

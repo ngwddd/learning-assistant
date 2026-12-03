@@ -4,6 +4,10 @@
 
 Sign in with an existing password, or select activation if you were issued a legacy workspace token or activation code. The initial activation window is 72 hours. Contact the maintainer for access or a password reset.
 
+新密码至少 8 个字符。系统拒绝常见弱密码。首页文本草稿与课内作答可在同一个标签页、重新登录同一个账号后继续，正式退出会清理草稿，上传文件刷新后需要重新选择。
+
+New passwords require at least eight characters and cannot be a common weak password. Text drafts can resume when you sign back into the same account in the same tab. Signing out clears drafts. Select uploaded files again after a reload.
+
 | 独立账号数据 / Identity data | 内容 / Contents |
 | --- | --- |
 | `users`, `workspace_bindings` | PBKDF2 passwords and fixed workspace bindings. 用户状态、密码哈希与固定工作区。 |
