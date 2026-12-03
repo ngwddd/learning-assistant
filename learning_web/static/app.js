@@ -154,14 +154,17 @@ async function recent() {
   return data;
 }
 
-async function answer(question, context = {}) {
+async function answer(question, context = {}, materials = []) {
   if (!question) throw new Error("请输入想了解的问题");
-  const data = await api("knowledge/answer", {question, ...context, bilingual: true, with_practice: context.mode === "answer"});
-  drawInquiry(question, data.answer, data.knowledge_id, data.followups, context, data);
+  const request = {question, ...context, bilingual: true, with_practice: context.mode === "answer"};
+  if (materials.length) request.materials = materialPayload(materials);
+  const data = await api("knowledge/answer", request);
+  drawInquiry(question, data.answer, data.knowledge_id, data.followups, context,
+    {...data, used_materials: Boolean(materials.length)}, materials);
   await recent();
 }
 
-function drawInquiry(question, response, knowledgeId, followups = [], context = {}, reading = {}) {
+function drawInquiry(question, response, knowledgeId, followups = [], context = {}, reading = {}, materials = []) {
   const title = reading.title?.trim() || shortInquiryTitle(question);
   show(title);
   const original = node("details", "", "secondary-tools");
@@ -178,23 +181,36 @@ function drawInquiry(question, response, knowledgeId, followups = [], context = 
   const isExplore = context.mode === "explore";
   const notes = node("details", "", "secondary-tools");
   notes.append(node("summary", "继续追问"));
-  const next = {parent_id: knowledgeId, mode: isExplore ? "explore" : "answer",
-    ...(context.materials && {materials: context.materials})};
+  const next = {parent_id: knowledgeId, mode: isExplore ? "explore" : "answer"};
+  const omittedSource = reading.used_materials && !materials.length;
+  if (omittedSource) next.omit_parent_answer = true;
+  const sources = node("div");
+  const refreshSources = () => {
+    sources.replaceChildren(materialSelection(materials, index => {
+      materials = materials.filter((_, i) => i !== index);
+      next.omit_parent_answer = true;
+      refreshSources();
+    }));
+    if (next.omit_parent_answer) sources.append(node("p", "追问将沿用原问题，略去上一条回答。", "line-note"));
+    if (materials.length) actions(sources, button("带上资料开始新问题", () => showHome(materials)));
+  };
+  refreshSources();
+  result.append(sources);
   const follow = input("你在哪一步卡住了？", notes, field => {field.rows = 2;}, "textarea");
-  actions(notes, button("提交追问", () => answer(follow.value.trim(), next), true));
+  actions(notes, button("提交追问", () => answer(follow.value.trim(), next, materials), true));
   if (isExplore && followups.length) {
     const branches = section("继续探索");
-    actions(branches, ...followups.slice(0, 3).map(item => button(item, () => answer(item, next))));
+    actions(branches, ...followups.slice(0, 3).map(item => button(item, () => answer(item, next, materials))));
     result.append(branches);
   }
-  actions(result, button("生成学习路径", () => newCourse(question, knowledgeId), true));
+  actions(result, button("生成学习路径", () => newCourse(question, next.omit_parent_answer ? undefined : knowledgeId, materials), true));
   const more = node("details", "", "secondary-tools");
   more.append(node("summary", "复习与资料"));
   actions(more, button("专项复习", () => openQuiz(knowledgeId, inquiryTitle(question))),
     button("相关视频", () => relatedVideos(inquiryTitle(question), () => openInquiry(knowledgeId))));
   if (!response.includes("<<EN>>")) actions(more, button("翻译已保存的讲解", async () => {
     const localized = await api("network/translate", {id: knowledgeId});
-    drawInquiry(question, localized.answer, knowledgeId, followups, context, reading);
+    drawInquiry(question, localized.answer, knowledgeId, followups, context, reading, materials);
   }));
   result.append(notes, more);
 }
@@ -211,7 +227,7 @@ async function workspaceKey(key) {
   return namespace + ":" + key;
 }
 
-async function newCourse(goal, knowledgeId) {
+async function newCourse(goal, knowledgeId, materials = []) {
   if (!state.token) return api("goals/open", {raw_goal: goal});
   const storage = await workspaceKey("course");
   let job = JSON.parse(sessionStorage.getItem(storage) || "null");
@@ -219,7 +235,7 @@ async function newCourse(goal, knowledgeId) {
   if (!job) {
     const {pending_course: existing} = await api("workspace/recent");
     if (existing) return showPendingJob({goal: existing.title, sessionId: existing.id}, storage);
-    job = {id: crypto.randomUUID(), goal, knowledgeId, materials: currentMaterials(), revision: 0};
+    job = {id: crypto.randomUUID(), goal, knowledgeId, materials: materialPayload(materials), revision: 0};
     sessionStorage.setItem(storage, JSON.stringify(job));
   }
   await resumeJob(job, storage);
@@ -331,7 +347,7 @@ function showPendingJob(job, storage) {
 
 async function draftCourse(sid, workflow = null) {
   const {job, storage} = workflow || {};
-  const prepared = job ? job.materials : currentMaterials();
+  const prepared = job?.materials;
   const materials = Array.isArray(prepared) ? prepared : (prepared ? [prepared] : []);
   const request = {session_id: sid, method_execution: true, ...(materials.length ? {materials} : {}),
     ...(job?.subjects?.length ? {subjects: job.subjects} : {}),
@@ -387,18 +403,17 @@ document.querySelectorAll("[data-mode]").forEach(control => control.addEventList
   $("#mode-choice").open = false;
 }));
 
-async function runEntry(mode, content) {
-  const materials = currentMaterials();
+async function runEntry(mode, content, materials = currentMaterials()) {
   if (mode === "learn") {
-    await newCourse(content);
+    await newCourse(content, undefined, materials);
   } else if (mode === "memory") {
     const data = await api("knowledge/answer", {question: content, mode: "memory", bilingual: true,
-      ...(materials.length ? {materials} : {})});
-    drawInquiry(content, data.answer, data.knowledge_id, [], {mode: "answer"});
+      ...(materials.length ? {materials: materialPayload(materials)} : {})});
+    drawInquiry(content, data.answer, data.knowledge_id, [], {mode: "answer"}, {}, materials);
     await recent();
     await openQuiz(data.knowledge_id, inquiryTitle(content));
   } else {
-    await answer(content, {mode, ...(materials.length ? {materials} : {})});
+    await answer(content, {mode}, materials);
   }
   focusLearningResult();
 }
@@ -407,6 +422,7 @@ $("#entry").addEventListener("submit", event => {
   event.preventDefault();
   const content = $("#question").value.trim();
   if (!content) return;
+  const materials = currentMaterials();
   perform(async () => {
     const mode = state.mode === "auto" ? (await api("knowledge/intent", {question: content})).mode : state.mode;
     if (mode === "ambiguous") {
@@ -419,11 +435,11 @@ $("#entry").addEventListener("submit", event => {
       show("选择这次学习方式");
       result.append(node("p", "建议方式 · " + modes[suggestion][0]));
       actions(result, ...["answer", "explore", "learn", "memory"].map(option =>
-        button(modes[option][0] + " · " + modes[option][2], () => runEntry(option, content), option === suggestion)));
+        button(modes[option][0] + " · " + modes[option][2], () => runEntry(option, content, materials), option === suggestion)));
       focusLearningResult();
       return;
     }
-    await runEntry(mode, content);
+    await runEntry(mode, content, materials);
   }, $("#go"));
 });
 $("#connect").addEventListener("click", () => $("#access-dialog").showModal());
@@ -453,10 +469,16 @@ $("#access-form").addEventListener("submit", event => {
   $("#access-dialog").close();
   perform(restoreWorkspace);
 });
-$("#home").addEventListener("click", () => {
+function showHome(materials = []) {
   $("#settings-menu").open = false;
+  result.replaceChildren();
+  $("#learning-points").replaceChildren();
+  $("#question").value = "";
+  $("#material-row").open = false;
+  clearIntake(materials);
   studyPage("home");
-});
+}
+$("#home").addEventListener("click", () => showHome());
 $("#history-page").addEventListener("click", () => perform(async () => { await recent(); studyPage("history"); }));
 $("#refresh").addEventListener("click", () => perform(recent, $("#refresh")));
 $("#usage").addEventListener("click", () => perform(async () => {
@@ -474,7 +496,8 @@ async function restoreWorkspace() {
     sessionStorage.setItem(state.sessionKey, state.session);
     return examDesk(state.session, assessment.paper.node_code, assessment);
   }
-  await restoreMaterials();
+  // Older releases restored temporary excerpts into unrelated questions.
+  sessionStorage.removeItem(await workspaceKey("material-intake"));
   const history = await recent();
   const storage = await workspaceKey("course");
   const job = JSON.parse(sessionStorage.getItem(storage) || "null");

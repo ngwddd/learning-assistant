@@ -70,7 +70,7 @@ class TeachingPolicyTests(TestCase):
         self.assertIn("不受信任的数据", brief)
         self.assertIn("JSON Schema", brief)
         self.assertNotEqual(full_meta["prompt_hash"], brief_meta["prompt_hash"])
-        self.assertEqual(brief_meta["task_prompt_version"], "0.3.7")
+        self.assertEqual(brief_meta["task_prompt_version"], "0.3.8")
 
     def test_required_grading_checks_override_optimistic_or_strict_verdicts(self):
         mandatory = {"criterion": "Describe a row", "required": True, "status": "correct",

@@ -102,12 +102,19 @@ def verify(browser, width):
 class AuditModel(WebModel):
     generations = 0
 
+    def __init__(self):
+        super().__init__()
+        self.inquiries = []
+
     def generate(self, task, instructions, context, schema, **kwargs):
         if task == "knowledge_answer":
+            self.inquiries.append(context)
             kwargs["on_request"]()
             return Generation({
                 "title": "导线的磁力", "followups": [],
-                "answer": "# 夹角\nF = BIL sinθ。方向只在力非零时讨论。\n<<EN>>\n# Angle\nF = BIL sinθ.",
+                "answer": "# 夹角\nF = BIL sinθ。方向只在力非零时讨论。"
+                          + " ".join(context.get("learner_materials", []))
+                          + "\n<<EN>>\n# Angle\nF = BIL sinθ.",
                 "inquiry_practice": {
                     "prompt_zh": "磁场与导线夹角改为 30°，计算力。", "prompt_en": "Change the wire-field angle to 30°.",
                     "solution_zh": "参考值 0.2 N。", "solution_en": "The worked value is 0.2 N.",
@@ -138,7 +145,7 @@ def verify_draft_flow(browser):
             solution = page.get_by_text("参考值 0.2 N。", exact=True)
             assert solution.is_hidden()
             page.locator("#result textarea").first.fill("0.2 N")
-            page.get_by_role("button", name="核对我的答案").click()
+            page.get_by_role("button", name="查看参考解析").click()
             solution.wait_for()
             page.get_by_role("button", name="生成学习路径").click()
             page.get_by_text("模拟一次生成失败", exact=True).wait_for()
@@ -172,6 +179,83 @@ def verify_draft_flow(browser):
     print("Browser draft retry, resume, cancel and publication passed.", flush=True)
 
 
+def verify_material_scope(browser):
+    model = AuditModel()
+    with TemporaryDirectory() as root, make_server(("127.0.0.1", 0), root,
+                                                   {"alpha": "a" * 40}, provider=model) as server:
+        thread = Thread(target=server.serve_forever, kwargs={"poll_interval": .02})
+        thread.start()
+        context = browser.new_context(viewport={"width": 390, "height": 840}, is_mobile=True, has_touch=True)
+        context.add_init_script("sessionStorage.setItem('study-access', 'a'.repeat(40))")
+        page = context.new_page()
+        url = f"http://127.0.0.1:{server.server_port}/"
+        marker = "MATERIAL_SCOPE_A_5394"
+        filename = "observation.txt"
+
+        def stage():
+            page.locator("#material-row summary").click()
+            page.locator("#materials").fill("Pasted excerpt 8453")
+            page.locator("#material-files").set_input_files(
+                {"name": filename, "mimeType": "text/plain", "buffer": marker.encode()})
+            page.locator("#intake-materials").get_by_text(filename).wait_for()
+
+        def submit(question):
+            page.locator("#question").fill(question)
+            page.locator("#go").click()
+            page.get_by_role("heading", name="导线的磁力").wait_for()
+
+        def follow(question):
+            page.locator("#result summary").get_by_text("继续追问").click()
+            page.get_by_role("textbox", name="你在哪一步卡住了？").fill(question)
+            with page.expect_response(lambda response: response.url.endswith("/knowledge/answer")) as response:
+                page.get_by_role("button", name="提交追问").click()
+            assert response.value.ok
+            page.get_by_text(question, exact=True).wait_for(state="attached")
+
+        try:
+            page.goto(url)
+            page.get_by_text("学习方式", exact=True).click()
+            page.locator("[data-mode=answer]").click()
+            stage()
+            page.get_by_role("button", name="保存到资料库", exact=True).click()
+            page.get_by_role("button", name="已保存", exact=True).wait_for()
+            submit("问题一")
+            assert model.inquiries[-1]["learner_materials"] == ["Pasted excerpt 8453", marker]
+            page.locator("#result .current-materials").get_by_text(filename).wait_for()
+            follow("原题追问")
+            assert marker in model.inquiries[-1]["learner_materials"]
+            page.get_by_role("button", name="带上资料开始新问题").click()
+            page.locator("#intake-materials").get_by_text(filename).wait_for()
+            submit("显式沿用")
+            assert marker in model.inquiries[-1]["learner_materials"]
+            page.get_by_role("button", name="移除 " + filename).click()
+            follow("移除后追问")
+            assert marker not in str(model.inquiries[-1])
+            page.locator("#home").click()
+            assert page.locator("#intake-materials .current-materials").is_hidden()
+            submit("无关新题")
+            assert "learner_materials" not in model.inquiries[-1] and "parent" not in model.inquiries[-1]
+            page.locator("#history-page").click()
+            page.locator("#recent .history-row").filter(has_text="导线的磁力").last.locator("button").first.click()
+            page.get_by_role("heading", name="导线的磁力").wait_for()
+            assert page.locator("#result .current-materials").is_hidden()
+            page.locator("#home").click()
+            stage()
+            page.reload()
+            assert page.locator("#intake-materials .current-materials").is_hidden()
+            assert page.locator("#materials").input_value() == ""
+            other = context.new_page()
+            other.goto(url)
+            assert other.locator("#intake-materials .current-materials").is_hidden()
+            materials = page.evaluate("api('library/list')")
+            assert [item["title"] for item in materials["items"]] == [filename]
+        finally:
+            context.close()
+            server.shutdown()
+            thread.join()
+    print("Browser verified attachment scope in the actual model payload, history, reload and new tab.", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--channel")
@@ -180,6 +264,7 @@ def main():
         for width in (390, 1024, 1440):
             verify(browser, width)
         verify_draft_flow(browser)
+        verify_material_scope(browser)
 
 
 if __name__ == "__main__":

@@ -1,35 +1,63 @@
 "use strict";
 
 let stagedMaterials = [];
+let intakeRevision = 0;
 let speechSession;
 const DICTATION_MS = 60_000;
 
 function currentMaterials() {
   const inline = $("#materials").value.trim();
-  return [inline, ...stagedMaterials.map(item => item.content)].filter(Boolean);
+  return [...(inline ? [{content: inline}] : []), ...stagedMaterials];
 }
 
-function clearIntake() {
-  stagedMaterials = [];
+function materialPayload(materials) {
+  return materials.map(item => item.content);
+}
+
+function materialSelection(materials, remove) {
+  const panel = node("div", "", "current-materials");
+  panel.hidden = !materials.length;
+  if (!materials.length) return panel;
+  panel.append(node("strong", "本次发送的资料"));
+  const list = node("ul", "", "material-chips");
+  materials.forEach((item, index) => {
+    const row = node("li");
+    row.append(node("span", item.filename || "粘贴摘录"));
+    const control = button("移除", () => remove(index));
+    control.dataset.studyAria = "移除";
+    if (item.filename) control.dataset.ariaSubject = item.filename;
+    else control.dataset.ariaSubjectLabel = "粘贴摘录";
+    control.setAttribute("aria-label", translate("移除") + " " + (item.filename || translate("粘贴摘录")));
+    row.append(control);
+    list.append(row);
+  });
+  panel.append(list);
+  return panel;
+}
+
+function showIntakeMaterials() {
+  const current = currentMaterials();
+  $("#intake-materials").replaceChildren(materialSelection(current, index => {
+    const item = current[index];
+    if (!item.filename) $("#materials").value = "";
+    else stagedMaterials = stagedMaterials.filter(file => file.id !== item.id);
+    renderStagedMaterials();
+  }));
+}
+
+function clearIntake(materials = []) {
+  intakeRevision += 1;
+  stagedMaterials = materials.filter(item => item.filename).map(item => ({...item}));
+  $("#materials").value = materials.find(item => !item.filename)?.content || "";
+  $("#material-files").value = "";
   stopVoiceSession();
-  labelText($("#voice-input"), "开始听写");
-  if (!$("#voice-input").hidden) $("#voice-status").textContent = "";
+  $("#voice-status").textContent = "";
   $("#material-status").textContent = "";
   renderStagedMaterials();
 }
 
-async function stashMaterials() {
-  const key = await workspaceKey("material-intake");
-  sessionStorage.setItem(key, JSON.stringify(stagedMaterials));
-}
-
-async function restoreMaterials() {
-  const key = await workspaceKey("material-intake");
-  stagedMaterials = JSON.parse(sessionStorage.getItem(key) || "[]");
-  renderStagedMaterials();
-}
-
 function renderStagedMaterials() {
+  showIntakeMaterials();
   const list = $("#material-draft");
   list.replaceChildren();
   for (const item of stagedMaterials) {
@@ -42,15 +70,10 @@ function renderStagedMaterials() {
     const save = button(item.saved ? "已保存" : "保存到资料库", async () => {
       await api("library/save", {title: item.filename, content: item.content}, undefined, item.id + "-save");
       item.saved = true;
-      await stashMaterials();
-      renderStagedMaterials();
+      if (stagedMaterials.includes(item)) renderStagedMaterials();
     });
     save.disabled = Boolean(item.saved);
-    actions(row, save, button("移除", async () => {
-      stagedMaterials = stagedMaterials.filter(file => file.id !== item.id);
-      await stashMaterials();
-      renderStagedMaterials();
-    }));
+    actions(row, save);
     list.append(row);
   }
 }
@@ -68,8 +91,11 @@ async function stageFiles(files) {
   if (!files.length) return;
   if (!state.token) throw new Error("请先连接工作区再添加文件");
   const {workspace} = state;
+  const revision = intakeRevision;
+  const isCurrent = () => revision === intakeRevision && !workspace.signal.aborted;
   const feedback = $("#material-status"), messages = [];
   for (const file of files) {
+    if (!isCurrent()) return;
     if (stagedMaterials.length >= 3) {
       messages.push("暂存区最多保留 3 份资料。");
       break;
@@ -79,14 +105,14 @@ async function stageFiles(files) {
       if (!file.size || file.size > 1048576) throw new Error("文件应为 1 字节至 1 MB");
       if (Array.from(file.name).length > 120) throw new Error("文件名最多 120 个字符");
       const data = await readUpload(file);
-      workspace.signal.throwIfAborted();
+      if (!isCurrent()) return;
       const excerpt = await api("library/extract", {filename: file.name, data});
+      if (!isCurrent()) return;
       if (stagedMaterials.length >= 3) throw new Error("暂存区已满");
       stagedMaterials.push({id: crypto.randomUUID(), filename: file.name, ...excerpt});
-      await stashMaterials();
       renderStagedMaterials();
     } catch (error) {
-      workspace.signal.throwIfAborted();
+      if (!isCurrent()) return;
       messages.push(file.name + " · " + error.message);
     }
   }
@@ -209,6 +235,7 @@ function bindVoice(field, control, feedback, language) {
 
 document.addEventListener("DOMContentLoaded", () => {
   setupVoice();
+  $("#materials").addEventListener("input", showIntakeMaterials);
   const drop = $("#material-drop"), picker = $("#material-files"), choose = $("#choose-material");
   choose.addEventListener("click", () => picker.click());
   picker.addEventListener("change", () => {

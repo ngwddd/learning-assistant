@@ -257,7 +257,9 @@ def prepare_model(app, route, args):
         with app.store() as store:
             if parent_id:
                 parent = knowledge.get(store.main, parent_id)
-                context["parent"] = {"question": parent["question"], "previous_model_answer": parent["answer"].partition("<<EN>>")[0].rstrip()[:1800]}
+                context["parent"] = {"question": parent["question"]}
+                if not args.get("omit_parent_answer"):
+                    context["parent"]["previous_model_answer"] = parent["answer"].partition("<<EN>>")[0].rstrip()[:1800]
                 parent_digest = knowledge.content_digest([parent["question"], parent["answer"]])
             basis = knowledge.memory_basis(store.main, memory_id) if memory_id else None
             if basis:
@@ -285,7 +287,7 @@ def prepare_model(app, route, args):
                                      basis=basis, relation=relation,
                                      generation={"run_id": usage["run_id"], "provider": app.provider.name,
                                                  "model": app.provider.model, "prompt_version": prompts.VERSION,
-                                                 "parent_digest": parent_digest, "mode": mode,
+                                                 "parent_digest": parent_digest, "mode": mode, "used_materials": bool(args.get("materials")),
                                                  "followups": answer["followups"],
                                                  **{key: answer[key] for key in ("title", "inquiry_practice") if key in answer}})
             return {**answer, "knowledge_id": ident, "source_status": "unverified", "usage": usage}
