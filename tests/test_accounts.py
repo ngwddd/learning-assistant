@@ -82,7 +82,7 @@ class AccountTests(TestCase):
     def setUp(self):
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        self.root = Path(folder.name)
+        self.root = Path(folder.name).resolve()
         self.registry = WorkspaceRegistry(self.root / "workspaces")
         self.db = AuthStore(auth_path(self.registry.root))
         self.db.initialize()

@@ -308,7 +308,7 @@ def verify_material_scope(browser):
 
 def verify_account_ui(browser):
     with TemporaryDirectory() as folder:
-        registry = WorkspaceRegistry(Path(folder) / "workspaces")
+        registry = WorkspaceRegistry(Path(folder).resolve() / "workspaces")
         registry.provision("Student")
         db = AuthStore(auth_path(registry.root))
         db.initialize()
