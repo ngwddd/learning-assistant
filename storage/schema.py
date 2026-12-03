@@ -216,12 +216,18 @@ CREATE TABLE IF NOT EXISTS web_quiz (
 CREATE INDEX IF NOT EXISTS idx_web_quiz_lesson ON web_quiz(session_id,node_code,lesson_digest);
 CREATE TABLE IF NOT EXISTS web_quiz_retest (
  id TEXT PRIMARY KEY, note_id TEXT NOT NULL REFERENCES web_quiz(note_id),
- items TEXT NOT NULL, answers TEXT NOT NULL DEFAULT '{}', created_at TEXT
+ items TEXT NOT NULL, answers TEXT NOT NULL DEFAULT '{}', created_at TEXT,
+ kind TEXT NOT NULL DEFAULT 'repeat' CHECK(kind IN ('repeat','variant'))
 );
 CREATE INDEX IF NOT EXISTS idx_web_quiz_retest_note ON web_quiz_retest(note_id);
 CREATE TABLE IF NOT EXISTS quiz_erratum(
  fingerprint TEXT PRIMARY KEY, note_id TEXT NOT NULL REFERENCES web_quiz(note_id),
  item_index INTEGER NOT NULL CHECK(item_index>=0), reason TEXT NOT NULL, replacement TEXT NOT NULL, created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS quiz_erratum_history(
+ fingerprint TEXT NOT NULL REFERENCES quiz_erratum(fingerprint), version INTEGER NOT NULL CHECK(version>0),
+ reason TEXT NOT NULL, replacement TEXT NOT NULL, created_at TEXT NOT NULL,
+ PRIMARY KEY(fingerprint,version)
 );
 CREATE TABLE IF NOT EXISTS web_model_run (
     id TEXT PRIMARY KEY, task TEXT NOT NULL, provider TEXT NOT NULL,
@@ -318,6 +324,9 @@ def migrate_main(conn):
                               ("course_diagnostic", "source_digest"), ("web_quiz_retest", "created_at")):
             if column not in {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}:
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
+        if "kind" not in {row[1] for row in conn.execute("PRAGMA table_info(web_quiz_retest)")}:
+            conn.execute("ALTER TABLE web_quiz_retest ADD COLUMN kind TEXT NOT NULL DEFAULT 'repeat' "
+                         "CHECK(kind IN ('repeat','variant'))")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_memory_lesson ON memory_item("
                      "json_extract(source,'$.path_id'),json_extract(source,'$.node_code'))")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_memory_material ON memory_item("

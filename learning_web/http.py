@@ -154,6 +154,19 @@ def make_server(address, root, credentials, *, provider=None, origins=(), call_l
     request_budget = {}
     verified_logins = {}
     cache_key = os.urandom(32)
+    storage_probe = {"expires": 0.0, "ok": False}
+    storage_probe_lock = Lock()
+
+    def deployment_ready():
+        if not auth:
+            return ready(workspaces.values())
+        if not auth.store.ready():
+            return False
+        with storage_probe_lock:
+            if monotonic() >= storage_probe["expires"]:
+                storage_probe["ok"] = registry.ready(auth.workspaces())
+                storage_probe["expires"] = monotonic() + 10
+            return storage_probe["ok"]
 
     def take_request(app, rate):
         if not rate:
@@ -281,7 +294,7 @@ def make_server(address, root, credentials, *, provider=None, origins=(), call_l
                 return self._response(200, {"ok": True})
             if path == "/readyz":
                 try:
-                    ok = auth.store.ready() and registry.ready(auth.workspaces()) if auth else ready(workspaces.values())
+                    ok = deployment_ready()
                 except (sqlite3.Error, OSError):
                     ok = False
                 return self._response(200 if ok else 503, {"ok": ok})
@@ -321,7 +334,7 @@ def make_server(address, root, credentials, *, provider=None, origins=(), call_l
                 return self._asset(_ASSETS[path])
             if path not in PUBLIC_PAGES and path not in _ASSETS and path not in {"/app", "/versionz", "/v1/auth/session"}:
                 return self._response(404, {"code": "E_NOTFOUND"})
-            if not take_request(None, preauth_per_minute):
+            if not take_request(("public-account-get",), preauth_per_minute):
                 return self._response(429, {"code": "E_RATE_LIMIT", "retry_after_s": 1})
             try:
                 session = None if account.mixed_identity(self) else account.session(self, touch=False)
@@ -392,7 +405,10 @@ def make_server(address, root, credentials, *, provider=None, origins=(), call_l
             origin = self.headers.get("Origin")
             if origin and not self._origin_allowed(origin):
                 return self._reject_post(403, "E_ORIGIN")
-            if not take_request(None, preauth_per_minute):
+            login_path = account and path in ("/v1/auth/login", "/v1/auth/activate")
+            budget = ("public-auth",) if login_path else None
+            limit = min(preauth_per_minute, 120) if login_path else preauth_per_minute
+            if not take_request(budget, limit):
                 return self._reject_post(429, "E_RATE_LIMIT", retry_after_s=max(1, (60 + preauth_per_minute - 1) // preauth_per_minute))
             if account:
                 if path in AUTH_FIELDS:

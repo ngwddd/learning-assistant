@@ -204,13 +204,32 @@ function planEditor(host, send, options = [], context) {
   const firstDay = input("首个任务日期", host, field => {field.type = "date";});
   const lines = input("每天的实践任务（每行一项）", host, field => {field.rows = 4;}, "textarea");
   const minutes = input("每项预计分钟", host, field => {field.type = "number"; field.min = "1"; field.value = "15";});
-  const rest = input("休息与停止条件", host, field => {field.value = "根据实际状态安排休息，必要时取消";});
+  const rest = input("休息与停止条件", host, field => {field.value = translate("根据实际状态安排休息，必要时取消");});
+  const preview = node("section");
   if (context) actions(host, button("生成候选待办", async () => {
-    const draft = await api("practice/suggest", {...context(), goal: goal.value, count: 5});
-    lines.value = draft.tasks.join("\n");
+    if (!goal.value.trim()) { goal.focus(); throw new Error("请填写周期目标"); }
+    const scope = context();
+    if (!scope.domain.trim()) throw new Error("请填写实践领域");
+    const draft = await api("practice/suggest", {...scope, goal: goal.value.trim(), count: 5, language: studyLocale});
+    preview.replaceChildren(node("h3", "候选待办"));
+    const list = node("ol");
+    for (const title of draft.tasks) list.append(node("li", translate(title)));
+    preview.append(list);
+    actions(preview, button("采用候选待办", () => {
+      lines.value = draft.tasks.map(translate).join("\n");
+      preview.replaceChildren();
+      lines.focus();
+    }), button("取消", () => preview.replaceChildren()));
   }));
+  host.append(preview);
   const replacement = options.map(task => [task, input("替换「" + task.title + "」", host, field => {field.type = "checkbox";})]);
   actions(host, button("保存计划", async () => {
+    if (!goal.value.trim()) { goal.focus(); throw new Error("请填写周期目标"); }
+    if (!Number.isInteger(Number(minutes.value)) || Number(minutes.value) < 1) {
+      minutes.focus();
+      throw new Error("每项至少 1 分钟");
+    }
+    if (!lines.value.trim()) { lines.focus(); throw new Error("请填写至少一项实践任务"); }
     if (!firstDay.value) throw new Error("请选择首个任务日期");
     const tasks = lines.value.split("\n").map(line => line.trim()).filter(Boolean).map((line, index) => {
       const due = new Date(firstDay.value + "T09:00:00");

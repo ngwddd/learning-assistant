@@ -109,11 +109,15 @@ def save_material(db, args):
     ident = args.get("id")
     digest = content_digest(args["content"])
     if ident:
-        row = db.execute("SELECT revision,archived FROM learner_material WHERE id=?", (ident,)).fetchone()
+        row = db.execute("SELECT m.revision,m.archived,m.title,c.content FROM learner_material m "
+                         "JOIN learner_material_content c ON c.material_id=m.id AND c.revision=m.revision "
+                         "WHERE m.id=?", (ident,)).fetchone()
         if not row:
             raise ToolError("E_NOTFOUND", "资料不存在")
         if row["archived"] or row["revision"] != args.get("base_revision"):
             raise ToolError("E_CONFLICT", "资料已归档或版本已更改，请重新打开")
+        if (row["title"], row["content"]) == (args["title"], args["content"]):
+            return {"id": ident, "revision": row["revision"], "digest": digest}
         revision = row["revision"] + 1
         db.execute("UPDATE learner_material SET title=?,revision=? WHERE id=?", (args["title"], revision, ident))
     else:

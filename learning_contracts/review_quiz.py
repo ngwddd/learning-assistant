@@ -39,8 +39,8 @@ def _text(value):
     return isinstance(value, str) and 0 < len(value) <= 800 and bool(value.strip())
 
 
-def validate_quiz(items, answers, *, legacy=True):
-    if not isinstance(items, list) or len(items) not in (3, 4) or not isinstance(answers, dict):
+def validate_quiz(items, answers, *, legacy=True, sizes=(1, 3, 4)):
+    if not isinstance(items, list) or len(items) not in sizes or not isinstance(answers, dict):
         raise ValueError("复习题组或答卷结构无效")
     prompts = {"zh": set(), "en": set()}
     for item in items:

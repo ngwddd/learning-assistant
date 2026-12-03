@@ -17,8 +17,17 @@ ROUNDS = 600_000
 USER = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9_.-]{1,30})[A-Za-z0-9]\Z")
 WORKSPACE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9_-]{0,62})\Z")
 SECRET = re.compile(r"[A-Za-z0-9_-]{43}\Z")
-WEAK = {"passwordpassword", "password12345678", "123456789012345", "qwertyuiopasdfgh",
-        "letmeinletmeinletmein", "iloveyouiloveyou", "administrator123"}
+MIN_PASSWORD_LENGTH = 8
+WEAK = frozenset("""
+    12345678 123456789 1234567890 123456789012345 0123456789 87654321 987654321
+    password password1 password123 password12345678 passwordpassword passw0rd p@ssword
+    qwerty123 qwerty1234 qwertyui qwertyuiop qwertyuiopasdfgh qwer1234 qwerty12
+    abc12345 abcd1234 1234abcd 1q2w3e4r 1qaz2wsx asdf1234 zxcvbnm1 11223344
+    letmein1 letmein123 letmeinletmeinletmein iloveyou iloveyou1 iloveyouiloveyou
+    administrator123 admin123 admin1234 adminadmin changeme changeme123
+    welcome1 welcome123 sunshine football baseball princess trustno1
+    dragon123 monkey123 computer computer1 internet 15935728 147258369 12344321
+""".split())
 PUBLIC_FIELDS = "id username status must_change_password created_at last_login_at workspace_key quota_policy"
 
 
@@ -51,13 +60,13 @@ def _password_bytes(password):
 def _strong(password, key):
     _password_bytes(password)
     value = password.strip().casefold()
-    return (len(password) >= 15 and len(value) >= 8 and value not in WEAK
+    return (len(value) >= MIN_PASSWORD_LENGTH and value not in WEAK
             and value != key and len(set(value)) >= 4 and not (key * 6).startswith(value))
 
 
 def new_password(password, key):
     if not _strong(password, key):
-        raise ValueError("请使用至少 15 个字符且不易猜测的新密码，可以使用长短语或密码管理器")
+        raise ValueError(f"请使用至少 {MIN_PASSWORD_LENGTH} 个字符且不易猜测的新密码")
     salt = bytes.fromhex(token_hex(16))
     raw = _password_bytes(password)
     return f"pbkdf2_sha256${ROUNDS}${salt.hex()}${pbkdf2_hmac('sha256', raw, salt, ROUNDS).hex()}"
@@ -99,7 +108,8 @@ class AuthService:
         if not 60 <= idle <= lifetime <= 86400:
             raise ValueError("Invalid authentication session expiration")
         self.store, self.idle, self.lifetime, self.clock = store, idle, lifetime, clock
-        self.slots = BoundedSemaphore(4)
+        self.public_slots = BoundedSemaphore(3)
+        self.account_slot = BoundedSemaphore(1)
         self.dummy = "pbkdf2_sha256$600000$" + token_hex(16) + "$" + token_hex(32)
         with store.connect(write=True) as db:
             db.execute("INSERT OR IGNORE INTO auth_settings VALUES ('csrf',?)", (token_hex(32),))
@@ -108,27 +118,28 @@ class AuthService:
     def _csrf(self, token):
         return hmac_digest(self.secret, token.encode("ascii"), "sha256").hex()
 
-    def _throttle(self, key):
+    def _throttle(self, key, *, authenticated):
         now = int(self.clock())
         with self.store.connect(write=True) as db:
             db.execute("DELETE FROM auth_throttle WHERE until<=?", (now,))
-            global_key = "!global"
+            global_key = "!account-action" if authenticated else "!global"
             counts = {row["key"]: row for row in db.execute("SELECT * FROM auth_throttle WHERE key IN (?,?)", (key, global_key))}
-            for ident, limit in ((global_key, 90), (key, 5)):
+            for ident, limit in ((global_key, 60 if authenticated else 90), (key, 5)):
                 if ident in counts and counts[ident]["count"] >= limit:
                     raise AuthError(429, "E_RATE_LIMIT", "尝试过于频繁，请稍后再试。", counts[ident]["until"] - now)
             for ident, window in ((global_key, 60), (key, 300)):
                 db.execute("INSERT INTO auth_throttle VALUES (?,1,?) ON CONFLICT(key) DO UPDATE SET count=count+1",
                            (ident, now + window))
 
-    def _run_kdf(self, key, action):
-        self._throttle(key)
-        if not self.slots.acquire(blocking=False):
+    def _run_kdf(self, key, action, *, authenticated=False):
+        slots = self.account_slot if authenticated else self.public_slots
+        if not slots.acquire(blocking=False):
             raise AuthError(503, "E_BUSY", "登录服务繁忙，请稍后再试。", 2)
         try:
+            self._throttle(key, authenticated=authenticated)
             return action()
         finally:
-            self.slots.release()
+            slots.release()
 
     def _user(self, db, key):
         row = db.execute(USERS + " WHERE u.username_key=?", (key,)).fetchone()
@@ -209,7 +220,8 @@ class AuthService:
                 return new_password(replacement, key)
             return None
 
-        changed = self._run_kdf(key, verify_and_hash)
+        change_key = "!change:" + key
+        changed = self._run_kdf(change_key, verify_and_hash, authenticated=True)
         with self.store.connect(write=True) as db:
             current = self._user(db, key)
             if (not current or current["status"] != "active" or current["auth_version"] != session.version
@@ -218,7 +230,7 @@ class AuthService:
                                                                     int(self.clock()))).fetchone()):
                 raise denied()
             db.execute("DELETE FROM auth_sessions WHERE user_id=?", (user["id"],))
-            db.execute("DELETE FROM auth_throttle WHERE key=?", (key,))
+            db.execute("DELETE FROM auth_throttle WHERE key IN (?,?)", (key, change_key))
             now = int(self.clock())
             if changed is None:
                 db.execute("UPDATE users SET auth_version=auth_version+1,updated_at=? WHERE id=?", (now, user["id"]))
@@ -250,7 +262,8 @@ class AuthService:
                 raise ValueError("激活凭据不能作为新密码")
             return new_password(password, key)
 
-        encoded = self._run_kdf(key, verify_and_hash)
+        activation_key = "!activate:" + key
+        encoded = self._run_kdf(activation_key, verify_and_hash)
         with self.store.connect(write=True) as db:
             now = int(self.clock())
             claimed = db.execute("DELETE FROM auth_activation WHERE user_id=? AND digest=? AND expires_at>? "
@@ -260,7 +273,7 @@ class AuthService:
                 raise denied()
             db.execute("UPDATE users SET status='active',password_hash=?,password_changed_at=?,updated_at=? WHERE id=?",
                        (encoded, now, now, row["id"]))
-            db.execute("DELETE FROM auth_throttle WHERE key=?", (key,))
+            db.execute("DELETE FROM auth_throttle WHERE key IN (?,?)", (key, activation_key))
             self.store.record(db, row["id"], "activate")
             return self._issue(db, self._user(db, key))
 

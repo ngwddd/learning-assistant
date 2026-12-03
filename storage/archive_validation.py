@@ -58,6 +58,15 @@ def check_review_quizzes(conn):
                     or not _timestamp(created) or validate(option, ITEM)
                     or item_key(items[index]) != fingerprint or item_key(option) == fingerprint):
                 raise ValueError("快照错题纠正引用不匹配")
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE name='quiz_erratum_history' AND type='table'").fetchone():
+        for fingerprint, reason, replacement, created in conn.execute(
+                "SELECT e.fingerprint,h.reason,h.replacement,h.created_at FROM quiz_erratum_history h "
+                "LEFT JOIN quiz_erratum e ON e.fingerprint=h.fingerprint"):
+            if not fingerprint or not _string(reason) or len(reason) > 400 or not _timestamp(created):
+                raise ValueError("快照错题历史缺少原题或理由")
+            option = _record_json(replacement, dict, "历史替换题")
+            if validate(option, ITEM) or item_key(option) == fingerprint:
+                raise ValueError("快照错题历史内容无效")
     if conn.execute("SELECT 1 FROM sqlite_master WHERE name='web_quiz_retest' AND type='table'").fetchone():
         for items, answers in conn.execute("SELECT items,answers FROM web_quiz_retest"):
             validate_quiz(_record_json(items, list, "复测题"), _record_json(answers, dict, "复测作答"))

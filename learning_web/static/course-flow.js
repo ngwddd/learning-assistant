@@ -95,6 +95,15 @@ async function openCourse(sid, focusReview, stage) {
   const exam = await api("exam/state", {session_id: sid});
   if (["active", "prepared"].includes(exam.paper?.status)) return examDesk(sid, exam.paper.node_code, exam);
   const practice = data.practice || {};
+  if (stage?.retest && !practice.review_nodes?.includes(focusReview)) {
+    const due = practice.mastery_practice?.[focusReview]?.available_at;
+    show("课程复测");
+    result.append(node("p", due ? translate("下次复测") + " · " + new Date(due).toLocaleString()
+      : "该知识点当前没有已开放的复测。可查看讲解或返回能力档案。"));
+    actions(result, button("打开节点讲解", () => nodeActivity(sid, focusReview)),
+      button("返回能力档案", () => abilityProfile()));
+    return;
+  }
   const review = practice.review_nodes?.includes(focusReview) ? focusReview : practice.review_nodes?.[0];
   const code = stage?.code || review || practice.ready_nodes?.[0] ||
     (data.pending_judgments || [])[0]?.node_code;
@@ -266,6 +275,19 @@ async function coursePractice(course, retry) {
   if (retry) {
     try { await generate(); } finally { control.hidden = false; }
   }
+}
+
+async function savedFeedback(sid, attemptId, back) {
+  const {feedback} = await api("learning/feedback", {session_id: sid, ...(attemptId && {attempt_id: attemptId})});
+  show("上次作答反馈");
+  if (feedback) {
+    result.append(node("p", {ok: "这题答对了", partial: "核心思路有了，再补充一下", fail: "这一点可以再试试",
+      undecidable: "现有证据不足"}[feedback.judge], "line-note"),
+      inquiryText(feedback.prompt || ""), inquiryText(feedback.answer || "", "learner-answer"));
+    if (feedback.reason) result.append(gradingFeedback(feedback));
+  } else result.append(node("p", "还没有可查看的批改记录。"));
+  actions(result, button("返回记录", back));
+  focusLearningResult();
 }
 
 function courseExercise(course, task, saved = "", assist = "") {

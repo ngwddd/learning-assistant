@@ -122,7 +122,8 @@ class AccountTests(TestCase):
                 self.assertEqual(len(saved["token_digest"]), 64)
             self.assertEqual(alice.call("/v1/auth/session")[1], session)
             self.assertEqual(alice.call("/app")[0], 200)
-            self.assertEqual(alice.call("/versionz")[1]["version"], "0.4.0")
+            from project_version import SERVER_VERSION
+            self.assertEqual(alice.call("/versionz")[1]["version"], SERVER_VERSION)
             self.assertEqual(alice.call("/v1/workspace/recent", {}, origin=False)[0], 403)
             self.assertEqual(alice.call("/v1/workspace/recent", {}, headers={"X-CSRF-Token": "false"})[0], 403)
             self.assertEqual(alice.call("/v1/workspace/recent", {}, headers={"Authorization": "Bearer " + LEGACY_TOKEN})[0], 401)
@@ -174,8 +175,10 @@ class AccountTests(TestCase):
             self.assertEqual(account.call("/v1/workspace/recent", {})[1]["code"], "E_PASSWORD_CHANGE_REQUIRED")
             self.assertEqual(account.call("/v1/auth/password/change", {
                 "current_password": OLD_PASSWORD, "new_password": "short"})[1]["code"], "E_PASSWORD_POLICY")
+            self.assertEqual(account.call("/v1/auth/password/change", {
+                "current_password": OLD_PASSWORD, "new_password": "password"})[1]["code"], "E_PASSWORD_POLICY")
             status, updated, _ = account.call("/v1/auth/password/change", {
-                "current_password": OLD_PASSWORD, "new_password": NEW_PASSWORD})
+                "current_password": OLD_PASSWORD, "new_password": "Navo-724"})
             self.assertEqual(status, 200)
             self.assertFalse(updated["must_change_password"])
             self.assertEqual(account.call("/v1/workspace/recent", {})[0], 200)

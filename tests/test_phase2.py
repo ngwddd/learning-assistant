@@ -56,6 +56,10 @@ class WebModel(FixtureModel):
             value = {"supported": [item["id"] for item in context["checks"]]}
         elif task == "practice_alignment":
             value = {"aligned": self.aligned, "reason": "以本节实际知识点核对题目"}
+        elif task == "course_first_exercise":
+            sample = super().generate("course_plan", instructions, context, schema,
+                                      max_output_tokens=max_output_tokens, on_request=None)
+            value = {"first_exercises": sample.value["first_exercises"]}
         elif task == "practice_question":
             self.exercise_no += 1
             labels = ("图书与便当", "车费与文具", "衣物与打印", "水费与物业", "家居与电费")

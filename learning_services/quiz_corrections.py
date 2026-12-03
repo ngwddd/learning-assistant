@@ -5,7 +5,7 @@ from contextlib import closing
 import json
 from pathlib import Path
 
-from learning_contracts.review_quiz import ITEM, item_key
+from learning_contracts.review_quiz import ITEM, item_key, validate_quiz
 from storage.common import now
 from store import Store
 from validate import validate
@@ -29,7 +29,10 @@ _KNOWN_ERRATUM = {
     "options": [_choice("a", "支持力与重力的合力", "Normal force plus weight")], "correct_id": "a",
     "explanation_zh": "支持力有水平分量。", "explanation_en": "The normal force has a horizontal component.",
 }
-BUILT_INS = {item_key(_KNOWN_ERRATUM): ("flat-road-friction-v1", _FLAT_TURN)}
+# The second fingerprint was verified against the frozen quiz from the production audit.
+BUILT_INS = {key: ("flat-road-friction-v1", _FLAT_TURN) for key in (
+    item_key(_KNOWN_ERRATUM), "3cd9333677cb79432284192c8eaee8869b8c83b65ed2955e48a9047ba6da7d26",
+)}
 
 
 def corrections(db, items):
@@ -46,15 +49,27 @@ def corrections(db, items):
 def register(db, note_id, index, reason, replacement):
     if not isinstance(reason, str) or not 1 <= len(reason.strip()) <= 400 or validate(replacement, ITEM):
         raise ValueError("A valid bilingual replacement and specific correction reason are required")
+    validate_quiz([replacement], {}, legacy=False)
     row = db.execute("SELECT items FROM web_quiz WHERE note_id=?", (note_id,)).fetchone()
     items = json.loads(row[0]) if row else []
     if not 0 <= index < len(items):
         raise ValueError("The frozen quiz item does not exist")
     original, revised = item_key(items[index]), item_key(replacement)
+    previous = db.execute("SELECT reason,replacement,created_at FROM quiz_erratum WHERE fingerprint=?",
+                          (original,)).fetchone()
     if original == revised or corrections(db, [replacement]):
         raise ValueError("The replacement is identical or already withdrawn")
-    db.execute("INSERT INTO quiz_erratum VALUES (?,?,?,?,?,?)",
-               (original, note_id, index, reason.strip(), json.dumps(replacement, ensure_ascii=False), now()))
+    encoded = json.dumps(replacement, ensure_ascii=False)
+    if previous is None:
+        db.execute("INSERT INTO quiz_erratum VALUES (?,?,?,?,?,?)",
+                   (original, note_id, index, reason.strip(), encoded, now()))
+    else:
+        if item_key(json.loads(previous[1])) == revised:
+            raise ValueError("The replacement is unchanged")
+        db.execute("INSERT INTO quiz_erratum_history SELECT ?,COALESCE(MAX(version),0)+1,?,?,? "
+                   "FROM quiz_erratum_history WHERE fingerprint=?", (original, *previous, original))
+        db.execute("UPDATE quiz_erratum SET reason=?,replacement=?,created_at=? WHERE fingerprint=?",
+                   (reason.strip(), encoded, now(), original))
     return original
 
 

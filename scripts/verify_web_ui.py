@@ -6,7 +6,7 @@ import sys
 from tempfile import TemporaryDirectory
 from threading import Thread
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -204,7 +204,8 @@ def verify_draft_flow(browser):
             page.get_by_text("复习与资料", exact=True).click()
             page.get_by_role("button", name="开始 3 题自测").click()
             for i in range(3):
-                page.locator(".quiz-options button").first.click()
+                page.locator(".quiz-options button").first.press("Enter")
+                expect(page.locator(".quiz-page h3")).to_be_focused()
                 page.get_by_role("button", name="下一题" if i < 2 else "查看结果").click()
             page.get_by_role("button", name="再测一次").click()
             page.locator(".quiz-options button").first.click()
@@ -236,7 +237,7 @@ def verify_material_scope(browser):
         filename = "observation.txt"
 
         def stage():
-            page.locator("#material-row summary").click()
+            page.locator("#material-row").evaluate("(details) => {details.open = true;}")
             page.locator("#materials").fill("Pasted excerpt 8453")
             page.locator("#material-files").set_input_files(
                 {"name": filename, "mimeType": "text/plain", "buffer": marker.encode()})
@@ -257,6 +258,7 @@ def verify_material_scope(browser):
 
         try:
             page.goto(url)
+            page.locator("#recent li").first.wait_for(state="attached")
             page.get_by_text("学习方式", exact=True).click()
             page.locator("[data-mode=answer]").click()
             stage()
@@ -292,8 +294,8 @@ def verify_material_scope(browser):
             page.locator("#home").click()
             stage()
             page.reload()
-            assert page.locator("#intake-materials .current-materials").is_hidden()
-            assert page.locator("#materials").input_value() == ""
+            expect(page.locator("#materials")).to_have_value("Pasted excerpt 8453")
+            assert page.locator("#intake-materials").get_by_text(filename).count() == 0
             other = context.new_page()
             other.goto(url)
             assert other.locator("#intake-materials .current-materials").is_hidden()
@@ -339,6 +341,16 @@ def verify_account_ui(browser):
             page.get_by_label("Password", exact=True).press("Enter")
             page.wait_for_url("**/app")
             page.locator("#question").wait_for()
+            page.locator("#recent li").first.wait_for(state="attached")
+            page.locator("#question").fill("Synthetic home draft")
+            page.locator("#material-row").evaluate("(details) => {details.open = true;}")
+            page.locator("#materials").fill("A synthetic source excerpt")
+            page.locator("#mode-choice").evaluate("(details) => {details.open = true;}")
+            page.locator("[data-mode=learn]").click()
+            page.reload()
+            expect(page.locator("#question")).to_have_value("Synthetic home draft")
+            assert page.locator("#materials").input_value() == "A synthetic source excerpt"
+            assert page.locator("[data-mode=learn]").get_attribute("aria-pressed") == "true"
             second = context.new_page()
             second.goto(url + "/app")
             second.locator("#question").wait_for()
@@ -347,7 +359,7 @@ def verify_account_ui(browser):
             page.wait_for_url("**/login")
             second.wait_for_url("**/login*")
             assert page.get_by_role("heading", name="Sign in").is_visible()
-            assert page.evaluate("!Object.values(sessionStorage).some(value => value.includes('synthetic old'))")
+            assert page.evaluate("!Object.values(sessionStorage).some(value => value.includes('Synthetic home draft'))")
             assert not errors, errors
             context.close()
     print("Browser verified actual account login, both themes, 320–1440 px and cross-tab logout.", flush=True)

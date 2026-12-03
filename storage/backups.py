@@ -116,8 +116,9 @@ def _check_database(conn, required, reference=None):
     for name in required:
         expected = {row[1]: (row[2], row[5]) for row in reference.execute("PRAGMA table_info(" + name + ")")}
         actual = {row[1]: (row[2], row[5]) for row in conn.execute("PRAGMA table_info(" + name + ")")}
-        if name == "web_quiz_retest" and "created_at" not in actual:
-            expected.pop("created_at")  # Existing V0.3.9 retests did not store a timestamp.
+        if name == "web_quiz_retest":
+            for optional in {"created_at", "kind"} - actual.keys():
+                expected.pop(optional)  # Older retests have neither a timestamp nor a variant marker.
         if any(actual.get(column) != definition for column, definition in expected.items()):
             raise ValueError("快照表结构不兼容：" + name)
         expected_refs = {tuple(row[2:8]) for row in reference.execute("PRAGMA foreign_key_list(" + name + ")")}
@@ -154,7 +155,8 @@ def validate_workspace_snapshot(conn, scope):
         if scope == "main" and "exam_paper" not in _tables(conn):
             required.discard("exam_paper")  # Portable archives predating 0.2.7.
         if scope == "main":
-            required -= {"web_hidden_course", "web_quiz", "web_quiz_retest", "quiz_erratum", "web_inquiry_languages"} - _tables(conn)
+            required -= {"web_hidden_course", "web_quiz", "web_quiz_retest", "quiz_erratum",
+                         "quiz_erratum_history", "web_inquiry_languages"} - _tables(conn)
         _check_database(conn, required, reference)
 
 def _has_material_revision(conn, ident, revision, digest):

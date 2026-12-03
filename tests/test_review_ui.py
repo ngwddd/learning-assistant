@@ -36,12 +36,37 @@ class QuizModel(WebModel):
                     "abcd", ("结构化数据集合", "铅笔", "时钟", "天气"),
                     ("Structured data collection", "Pencil", "Clock", "Weather"))],
                 "correct_id": "a", "explanation_zh": "数据库便于管理数据。", "explanation_en": "It stores managed data."}
-        return Generation({"items": [dict(item, zh=zh, en=en) for zh, en in zip(
+        items = [dict(item, zh=zh, en=en) for zh, en in zip(
             ("哪个是数据库？", "哪一种能保存结构化记录？", "如何集中管理数据？"),
-            ("Which is a database?", "What stores structured records?", "What helps manage data centrally?"))]}, "fixture", 100, 100)
+            ("Which is a database?", "What stores structured records?", "What helps manage data centrally?"))]
+        if context.get("seen_questions"):
+            items = [{**item, "zh": "课程签到记录应保存到哪里？",
+                      "en": "Where would you store attendance records for a class?"}]
+        return Generation({"items": items[:schema.get("properties", {}).get("items", {}).get("maxItems", 3)]},
+                          "fixture", 100, 100)
 
 
 class ReviewFlowTest(TestCase):
+    def test_quick_quiz_variant_and_stable_history_page(self):
+        with TemporaryDirectory() as root, running(root, QuizModel()) as call:
+            with closing(Store(Path(root) / "alpha")) as store, store.main:
+                store.main.executemany("INSERT INTO knowledge_note(id,question,answer,created_at) VALUES (?,?,?,?)",
+                                       [(f"note-{i:02}", "Understand databases", "Structured data", "2026-01-01")
+                                        for i in range(30)])
+            first = expect(call, "workspace/recent", {})
+            second = expect(call, "workspace/recent", {"before_id": first["next"]})
+            self.assertEqual([len(first["history"]), len(second["history"])], [25, 5])
+            self.assertEqual(len({item["id"] for item in first["history"] + second["history"]}), 30)
+            body = {"id": "note-00"}
+            quiz = expect(call, "quiz/prepare", {**body, "count": 1})
+            self.assertEqual(len(quiz["items"]), 1)
+            expect(call, "quiz/submit", {**body, "index": 0, "option": 0})
+            variant = expect(call, "quiz/variant", body)
+            self.assertEqual(variant["retest"]["kind"], "variant")
+            self.assertEqual(len(variant["retest"]["items"]), 1)
+            self.assertIn("selected", variant["items"][0])
+            self.assertNotIn("correct", variant["retest"]["items"][0])
+
     def test_correction_registry_is_pinned_to_an_exact_question(self):
         from learning_services.quiz_corrections import BUILT_INS, corrections, register
         replacement = next(iter(BUILT_INS.values()))[1]
@@ -53,8 +78,16 @@ class ReviewFlowTest(TestCase):
                                (ident, "Synthetic reference", "Example", "2026-01-01"))
             store.main.execute("INSERT INTO web_quiz (note_id,items,answers) VALUES (?,?,?)",
                                (ident, json.dumps(items), '{"0":1}'))
+            duplicate = {**replacement, "options": [replacement["options"][0]] * 4}
+            with self.assertRaisesRegex(ValueError, "选项"):
+                register(store.main, ident, 0, "Invalid duplicate", duplicate)
             key = register(store.main, ident, 0, "Fixture correction", replacement)
             self.assertIn(key, corrections(store.main, [items[0]]))
+            second = {**replacement, "zh": replacement["zh"] + "请选出水平方向的力。"}
+            register(store.main, ident, 0, "Clarify direction", second)
+            self.assertEqual(corrections(store.main, [items[0]])[key][1], second)
+            self.assertEqual(store.main.execute("SELECT reason FROM quiz_erratum_history").fetchone()[0],
+                             "Fixture correction")
             self.assertFalse(corrections(store.main, [{**items[0], "en": "Which normal force acts on a banked curve?"}]))
             from storage.backups import validate_workspace_snapshot
             validate_workspace_snapshot(store.main, "main")

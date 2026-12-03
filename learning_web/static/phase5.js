@@ -60,7 +60,7 @@ async function abilityProfile(beforeId) {
     for (const ability of course.nodes) {
       const proof = ability.professional_evidence;
       const current = ability.current_mastery || ability.status;
-      const label = labels[current] || current;
+      const label = translate(labels[current] || current);
       const historical = ability.revalidation_required ?
         " · 历史记录 " + (labels[ability.historical_mastery] || ability.historical_mastery) + "，需重新验证" : "";
       const evidence = proof ? " · 专业复核 " + new Date(proof.verified_at).toLocaleDateString() :
@@ -70,7 +70,7 @@ async function abilityProfile(beforeId) {
       row.append(node("p", Object.entries(dimensions).map(([key, name]) => {
         const detail = ability.evidence_details?.[key];
         const coverage = key === "R" && detail ? " " + detail.covered + "/" + detail.required : "";
-        return name + "：" + (evidenceLabels[detail?.state] || "待验证") + coverage;
+        return translate(name) + " · " + translate(evidenceLabels[detail?.state] || "待验证") + coverage;
       }).join(" · "), "line-note"));
       const delayed = ability.evidence_details?.D;
       if (delayed?.interval_seconds !== null && delayed?.interval_seconds !== undefined) {
@@ -83,7 +83,7 @@ async function abilityProfile(beforeId) {
         details.append(node("summary", "查看证据与补练建议"));
         for (const item of ability.next_steps) {
           const summary = ability.evidence_details?.[item.dimension];
-          details.append(node("p", dimensions[item.dimension] + " · " + item.reason +
+          details.append(node("p", translate(dimensions[item.dimension]) + " · " + translate(item.reason) +
             (summary?.last_at ? " 最近记录 " + new Date(summary.last_at).toLocaleString() + "。" : "") +
             (item.available_at && new Date(item.available_at) > new Date() ?
               " 下次复测 " + new Date(item.available_at).toLocaleString() + " 后可进行。" : "")));
@@ -97,8 +97,10 @@ async function abilityProfile(beforeId) {
             actions(details, button(item.action === "explain" ? "打开节点讲解" : "打开节点练习",
               () => nodeActivity(course.session_id, ability.code)));
           } else {
-            actions(details, button("查看课程复测", () => openCourse(course.session_id, ability.code)));
+            actions(details, button("查看课程复测", () => openCourse(course.session_id, ability.code, {retest: true})));
           }
+          if (summary?.attempt_id && summary.task_id) actions(details, button("查看作答证据",
+            () => savedFeedback(course.session_id, summary.attempt_id, () => abilityProfile())));
         }
         row.append(details);
       }
@@ -176,6 +178,22 @@ function materialEditor(item) {
   if (item) actions(result, button("从此版本制卡", () => memoryDesk(item.content,
     {material_id: item.id, material_revision: item.revision})),
     button("查看资料版本", () => materialVersions(item.id)));
+  if (historical && !item.archived) actions(result, button("与当前版本比较", async () => {
+    const current = await api("library/detail", {id: item.id});
+    const comparison = section("比较资料版本");
+    result.append(comparison);
+    for (const version of [current, item]) {
+      const view = section(translate("版本") + " " + version.revision + " · " + (version.title || ""));
+      view.append(inquiryText(version.content));
+      comparison.append(view);
+    }
+    actions(comparison, button("恢复为新版本", async () => {
+      await api("library/save", {id: item.id, base_revision: current.revision, title: item.title || current.title,
+        content: item.content});
+      await materialEditor(await api("library/detail", {id: item.id}));
+    }, true));
+    comparison.scrollIntoView({block: "nearest"});
+  }));
   if (item && !historical) actions(result, button(item.archived ? "恢复资料" : "归档资料", async () => {
     await api("library/archive", {id: item.id, archive: !item.archived});
     await materialLibrary();

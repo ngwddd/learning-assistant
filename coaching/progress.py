@@ -352,13 +352,14 @@ class LearningProgress:
                                       "reassessment_attempt_id": (setback or {}).get("id"),
                                       "retest_attempt_id": (repeated or {}).get("id"),
                                       "transfer_attempt_id": (transferred or {}).get("id")}
-            failed = latest.get(code, ({}, None))[1] not in ("ok", None)
+            grade = latest.get(code, ({}, None))[1]
+            failed = grade == "fail"
             explanation_result = explanation.get(code, ({}, None))[1]
             transfer_failed = (failed and latest[code][0]["task_practice_role"] == "transfer") or bool(
                 professional_state and professional_state["reassessment_attempt_id"])
             vector = {
                 "R": None,
-                "U": explanation_result == "ok" if explanation_result is not None else None,
+                "U": explanation_result == "ok" if explanation_result in ("ok", "fail") else None,
                 "I": True if independent else False if failed else None,
                 "T": True if status == "transfer" else False if transfer_failed else None,
                 "D": True if status in ("delayed", "transfer") else False if failed and latest[code][0].get("task_queue_kind") == "review" else None,
@@ -371,6 +372,13 @@ class LearningProgress:
                 value = vector[key]
                 checked = row.get("created_at")
                 state = "verified" if value is True else "counterevidence" if value is False else "unmeasured"
+                if value is None and (
+                    key == "U" and explanation_result == "partial" or
+                    key == "I" and grade == "partial" or
+                    key == "T" and grade == "partial" and row.get("task_practice_role") == "transfer" or
+                    key == "D" and grade == "partial" and row.get("task_queue_kind") == "review"
+                ):
+                    state = "partial"
                 stale = bool(checked and datetime.fromisoformat(checked).astimezone(timezone.utc) < cutoff)
                 if key == "I" and value is True:
                     fresh_attempts = [item for item in attempts
@@ -380,6 +388,7 @@ class LearningProgress:
                     vector[key] = None
                     state = "stale"
                 detail[key] = {"state": state, "last_at": checked, "attempt_id": row.get("id"),
+                               "task_id": row.get("task_id"),
                                "assurance": assurance(row["evidence"]) if row else None}
             detail["I"].update(structures=structures, declared_families=families,
                                sample_count=len(attempts), scope="unassisted_workspace", threshold=2,

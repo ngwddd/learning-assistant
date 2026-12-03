@@ -283,7 +283,7 @@ async function mediaDesk(sid, code, loaded, activityRevision) {
   const target = {session_id: sid, node_code: code};
   const data = loaded || await api("media/list", target);
   show("视频与主动回忆");
-  result.append(videoSearch(data.objective));
+  result.append(videoSearch());
   result.append(node("p", "当前学习目标：" + data.objective),
     node("p", "可跳过视频直接看讲解。打开外链会连接发布方网站。建议为回忆留出两分钟。"));
   actions(result, button("直接进入文字活动", () => nodeActivity(sid, code)));

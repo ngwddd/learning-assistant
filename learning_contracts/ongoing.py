@@ -36,6 +36,7 @@ ROUTES = {
     "memory/review_details": ({"event_id": ID}, ["event_id"]),
     "practice/suggest": ({"goal": TEXT, "domain": ID,
                           "count": {"type": "integer", "minimum": 1, "maximum": 20},
+                          "language": {"enum": ["zh", "en"]},
                           "cycle_id": ID}, ["goal", "domain", "count"]),
     "practice/create": ({**ANCHOR, "title": ID, "domain": ID, "goal": TEXT, "tasks": TASKS},
                         ["title", "domain", "goal", "tasks"]),
