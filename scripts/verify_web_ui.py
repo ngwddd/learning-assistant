@@ -6,7 +6,7 @@ import sys
 from tempfile import TemporaryDirectory
 from threading import Thread
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -205,7 +205,7 @@ def verify_draft_flow(browser):
             page.get_by_role("button", name="开始 3 题自测").click()
             for i in range(3):
                 page.locator(".quiz-options button").first.press("Enter")
-                page.wait_for_function("document.activeElement.matches('.quiz-page h3')")
+                expect(page.locator(".quiz-page h3")).to_be_focused()
                 page.get_by_role("button", name="下一题" if i < 2 else "查看结果").click()
             page.get_by_role("button", name="再测一次").click()
             page.locator(".quiz-options button").first.click()
@@ -347,7 +347,7 @@ def verify_account_ui(browser):
             page.locator("#mode-choice").evaluate("(details) => {details.open = true;}")
             page.locator("[data-mode=learn]").click()
             page.reload()
-            page.wait_for_function("document.querySelector('#question').value === 'Synthetic home draft'")
+            expect(page.locator("#question")).to_have_value("Synthetic home draft")
             assert page.locator("#materials").input_value() == "A synthetic source excerpt"
             assert page.locator("[data-mode=learn]").get_attribute("aria-pressed") == "true"
             second = context.new_page()
