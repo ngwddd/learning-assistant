@@ -5,7 +5,7 @@ from learning_contracts.validation import check_arguments, input_schema
 from learning_core import knowledge
 from learning_core.domain import confirmed_profile, research_basis, research_excerpts, strategy
 from learning_core.plans import preview_plan
-from plan_contracts import PLAN_PROPERTIES, PLAN_REQUIRED
+from plan_contracts import ANSWER_VERIFICATION, EXERCISE_SCHEMA, PLAN_PROPERTIES, PLAN_REQUIRED, PRACTICE_CRITERIA
 from storage import model_records as records
 from errors import ToolError
 from learning_core.path_compiler import compile_path
@@ -16,6 +16,13 @@ from learning_core.plans import (
     get_learning_state, preview_legacy_upgrade,
     publish_plan,
 )
+
+_WEB_KEY = {**ANSWER_VERIFICATION, "properties": {
+    **ANSWER_VERIFICATION["properties"], "unit": {"type": "string", "maxLength": 24}}}
+_WEB_EXERCISE = {**EXERCISE_SCHEMA, "properties": {
+    **EXERCISE_SCHEMA["properties"], "verification": _WEB_KEY, "criteria": PRACTICE_CRITERIA}}
+_WEB_PLAN = input_schema({**PLAN_PROPERTIES, "first_exercises": {
+    **PLAN_PROPERTIES["first_exercises"], "items": _WEB_EXERCISE}}, PLAN_REQUIRED, allow_extensions=False)
 
 
 def map_upsert(st, args):
@@ -130,7 +137,8 @@ def generate(app, args):
     compact = app.provider is not None and "compact_plan" in app.provider.capabilities
     instructions, schema = ((prompts.COMPACT_PLAN, prompts.COMPACT_PLAN_SCHEMA) if compact
                             else (prompts.PLAN, prompts.PLAN_SCHEMA))
-    candidate, usage = app._model("course_plan", instructions, context, schema, 4500)
+    candidate, usage = app.generate_checked_exercises("course_plan", instructions, context, schema, 4500,
+                                                      lambda value: value["first_exercises"])
     if compact:
         candidate = prompts.compact_course(candidate)
     plan = prompts.to_plan(sid, candidate, base_version)
@@ -153,7 +161,7 @@ def generate(app, args):
         if plan_basis(store, sid, goal, material_ids) != context_basis:
             raise ToolError("E_CONFLICT", "规划引用的资料、能力证据或课程状态已更新，请重新生成草案")
         try:
-            check_arguments(plan, input_schema(*(PLAN_PROPERTIES, PLAN_REQUIRED), allow_extensions=False))
+            check_arguments(plan, _WEB_PLAN)
             if args.get("method_execution"):
                 plan["method_execution"] = True
             if basis.get("research_id"):

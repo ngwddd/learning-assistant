@@ -47,16 +47,28 @@ def _record_json(raw, expected, label):
 
 
 def check_review_quizzes(conn):
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE name='web_quiz_retest' AND type='table'").fetchone():
+        for items, answers in conn.execute("SELECT items,answers FROM web_quiz_retest"):
+            validate_quiz(_record_json(items, list, "复测题"), _record_json(answers, dict, "复测作答"))
     for items, answers, sid, code, digest in conn.execute(
             "SELECT items,answers,session_id,node_code,lesson_digest FROM web_quiz"):
         validate_quiz(_record_json(items, list, "复习题"), _record_json(answers, dict, "复习作答"))
         if sid is None and code is None and digest is None:
             continue
-        if (not all(_string(value) for value in (sid, code, digest)) or not conn.execute(
-                "SELECT 1 FROM path, json_each(path.spec, '$.nodes') AS node "
-                "WHERE path.session_id=? AND json_extract(node.value,'$.code')=? LIMIT 1",
-                (sid, code)).fetchone()):
-            raise ValueError("快照复习题缺少关联课程节点")
+        if not all(_string(value) for value in (sid, code, digest)):
+            raise ValueError("快照复习题缺少关联课程节点及讲义版本")
+        versions = {}
+        for path_id, raw in conn.execute("SELECT id,spec FROM path WHERE session_id=?", (sid,)):
+            spec = _record_json(raw, dict, "学习路径")
+            if any(node.get("code") == code for node in spec.get("nodes", [])):
+                versions[path_id] = spec.get("lessons", {}).get(code)
+        offerings = list(versions.values())
+        for raw, in conn.execute("SELECT body FROM eval WHERE session_id=? AND kind='lesson'", (sid,)):
+            body = _record_json(raw, dict, "讲义版本")
+            if body.get("path_id") in versions and body.get("node_code") == code:
+                offerings.append(body.get("lesson"))
+        if not any(isinstance(lesson, dict) and content_digest(lesson) == digest for lesson in offerings):
+            raise ValueError("快照复习题缺少匹配的历史讲义版本")
 
 
 def _check_exam_items(items):

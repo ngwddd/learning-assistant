@@ -138,7 +138,8 @@ def pinned_materials(db, sid, path_id):
 
 def course_context(db, sid):
     return [{**dict(row), "source_status": "unverified_model"} for row in db.execute(
-        "SELECT n.id,n.question,substr(n.answer,1,1800) AS answer FROM knowledge_course c "
+        "SELECT n.id,n.question,CASE WHEN NOT COALESCE(json_extract(n.generation,'$.used_materials'),0) "
+        "THEN substr(n.answer,1,1800) END AS answer FROM knowledge_course c "
         "JOIN knowledge_note n ON n.id=c.note_id WHERE c.session_id=? AND n.archived=0 ORDER BY c.rowid DESC LIMIT 5",
         (sid,))]
 

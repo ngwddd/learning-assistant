@@ -135,7 +135,7 @@ class Phase4RC2(TestCase):
                 if task == "answer_review" and self.fail_next_answer:
                     options["on_request"]()
                     return Generation({"verdict": "fail", "reason": "未提交能覆盖新情境的完整推导。", "checks": [{
-                        "criterion": "完整推导", "required": True, "status": "incorrect",
+                        "criterion": context["frozen_criteria"][0]["id"], "required": True, "status": "incorrect",
                         "evidence": context["answer"], "feedback": "请核对推导的边界。",
                     }]}, "fixture", 15, 20)
                 if task in ("practice_question", "transfer_question"):
@@ -145,7 +145,8 @@ class Phase4RC2(TestCase):
                             if previous else "在误差随迭代次数变化的模型中，推导统一的步数上界。")
                     values = {"prompt": text, "reference": "从量词和整数阈值核对所有后续项。",
                               "hints": ["先写量词", "再选择阈值", "检验任意后续索引"],
-                              "minutes": 2, "answer_type": "open", "expected": ""}
+                              "minutes": 2, "answer_type": "open", "expected": "", "unit": "",
+                              "criteria": [{"text": "给出覆盖任意正误差的阈值和推导", "kind": "reasoning"}]}
                     if "transfer_context" in schema["properties"]:
                         values.update(transfer_context="数值模拟的误差容忍与迭代停止控制",
                                       transfer_criterion="按任意误差容忍值给出并核验统一的迭代阈值")

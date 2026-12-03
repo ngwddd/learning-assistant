@@ -61,17 +61,23 @@ async function courseSettings(course) {
 
 async function openCourse(sid, focusReview, stage) {
   state.session = sid;
-  if (state.sessionKey) sessionStorage.setItem(state.sessionKey, sid);
+  if (state.sessionKey) {
+    sessionStorage.setItem(state.sessionKey, sid);
+    sessionStorage.removeItem(state.sessionKey + ":quiz");
+  }
   const data = await api("learning/state", {session_id: sid});
   const title = data.session?.title || "学习路径";
+  const {view} = state;
   const storage = stage?.workflow?.storage || await workspaceKey("course");
-  const savedJob = stage?.workflow?.job || JSON.parse(sessionStorage.getItem(storage) || "null");
+  view.signal.throwIfAborted();
+  const savedJob = stage?.workflow?.job || readCourseJob(storage);
   const job = savedJob?.sessionId === sid ? savedJob : null;
   const workflow = {job, storage};
   if (!data.path) {
     if (data.draft) return showCourseDraft(sid, data.draft, workflow);
     show("课程草案");
     result.append(node("p", title));
+    courseMaterialNote(job);
     const generate = async () => {
       if (data.session.stage === "A") {
         await api("goals/confirm", {session_id: sid, terminal: data.session.raw_goal});
@@ -173,6 +179,7 @@ async function readCourseExample(course, after, allowPractice = false) {
     return {body: [...result.childNodes], points: [...rail.childNodes], scroll: window.scrollY};
   }
   function restore(page) {
+    resetView();
     result.replaceChildren(...page.body);
     rail.replaceChildren(...page.points);
     window.scrollTo({top: page.scroll, behavior: "instant"});
@@ -236,8 +243,21 @@ async function coursePractice(course, retry) {
     actions(result, button("回看例子", () => readCourseExample(course)));
     return;
   }
+  const failure = node("p", "", "practice-hint");
+  failure.hidden = true;
+  failure.setAttribute("role", "status");
+  result.append(failure);
   const generate = async () => {
-    await api("learning/next_exercise", {...courseScope(course), review, ...(retry && {retry_task_id: retry})});
+    failure.hidden = true;
+    try {
+      await api("learning/next_exercise", {...courseScope(course), review, ...(retry && {retry_task_id: retry})});
+    } catch (error) {
+      if (!["E_MODEL_OUTPUT", "E_SCHEMA", "E_EXERCISE_ALIGNMENT"].includes(error.code)) throw error;
+      failure.hidden = false;
+      labelText(failure, "这道练习没能生成。可以重试，或回看例子。");
+      labelText(control, "重试生成");
+      return;
+    }
     await coursePractice(course);
   };
   const control = button(retry ? "重试生成" : "开始练习", generate, true);
@@ -251,26 +271,42 @@ async function coursePractice(course, retry) {
 function courseExercise(course, task, saved = "", assist = "") {
   courseFrame(course, course.unit.name, course.review ? "复测" : "练习");
   result.append(inquiryText(task.prompt, "exercise-prompt"));
+  const draftKey = state.sessionKey ? state.sessionKey + ":answer:" + course.sid + ":" + task.id : "";
   const field = input("你的答案", result, input => {
     input.rows = 3;
     input.maxLength = 8000;
-    input.value = saved;
+    input.value = draftKey ? sessionStorage.getItem(draftKey) ?? saved : saved;
   }, "textarea");
+  if (draftKey) field.addEventListener("input", () => {
+    if (field.value) sessionStorage.setItem(draftKey, field.value);
+    else sessionStorage.removeItem(draftKey);
+  });
+  if (task.answer_unit) result.append(node("p", translate("答案单位") + " · " + task.answer_unit, "line-note"));
+  else if (task.verification_type === "numeric") result.append(node("p", "填写最终数值", "line-note"));
   const feedback = node("p", assist, "practice-hint");
   feedback.setAttribute("role", "status");
   feedback.hidden = !assist;
   result.append(feedback);
   const scope = {session_id: course.sid, task_id: task.id};
   const submit = async () => {
-    if (!field.value.trim()) throw new Error("请先填写答案");
-    const reply = await api("learning/submit", {...scope, answer: field.value.trim()});
+    const answer = field.value.trim();
+    if (!answer) throw new Error("请先填写答案");
+    stopVoiceSession();
+    const controls = [...result.querySelectorAll("button, input, textarea")].filter(control => !control.disabled);
+    controls.forEach(control => { control.disabled = true; });
+    let reply;
+    try {
+      reply = await api("learning/submit", {...scope, answer});
+    } finally {
+      controls.forEach(control => { control.disabled = false; });
+    }
     if (!reply.attempt_id) {
       feedback.hidden = false;
       feedback.textContent = reply.verification_note || translate("请按题目要求填写答案。");
-    } else if (reply.evidence === "pending-judge") {
-      await checkCourseAnswer(course, scope, reply.attempt_id, field.value, task.prompt);
     } else {
-      courseFeedback(course, scope, reply, field.value, task.prompt);
+      if (draftKey) sessionStorage.removeItem(draftKey);
+      if (reply.evidence === "pending-judge") await checkCourseAnswer(course, scope, reply.attempt_id, answer, task.prompt);
+      else courseFeedback(course, scope, reply, answer, task.prompt);
     }
   };
   const showHint = async () => {
@@ -284,16 +320,19 @@ function courseExercise(course, task, saved = "", assist = "") {
 }
 
 async function checkCourseAnswer(course, scope, attemptId, answer, prompt, extra = "") {
-  const pending = {task_id: scope.task_id, attempt_id: attemptId, answer};
+  const pending = {task_id: scope.task_id, attempt_id: attemptId, answer, extra};
   // A provider failure must leave the saved answer on a screen where it can be checked later.
   const control = coursePending(course, pending);
   control.disabled = true;
+  const supplement = result.querySelector("textarea");
+  if (supplement) supplement.readOnly = true;
   let saved;
   try {
     saved = await api("learning/evaluate", {...scope, attempt_id: attemptId,
       ...(extra && {supporting_evidence: extra})});
   } finally {
     control.disabled = false;
+    if (supplement) supplement.readOnly = false;
   }
   if (saved.review_status === "needs_evidence") {
     return coursePending(course, {...pending, reason: saved.reason, checks: saved.checks});
@@ -306,7 +345,10 @@ function coursePending(course, pending) {
   const {answer, reason, task_id, attempt_id} = pending;
   result.append(node("p", "你的答案已保存。", "line-note"), inquiryText(answer, "learner-answer"));
   if (reason) result.append(gradingFeedback(pending));
-  const extra = input("补充你的思路（可选）", result, field => {field.rows = 2;}, "textarea");
+  const extra = input("补充你的思路（可选）", result, field => {
+    field.rows = 2;
+    field.value = pending.extra || "";
+  }, "textarea");
   const check = button("核对答案", () => checkCourseAnswer(course,
     {session_id: course.sid, task_id}, attempt_id, answer, undefined, extra.value.trim()), true);
   actions(result, check);
@@ -320,8 +362,10 @@ function gradingFeedback(feedback) {
       correct: ["✓", "grade-good"], incorrect: ["✗", "grade-fix"],
       missing: ["?", "grade-check"], partial: ["?", "grade-check"]
     }[check.status];
-    const row = node("p", "", style);
-    row.append(node("strong", icon + " " + check.criterion), document.createElement("br"), check.feedback);
+    const row = node("div", "", style);
+    row.append(node("strong", icon + " " + check.criterion), node("p", check.required ? "必做" : "补充", "line-note"),
+      node("p", check.feedback));
+    if (check.evidence) row.append(node("p", "作答原文", "line-note"), node("blockquote", check.evidence));
     view.append(row);
   }
   return view;

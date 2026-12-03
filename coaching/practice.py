@@ -21,10 +21,13 @@ def _public_task(task):
         t.pop(key, None)
     context = t.pop("problem_context", None)
     if context:
-        t.update({key: value for key, value in json.loads(context).items() if value})
+        t.update({key: value for key, value in json.loads(context).items() if value and key != "grading_criteria"})
     rule = t.pop("verification", None)
     if rule:
-        t["verification_type"] = json.loads(rule)["type"]
+        verification = json.loads(rule)
+        t["verification_type"] = verification["type"]
+        if verification.get("unit"):
+            t["answer_unit"] = verification["unit"]
     assessment = t.pop("assessment", None)
     if assessment:
         t["assessment"] = json.loads(assessment)

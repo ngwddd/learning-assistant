@@ -1,6 +1,7 @@
 """Private web use cases over the same learning services used by MCP."""
 
 import json
+import re
 from pathlib import Path
 
 from domain_constants import TASK_KINDS
@@ -242,11 +243,23 @@ class Application:
     def generate(self, args):
         return planning.generate(self, args)
 
+    def generate_checked_exercises(self, task, instructions, context, schema, output_tokens, exercise_items):
+        for attempt in range(2):
+            value, usage = self._model(task, instructions, context, schema, output_tokens)
+            try:
+                prompts.prepare_exercises(exercise_items(value))
+            except ToolError:
+                if attempt:
+                    raise ToolError("E_MODEL_OUTPUT", "练习生成没有通过核对，请重试生成。") from None
+                instructions = prompts.retry_exercise(instructions)
+            else:
+                return value, usage
+
     def check_alignment(self, context, exercises):
         context = {key: context[key] for key in ("node", "practice", "lesson", "node_strategy", "domain_strategy") if key in context}
         context["exercises"] = [{"prompt": item["prompt"], "reference": item["reference"],
-                                 "answer_key": ({"type": item["answer_type"], "expected": item["expected"]}
-                                                if item["answer_type"] != "open" else None)} for item in exercises]
+                                 "answer_key": prompts.exercise_verification(item),
+                                 "criteria": item["criteria"]} for item in exercises]
         verdict, usage = self._model("practice_alignment", prompts.ALIGN, context, prompts.ALIGN_SCHEMA, 500)
         if not verdict["aligned"]:
             raise ToolError("E_EXERCISE_ALIGNMENT", "练习与当前能力点未能对齐，请重新生成")
@@ -267,8 +280,14 @@ class Application:
         if task.get("practice_role") == "transfer":
             context["transfer_rubric"] = json.loads(task["problem_context"] or "{}")
             context["answer_key"] = json.loads(task["verification"]) if task["verification"] else None
-        result, usage = self._model("answer_review", prompts.EVALUATE, context, prompts.EVALUATION_SCHEMA, 900)
-        result = _constrain_grade(result, answer, context["supporting_evidence"])
+        criteria = json.loads(task["problem_context"] or "{}").get("grading_criteria", [])
+        frozen = [{"id": f"c{index}", **criterion} for index, criterion in enumerate(criteria, 1)]
+        instructions = prompts.EVALUATE
+        if frozen:
+            context["frozen_criteria"] = frozen
+            instructions += "\n" + prompts.FROZEN_EVALUATION
+        result, usage = self._model("answer_review", instructions, context, prompts.EVALUATION_SCHEMA, 1150 if frozen else 900)
+        result = _constrain_grade(result, context["answer"], context["supporting_evidence"], frozen)
         if task.get("practice_role") == "transfer" and result["verdict"] == "ok" and not any(has_observation(item) for item in (answer, *context["supporting_evidence"])):
             # The model must not certify transfer solely from a final value.
             result["verdict"] = "undecidable"
@@ -286,17 +305,34 @@ class Application:
         return finalize
 
 
-def _constrain_grade(result, answer, supporting_evidence):
-    submitted = [" ".join(text.split()).casefold() for text in (answer, *supporting_evidence)]
+_VALUE_ONLY = re.compile(r"[+-]?(?:\d+(?:[.,]\d+)?|\.\d+)(?:[eE][+-]?\d+)?\s*[a-zA-ZµμΩ°℃℉元%²³/·^0-9-]*[。.]?")
+
+
+def _constrain_grade(result, answer, supporting_evidence, frozen=()):
+    submitted = [answer, *supporting_evidence]
     checks = []
     unsupported = False
-    for index, check in enumerate(result["checks"], 1):
+    model_checks = result["checks"]
+    if frozen:
+        model_checks = []
+        for criterion in frozen:
+            matched = [item for item in result["checks"] if item["criterion"] == criterion["id"]]
+            item = matched[0] if len(matched) == 1 else {
+                "status": "missing", "evidence": "", "feedback": "这项必做要求还需要复核。"}
+            unsupported = unsupported or len(matched) != 1
+            model_checks.append({**item, "criterion": criterion["text"], "required": True, "kind": criterion["kind"]})
+    for index, check in enumerate(model_checks, 1):
         status = check["status"]
-        evidence = " ".join(check["evidence"].split()).casefold()
-        if status in {"correct", "partial"} and (not evidence or not any(evidence in text for text in submitted)):
+        evidence = check["evidence"].strip()
+        matched = evidence and any(evidence in text for text in submitted)
+        needs_reasoning = check.get("kind") == "reasoning" and _VALUE_ONLY.fullmatch(evidence)
+        if status in {"correct", "partial"} and (not matched or needs_reasoning):
             status = "missing"
             unsupported = unsupported or check["required"]
-            check = {**check, "evidence": "", "feedback": "模型引用未能在作答中核对，请重新复核此项。"}
+            check = {**check, "feedback": ("这项需要公式、步骤或解释。现有引用只有结果。"
+                                         if needs_reasoning else "模型引用未能在作答中核对，请补充或重新复核此项。")}
+        if not matched or needs_reasoning:
+            check = {**check, "evidence": ""}
         checks.append({**check, "status": status, "id": f"c{index}", "passed": status == "correct"})
     required = [check["status"] for check in checks if check["required"]]
     if result["verdict"] == "undecidable" or not required:

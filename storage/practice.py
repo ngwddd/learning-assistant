@@ -18,16 +18,16 @@ class PracticeRecords:
                  ref_answer: str = "", due_at: str = "", hints=None,
                  task_kind: str = "solve", samples: int = 1,
                  est_minutes: float = 0, assessment=None, verification=None, practice_role="practice",
-                 problem_family=None, transfer_context=None, transfer_criterion=None) -> dict:
+                 problem_family=None, transfer_context=None, transfer_criterion=None, criteria=None) -> dict:
         with transaction(self.main, immediate=True):
             return self._task_add(sid, node_code, prompt, kind, ref_answer, due_at,
                                   hints, task_kind, samples, est_minutes, assessment, verification, practice_role,
-                                  problem_family, transfer_context, transfer_criterion)
+                                  problem_family, transfer_context, transfer_criterion, criteria=criteria)
 
     def _task_add(self, sid, node_code, prompt, kind="new", ref_answer="", due_at="",
                   hints=None, task_kind="solve", samples=1, est_minutes=0, assessment=None,
                   verification=None, practice_role="practice", problem_family=None,
-                  transfer_context=None, transfer_criterion=None, objective=None):
+                  transfer_context=None, transfer_criterion=None, objective=None, criteria=None):
         """hints 是 [H1, H2, H3] 三级提示，只给方向不给答案。
 
         task_kind 是题型（solve/build/debug/judge/explain），和 kind（new/review）分开：
@@ -39,6 +39,8 @@ class PracticeRecords:
         check_problem_context(practice_role, problem_family, transfer_context, transfer_criterion)
         context = {"problem_family": problem_family or "", "transfer_context": transfer_context or "",
                    "transfer_criterion": transfer_criterion or ""}
+        if criteria:
+            context["grading_criteria"] = criteria
         if objective is None:
             active = self.path_active(sid)
             node = next((item for item in (active or {}).get("spec", {}).get("nodes", [])
@@ -218,6 +220,7 @@ class PracticeRecords:
         return {"attempt_id": aid, "next_action": next_action, "result": result, "assurance": assurance(evidence),
                 "review_interval_days": interval, "hint_level": level, "evidence": evidence,
                 "checks_total": len(checks), "checks": checks,
+                **({"reason": judge_reason} if evidence == "deterministic" else {}),
                 "budget_charge_s": budget_seconds(elapsed_s, task.get("est_minutes")),
                 "time_is_estimated": not bool(elapsed_s)}
 

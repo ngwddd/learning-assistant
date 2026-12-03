@@ -132,7 +132,7 @@ def add_task(st, args):
                           est_minutes=float(args.get("est_minutes") or 0), assessment=args.get("assessment"),
                           verification=args.get("verification"), practice_role=args.get("practice_role", "practice"),
                           problem_family=args.get("problem_family"), transfer_context=args.get("transfer_context"),
-                          transfer_criterion=args.get("transfer_criterion"))
+                          transfer_criterion=args.get("transfer_criterion"), criteria=args.get("criteria"))
     except ValueError as exc:
         raise ToolError("E_CONFLICT", str(exc))
     out = {"ok": True, **res}

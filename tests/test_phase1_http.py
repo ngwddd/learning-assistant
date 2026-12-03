@@ -20,10 +20,11 @@ from tests.test_golden_baseline import client
 
 def review_fixture(context, verdict="ok", reason="逐项核对了本题目标与学习者的作答"):
     status = {"ok": "correct", "partial": "partial", "fail": "incorrect", "undecidable": "missing"}[verdict]
+    criteria = context.get("frozen_criteria", [{"id": "符合本题要求"}])
     return {"verdict": verdict, "reason": reason, "checks": [{
-        "criterion": "符合本题要求", "required": True, "status": status,
+        "criterion": item["id"], "required": True, "status": status,
         "evidence": context.get("answer", "")[:40], "feedback": reason,
-    }]}
+    } for item in criteria]}
 
 
 class FixtureModel:
@@ -55,7 +56,8 @@ class FixtureModel:
                 "checkpoint": {"task": "交一张支出明细", "criteria": ["可查证每笔记录"]}}],
             "first_exercises": [{"prompt": "公交四元和午餐十一元一共多少钱？",
                 "reference": "独立答案键 15", "hints": ["先找两笔金额", "把两个金额相加", "验证总和"],
-                "minutes": 7, "answer_type": "open" if self.open_answer else "numeric", "expected": "15"}],
+                "minutes": 7, "answer_type": "open" if self.open_answer else "numeric", "expected": "15",
+                "unit": "", "criteria": [{"text": "合计金额正确", "kind": "result"}]}],
             "out_of_scope": ["贷款和信用对账"], "first_session_minutes": 15,
         }
         return Generation(candidate, "fixture", 100, 300)

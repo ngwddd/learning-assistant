@@ -59,7 +59,8 @@ class WebModel(FixtureModel):
             labels = ("图书与便当", "车费与文具", "衣物与打印", "水费与物业", "家居与电费")
             value = {"prompt": f"整理{labels[self.exercise_no - 1]}两笔独立支出，分别是7元和8元，合计多少？",
                      "reference": "两项相加得到十五元", "hints": ["找出两笔金额", "分别列出两项", "合计后核对"],
-                     "minutes": 2, "answer_type": "numeric", "expected": "15"}
+                     "minutes": 2, "answer_type": "numeric", "expected": "15",
+                     "unit": "", "criteria": [{"text": "合计金额正确", "kind": "result"}]}
         elif task == "checkpoint_review":
             value = {"results": [{"id": item["id"], "status": "pass", "evidence": "按固定判据对照了两笔独立费用"}
                                   for item in context["criteria"]]}

@@ -35,7 +35,7 @@ def _day(value):
             "warnings": _strings(value.get("warnings", [])),
             **({"next_task": _pick(value["next_task"], "node_code kind assessment_purpose practice_role minutes")}
                if value.get("next_task") else {}),
-            "tasks": [_pick(t, "id node_code prompt task_kind verification_type due_at") for t in value.get("tasks", [])],
+            "tasks": [_pick(t, "id node_code prompt task_kind verification_type answer_unit due_at") for t in value.get("tasks", [])],
             "lessons": [lesson(row) for row in value.get("lessons", [])]}
 
 
@@ -97,7 +97,7 @@ def public_result(route, value):
     if route in ("plans/compare", "learning/diagnostics") or route.startswith(("network/", "profile/", "library/", "exam/", "media/")):
         return value
     if route == "learning/review_tasks":
-        return {"tasks": [_pick(task, "id node_code prompt task_kind due_at") for task in value["tasks"]]}
+        return {"tasks": [_pick(task, "id node_code prompt task_kind verification_type answer_unit due_at") for task in value["tasks"]]}
     if route.startswith(("practice/", "agenda/")) or (route.startswith("memory/") and route not in ("memory/save", "memory/list")):
         return value
     if route.startswith("domain/"):
@@ -139,7 +139,7 @@ def public_result(route, value):
     result = _pick(value, "ok attempt_id result verdict judge assurance evidence review_status next_action "
                           "review_interval_days reason revision_id checks_total verification_note hint_level node_passed")
     if route == "learning/evaluate" and "checks" in value:
-        result["checks"] = [_pick(check, "id criterion required status feedback") for check in value["checks"]
+        result["checks"] = [_pick(check, "id criterion required status evidence feedback") for check in value["checks"]
                             if "criterion" in check]
     if "usage" in value:
         result["usage"] = _usage(value["usage"])
@@ -160,7 +160,7 @@ def _phase2(route, value):
                         "task_id hint text label exhausted level answer source_status revision_id assessment_origin mode "
                         "model_configured requests metered_tokens estimated_cost_usd active past_deadline capacity call_limit token_limit knowledge_id")
     if route == "knowledge/answer":
-        info.update(_pick(value, "title"))
+        info.update(_pick(value, "title used_materials"))
         if "inquiry_practice" in value:
             info["inquiry_practice"] = _pick(value["inquiry_practice"],
                                               "prompt_zh prompt_en solution_zh solution_en")

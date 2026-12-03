@@ -4,6 +4,7 @@ import re
 from time import time
 
 from learning_core.coach import Coach
+from coaching.practice import _public_task
 from errors import ToolError
 from learning_policy import verified_attempt
 from problem_identity import same_problem
@@ -17,6 +18,7 @@ from learning_core.planning_workflow import _current_assessment_research
 from learning_ai import prompts, research  # research remains the legacy test/customization hook
 from .research import prepare_domain
 from storage import model_records as records
+from storage.common import _load, nid
 from learning_ai.provider import network_status
 
 from learning_contracts.course import ROUTES, READ_ONLY, MODEL
@@ -160,12 +162,12 @@ def execute_local(store, route, args):
         if code not in scope["review_nodes"]:
             raise ToolError("E_CONFLICT", "此复测未到期或已经暂停")
         professional = scope["mastery_practice"].get(code, {}).get("professional_review_id")
-        tasks = store.main.execute("SELECT id,node_code,prompt,kind AS task_kind,due_at FROM task "
+        tasks = store.main.execute("SELECT * FROM task "
                                    "WHERE session_id=? AND node_code=? AND kind='review' AND state='pending' "
                                    "AND (? IS NULL OR json_extract(problem_context,'$.problem_family')=?) "
                                    "ORDER BY rowid DESC LIMIT 1",
                                    (sid, code, professional, f"professional_review:{professional}"))
-        return {"tasks": [dict(task) for task in tasks]}
+        return {"tasks": [_public_task(task) for task in tasks]}
     if route == "learning/sources":
         need_session(store, sid)
         items = store.research_list(sid)
@@ -250,6 +252,7 @@ def prepare_model(app, route, args):
         if args.get("materials"):
             context["learner_materials"] = args["materials"]
         parent_digest = None
+        inherited_sources = []
         if relation:
             context["relation"] = relation
         if args.get("parent"):
@@ -258,8 +261,13 @@ def prepare_model(app, route, args):
             if parent_id:
                 parent = knowledge.get(store.main, parent_id)
                 context["parent"] = {"question": parent["question"]}
-                if not args.get("omit_parent_answer"):
+                provenance = _load(parent.get("generation"), {})
+                used_sources = provenance.get("material_sources", [])
+                if not used_sources and provenance.get("used_materials"):
+                    used_sources = [parent_id]
+                if not args.get("omit_parent_answer") and (not used_sources or args.get("materials")):
                     context["parent"]["previous_model_answer"] = parent["answer"].partition("<<EN>>")[0].rstrip()[:1800]
+                    inherited_sources = used_sources
                 parent_digest = knowledge.content_digest([parent["question"], parent["answer"]])
             basis = knowledge.memory_basis(store.main, memory_id) if memory_id else None
             if basis:
@@ -279,18 +287,24 @@ def prepare_model(app, route, args):
         if mode in ("answer", "memory"):
             answer["followups"] = []
 
+        direct_source = bool(args.get("materials"))
+
         def save(store):
             if basis:
                 # Viewing an answer and requesting an explanation both expose its content.
                 retention.record_contact(store.main, basis["memory_id"], basis["revision"], "knowledge")
+            source_ids = ([nid("src")] if direct_source else []) + inherited_sources[:15]
             ident = knowledge.record(store.main, args["question"], answer["answer"], parent_id=parent_id,
                                      basis=basis, relation=relation,
                                      generation={"run_id": usage["run_id"], "provider": app.provider.name,
                                                  "model": app.provider.model, "prompt_version": prompts.VERSION,
-                                                 "parent_digest": parent_digest, "mode": mode, "used_materials": bool(args.get("materials")),
+                                                 "parent_digest": parent_digest, "mode": mode, "used_materials": bool(source_ids),
+                                                 "material_sources": source_ids,
+                                                 "material_inherited_from": parent_id if inherited_sources else None,
                                                  "followups": answer["followups"],
                                                  **{key: answer[key] for key in ("title", "inquiry_practice") if key in answer}})
-            return {**answer, "knowledge_id": ident, "source_status": "unverified", "usage": usage}
+            return {**answer, "knowledge_id": ident, "source_status": "unverified",
+                    "used_materials": bool(source_ids), "usage": usage}
         return save
     sid = args["session_id"]
     if route in ("domain/profile", "domain/research"):
@@ -426,8 +440,8 @@ def prepare_model(app, route, args):
         if previous:
             instructions += (" 补练沿用原题的核心概念，针对反馈中的缺口换一个场景和待判断对象。"
                              "保留必要条件，不能只重述原题或照搬讲解例题。")
-        answer, usage = app._model("practice_question", instructions, context,
-                                   prompts.TRANSFER_SCHEMA if transfer else prompts.EXERCISE_SCHEMA, 1000)
+        answer, usage = app.generate_checked_exercises("practice_question", instructions, context,
+            prompts.TRANSFER_SCHEMA if transfer else prompts.EXERCISE_SCHEMA, 1250, lambda value: (value,))
         if previous:
             example = context["lesson"].get("example", {}).get("prompt", "")
             if any(text and same_problem(answer["prompt"], text)

@@ -168,6 +168,9 @@ ANSWER_VERIFICATION = {
                    "tolerance": {"type": "number", "minimum": 0, "maximum": 1000000},
                    "case_sensitive": {"type": "boolean"}},
 }
+PRACTICE_CRITERIA = {"type": "array", "minItems": 1, "maxItems": 6, "items": {
+    "type": "object", "required": ["text", "kind"], "additionalProperties": False,
+    "properties": {"text": {**TEXT, "maxLength": 240}, "kind": {"type": "string", "enum": ["result", "reasoning"]}}}}
 PRACTICE_ROLE = {"type": "string", "enum": ["practice", "transfer"]}
 PROBLEM_LABEL = {**TEXT, "maxLength": 120}
 

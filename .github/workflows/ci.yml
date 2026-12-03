@@ -104,10 +104,12 @@ jobs:
         with:
           python-version: '3.13'
       - run: python -m pip install playwright==1.65.2
-      - run: python -m playwright install --with-deps chromium
+      - run: python -m playwright install --with-deps chromium firefox webkit
       - run: sudo apt-get install -y poppler-utils
       - run: python -X utf8 -m unittest tests.test_deployment.DeploymentTest.test_pdf_text_and_empty_page
       - run: python -X utf8 scripts/verify_web_ui.py
+      - run: python -X utf8 scripts/verify_web_ui.py --browser firefox
+      - run: python -X utf8 scripts/verify_web_ui.py --browser webkit
 
   container:
     runs-on: ubuntu-latest

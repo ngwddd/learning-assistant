@@ -25,18 +25,29 @@ def validate_key(rule):
         raise ToolError("E_SCHEMA", "大小写设置只适用于文本答案键")
     if rule and rule["type"] == "exact" and "tolerance" in rule:
         raise ToolError("E_SCHEMA", "文本答案键不使用容差")
+    if rule and "unit" in rule and (rule["type"] != "numeric" or not re.fullmatch(
+            r"[A-Za-zµμΩ°℃℉元%][A-Za-z0-9µμΩ°℃℉元%²³/·^* -]{0,23}", rule["unit"])):
+        raise ToolError("E_SCHEMA", "数值答案的单位应是简短的单位符号")
 
 
 def check_answer(rule, answer):
     if not answer.strip():
         return "undecidable", "缺少原始作答，无法使用预设答案键核对"
     if rule["type"] == "numeric":
-        observed = _number(answer)
+        unit = rule.get("unit")
+        numeric = normalize("NFKC", answer).strip()
+        if unit and numeric.endswith(normalize("NFKC", unit)):
+            numeric = numeric.removesuffix(normalize("NFKC", unit)).rstrip()
+        observed = _number(numeric)
         if observed is None:
-            return "undecidable", "作答须提供一个可解析的十进制数字"
+            return ("undecidable", f"请填写一个数值，可以附上单位 {unit}。" if unit
+                    else "本题只核对最终数值，请填写一个数字，例如 4 或 4.0。")
         with localcontext() as context:
             context.prec = 256
             matches = abs(observed - _number(rule["expected"])) <= Decimal(str(rule.get("tolerance", 0)))
+        expected_value = rule["expected"] + (f" {unit}" if unit else "")
+        return ("ok", f"最终数值正确：{expected_value}。") if matches else (
+            "fail", f"你提交的数值是 {observed}，本题参考值是 {expected_value}。请核对代入和计算。")
     else:
         observed = normalize("NFKC", answer).strip()
         expected = normalize("NFKC", rule["expected"]).strip()
