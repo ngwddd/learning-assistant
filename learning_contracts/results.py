@@ -98,6 +98,13 @@ def public_result(route, value):
         return value
     if route == "learning/review_tasks":
         return {"tasks": [_pick(task, "id node_code prompt task_kind verification_type answer_unit due_at") for task in value["tasks"]]}
+    if route == "learning/feedback":
+        feedback = value["feedback"]
+        if not feedback:
+            return {"feedback": None}
+        return {"feedback": {**_pick(feedback, "attempt_id task_id node_code prompt answer judge reason created_at"),
+                             "checks": [_pick(check, "id criterion required status evidence feedback")
+                                        for check in feedback["checks"]]}}
     if route.startswith(("practice/", "agenda/")) or (route.startswith("memory/") and route not in ("memory/save", "memory/list")):
         return value
     if route.startswith("domain/"):

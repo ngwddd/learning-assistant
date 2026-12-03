@@ -149,7 +149,7 @@ def execute_local(store, route, args):
             """SELECT a.id,a.answer,a.judge_reason,a.judge_checks,a.hint_level,a.evidence,a.created_at,
                       COALESCE(a.judge,a.result) AS judge,t.id AS task_id,t.node_code,t.prompt
                FROM attempt a JOIN task t ON a.task_id=t.id AND a.session_id=t.session_id
-               WHERE a.session_id=? AND t.assessment=0 AND (? IS NULL OR a.id=?)
+               WHERE a.session_id=? AND t.assessment IS NULL AND (? IS NULL OR a.id=?)
                AND COALESCE(a.judge,a.result) IN ('ok','fail','partial','undecidable')
                AND a.evidence NOT IN ('pending-judge','self-report','observed')
                ORDER BY a.rowid DESC LIMIT 1""", (sid, args.get("attempt_id"), args.get("attempt_id"))).fetchone()
