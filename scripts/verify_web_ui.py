@@ -110,8 +110,8 @@ class AuditModel(WebModel):
         if task == "knowledge_answer":
             self.inquiries.append(context)
             kwargs["on_request"]()
-            return Generation({
-                "title": "导线的磁力", "followups": [],
+            response = {
+                "title": "导线的磁力", "followups": context.get("learner_materials", [])[-1:],
                 "answer": "# 夹角\nF = BIL sinθ。方向只在力非零时讨论。"
                           + " ".join(context.get("learner_materials", []))
                           + "\n<<EN>>\n# Angle\nF = BIL sinθ.",
@@ -119,7 +119,8 @@ class AuditModel(WebModel):
                     "prompt_zh": "磁场与导线夹角改为 30°，计算力。", "prompt_en": "Change the wire-field angle to 30°.",
                     "solution_zh": "参考值 0.2 N。", "solution_en": "The worked value is 0.2 N.",
                 },
-            }, "audit", 30, 20)
+            }
+            return Generation({key: response[key] for key in schema["properties"]}, "audit", 30, 20)
         if task == "course_plan":
             self.generations += 1
             if self.generations == 1:
@@ -199,10 +200,10 @@ def verify_material_scope(browser):
                 {"name": filename, "mimeType": "text/plain", "buffer": marker.encode()})
             page.locator("#intake-materials").get_by_text(filename).wait_for()
 
-        def submit(question):
+        def submit(question, title="导线的磁力"):
             page.locator("#question").fill(question)
             page.locator("#go").click()
-            page.get_by_role("heading", name="导线的磁力").wait_for()
+            page.get_by_role("heading", name=title).wait_for()
 
         def follow(question):
             page.locator("#result summary").get_by_text("继续追问").click()
@@ -210,7 +211,7 @@ def verify_material_scope(browser):
             with page.expect_response(lambda response: response.url.endswith("/knowledge/answer")) as response:
                 page.get_by_role("button", name="提交追问").click()
             assert response.value.ok
-            page.get_by_text(question, exact=True).wait_for(state="attached")
+            page.locator("#result details > p").filter(has_text=question).wait_for(state="attached")
 
         try:
             page.goto(url)
@@ -226,13 +227,20 @@ def verify_material_scope(browser):
             assert marker in model.inquiries[-1]["learner_materials"]
             page.get_by_role("button", name="带上资料开始新问题").click()
             page.locator("#intake-materials").get_by_text(filename).wait_for()
-            submit("显式沿用")
+            page.get_by_text("学习方式", exact=True).click()
+            page.locator("[data-mode=explore]").click()
+            submit("显式沿用", "显式沿用")
             assert marker in model.inquiries[-1]["learner_materials"]
+            branch = page.get_by_role("button", name=marker, exact=True)
+            branch.wait_for()
             page.get_by_role("button", name="移除 " + filename).click()
+            assert branch.is_hidden()
             follow("移除后追问")
             assert marker not in str(model.inquiries[-1])
             page.locator("#home").click()
             assert page.locator("#intake-materials .current-materials").is_hidden()
+            page.get_by_text("学习方式", exact=True).click()
+            page.locator("[data-mode=answer]").click()
             submit("无关新题")
             assert "learner_materials" not in model.inquiries[-1] and "parent" not in model.inquiries[-1]
             page.locator("#history-page").click()

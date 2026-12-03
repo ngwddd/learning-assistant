@@ -183,7 +183,8 @@ function drawInquiry(question, response, knowledgeId, followups = [], context = 
   notes.append(node("summary", "继续追问"));
   const next = {parent_id: knowledgeId, mode: isExplore ? "explore" : "answer"};
   const omittedSource = reading.used_materials && !materials.length;
-  if (omittedSource) next.omit_parent_answer = true;
+  if (omittedSource || reading.omit_parent_answer) next.omit_parent_answer = true;
+  const branches = isExplore && followups.length ? section("继续探索") : null;
   const sources = node("div");
   const refreshSources = () => {
     sources.replaceChildren(materialSelection(materials, index => {
@@ -191,6 +192,7 @@ function drawInquiry(question, response, knowledgeId, followups = [], context = 
       next.omit_parent_answer = true;
       refreshSources();
     }));
+    if (branches) branches.hidden = Boolean(next.omit_parent_answer);
     if (next.omit_parent_answer) sources.append(node("p", "追问将沿用原问题，略去上一条回答。", "line-note"));
     if (materials.length) actions(sources, button("带上资料开始新问题", () => showHome(materials)));
   };
@@ -198,8 +200,7 @@ function drawInquiry(question, response, knowledgeId, followups = [], context = 
   result.append(sources);
   const follow = input("你在哪一步卡住了？", notes, field => {field.rows = 2;}, "textarea");
   actions(notes, button("提交追问", () => answer(follow.value.trim(), next, materials), true));
-  if (isExplore && followups.length) {
-    const branches = section("继续探索");
+  if (branches) {
     actions(branches, ...followups.slice(0, 3).map(item => button(item, () => answer(item, next, materials))));
     result.append(branches);
   }
@@ -210,7 +211,8 @@ function drawInquiry(question, response, knowledgeId, followups = [], context = 
     button("相关视频", () => relatedVideos(inquiryTitle(question), () => openInquiry(knowledgeId))));
   if (!response.includes("<<EN>>")) actions(more, button("翻译已保存的讲解", async () => {
     const localized = await api("network/translate", {id: knowledgeId});
-    drawInquiry(question, localized.answer, knowledgeId, followups, context, reading, materials);
+    drawInquiry(question, localized.answer, knowledgeId, followups, context,
+      {...reading, omit_parent_answer: next.omit_parent_answer}, materials);
   }));
   result.append(notes, more);
 }
