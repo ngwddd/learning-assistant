@@ -77,10 +77,27 @@ def plan_basis(store, sid, goal, material_ids=None):
             candidates=knowledge.reuse_candidates(store, sid, goal["terminal"], (store.get_session(sid)["raw_goal"],)))
     return basis
 
+def initial_drafts(store, sid):
+    return store.main.execute(
+        "SELECT id,plan FROM web_draft WHERE json_extract(plan,'$.session_id')=? "
+        "AND COALESCE(json_extract(plan,'$.kind'),'')!='replan' ORDER BY rowid DESC", (sid,))
+
+
+def draft_outline(plan):
+    return [{"name": band["name"], "skills": [node["name"] for node in band["skills"]]}
+            for band in plan["bands"]]
+
+
+def require_visible_course(store, sid):
+    if store.main.execute("SELECT 1 FROM web_hidden_course WHERE session_id=?", (sid,)).fetchone():
+        raise ToolError("E_NOTFOUND", "该课程草案已放弃")
+
+
 def generate(app, args):
     sid = args["session_id"]
     with app.store() as store:
         session = need_session(store, sid)
+        require_visible_course(store, sid)
         goal = store.goal_get(sid)
         if not goal:
             raise ToolError("E_CONFLICT", "请先确认学习目标")
@@ -130,6 +147,7 @@ def generate(app, args):
                 exercise.pop("verification", None)
 
     def finalize(store):
+        require_visible_course(store, sid)
         if store.goal_get(sid) != goal:
             raise ToolError("E_CONFLICT", "目标有变化，请重新生成草案")
         if plan_basis(store, sid, goal, material_ids) != context_basis:
@@ -149,8 +167,7 @@ def generate(app, args):
                 raise ToolError("E_MODEL_OUTPUT", "模型草案未通过课程业务校验") from None
             raise
         draft_id = records.save_draft(store.main, {**plan, "_context_basis": context_basis}, goal)
-        outline = [{"name": band["name"], "skills": [node["name"] for node in band["skills"]]}
-                   for band in plan["bands"]]
+        outline = draft_outline(plan)
         return {"draft_id": draft_id, "preview": preview, "outline": outline, "usage": usage,
                 "alignment_usage": alignment, "prior_ability_candidates": candidates}
 

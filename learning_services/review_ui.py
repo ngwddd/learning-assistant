@@ -44,15 +44,30 @@ def _project(ident, items, answers):
 def execute(store, route, args):
     db = store.main
     if route == "workspace/recent":
-        notes = [{"kind": "inquiry", "id": row["id"], "title": topic_label(row["question"]),
-                  "created_at": row["created_at"], "mode": row["mode"]} for row in db.execute(
-                      "SELECT id,question,created_at,json_extract(generation,'$.mode') AS mode FROM knowledge_note "
-                      "WHERE archived=0 ORDER BY rowid DESC LIMIT 25")]
-        courses = [{"kind": "course", **dict(row)} for row in db.execute(
-            "SELECT id,title,created_at FROM session WHERE id NOT IN (SELECT session_id FROM web_hidden_course) "
-            "ORDER BY rowid DESC LIMIT 25")]
-        return {"history": sorted(notes + courses, key=lambda row: row["created_at"], reverse=True)[:25]}
+        notes = [{"kind": "inquiry", "id": row["id"], "title": row["short_title"] or topic_label(row["question"]),
+                  "created_at": row["created_at"], "mode": "memory" if row["quiz"] else row["mode"]}
+                 for row in db.execute(
+                     "SELECT n.id,n.question,n.created_at,q.note_id AS quiz,json_extract(n.generation,'$.mode') AS mode, "
+                     "json_extract(n.generation,'$.title') AS short_title "
+                     "FROM knowledge_note n LEFT JOIN web_quiz q ON q.note_id=n.id "
+                     "WHERE n.archived=0 ORDER BY n.rowid DESC LIMIT 25")]
+        courses = [{"kind": "course", **dict(row), "pending": not bool(row["started"])} for row in db.execute(
+            "SELECT s.id,s.title,s.created_at,EXISTS(SELECT 1 FROM path p WHERE p.session_id=s.id) AS started, "
+            "EXISTS(SELECT 1 FROM web_draft d WHERE json_extract(d.plan,'$.session_id')=s.id "
+            "AND COALESCE(json_extract(d.plan,'$.kind'),'')!='replan') AS saved_draft "
+            "FROM session s WHERE s.id NOT IN (SELECT session_id FROM web_hidden_course) ORDER BY s.rowid DESC LIMIT 25")]
+        return {"history": sorted(notes + courses, key=lambda row: row["created_at"], reverse=True)[:25],
+                "pending_course": next((row for row in courses if row["pending"] and row["saved_draft"]), None)}
     ident = args["id"]
+    if route == "workspace/discard_draft":
+        if not store.get_session(ident):
+            raise ToolError("E_NOTFOUND", "课程不存在")
+        if store.path_active(ident):
+            raise ToolError("E_CONFLICT", "课程已开始，无法作为草案放弃")
+        db.execute("DELETE FROM web_draft WHERE json_extract(plan,'$.session_id')=? "
+                   "AND COALESCE(json_extract(plan,'$.kind'),'')!='replan'", (ident,))
+        db.execute("INSERT OR IGNORE INTO web_hidden_course VALUES (?)", (ident,))
+        return {"id": ident, "discarded": True}
     if route == "workspace/hide":
         if args["kind"] == "course":
             if not db.execute("SELECT 1 FROM session WHERE id=?", (ident,)).fetchone():

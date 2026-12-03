@@ -2,6 +2,13 @@
 
 let studyLocale = localStorage.getItem("study-locale") === "en" ? "en" : "zh";
 const labelsEN = {
+  "主导航":"Main navigation","语音语言":"Dictation language","学习内容":"Learning content",
+  "原始提问":"Original question","继续探索":"Explore a branch","先答一道题":"Try one question",
+  "参考解析":"Worked solution","核对我的答案":"Check my answer","直接看解析":"Show solution",
+  "请先填写答案":"Enter an answer first","查看结果":"See results","课程草案":"Course draft",
+  "已开始课程":"Started course","单次回答":"Single answer","自测":"Self-test","继续草案":"Resume draft",
+  "放弃草案":"Discard draft","开始第一节":"Start the first lesson",
+  "放弃这份草案？未开始的课程和本次草案设置将从学习记录移除。":"Discard this draft? The unstarted course and its draft settings will be removed from your history.",
   "知识点":"Key concepts","学习提醒":"Study reminder","核心思路有了，再补充一下":"You have part of the idea. Here’s what to add.","这一点可以再试试":"Let’s revisit this point","查看首次作答":"See first attempt","再测一次":"Try again","不限":"Unlimited",
   "设置":"Settings","学习方式":"Mode","开始":"Start","解释与示例":"Explanation and example",
   "从一个问题开始。先读懂，再用一道题检验。":"Start with a question. Learn the basics, then try one exercise.",
@@ -110,13 +117,17 @@ function applyStudyLanguage() {
       element.firstChild.nodeValue = translate(element.dataset.studyLabel);
     }
   });
+  document.querySelectorAll("[data-study-aria]").forEach(element => {
+    const label = translate(element.dataset.studyAria);
+    element.setAttribute("aria-label", element.dataset.ariaSubject ? label + " " + element.dataset.ariaSubject : label);
+  });
   document.querySelectorAll("[data-study-placeholder]").forEach(element => {
     element.placeholder = translate(element.dataset.studyPlaceholder);
   });
   document.querySelectorAll("[data-content-language]").forEach(element => {
     element.hidden = element.dataset.contentLanguage !== studyLocale;
   });
-  const inquiry = $("#result:not([hidden]) [data-points-title]");
+  const inquiry = $("#result:not([hidden]) [data-inquiry-outline]");
   if (inquiry) renderInquiryPoints(inquiry);
   if (localeRendered && $("#result").contains(localeRendered.panel)) localeRendered.render();
 }
@@ -125,6 +136,10 @@ function setupStudyUI() {
   document.querySelectorAll("header button, h1, h2, summary, summary span, button, .modes span, strong, .home-intro, label").forEach(element => {
     const text = element.firstChild?.nodeType === Node.TEXT_NODE ? element.firstChild.nodeValue.trim() : "";
     if (text && Object.hasOwn(labelsEN, text)) element.dataset.studyLabel = text;
+  });
+  document.querySelectorAll("[aria-label]").forEach(element => {
+    const label = element.getAttribute("aria-label");
+    if (Object.hasOwn(labelsEN, label)) element.dataset.studyAria = label;
   });
   document.querySelectorAll("[placeholder]").forEach(element => {
     element.dataset.studyPlaceholder = element.placeholder;
@@ -144,6 +159,12 @@ function inquiryTitle(question) {
     .replace(/(?:是什么|是什么意思|是做什么的)$/,"").trim().slice(0,56) || question.slice(0,56);
 }
 
+function shortInquiryTitle(question) {
+  const topic = inquiryTitle(question).split(/[？?。；;、]/, 1)[0];
+  const limit = /[\p{Script=Han}]/u.test(topic) ? 24 : 52;
+  return topic.length > limit ? topic.slice(0, limit).trimEnd() + "…" : topic;
+}
+
 function inquiryText(response, className = "answer") {
   const content = node("div", "", className);
   function inline(el, text) {
@@ -161,7 +182,8 @@ function inquiryText(response, className = "answer") {
       continue;
     }
     let list;
-    const lines = part.replace(/([ \t]+|(?<=[。；：！？]))(?=(?:\d{1,2}[）)、]|\d{1,2}\.(?=\s)|[①-⑳]))/gu,"\n");
+    const continuousMath = part.replace(/([=+×÷−])[^\S\r\n]*\r?\n[^\S\r\n]*(?=[\d(（])/gu, "$1 ");
+    const lines = continuousMath.replace(/([ \t]+|(?<=[。；：！？]))(?=(?:\d{1,2}[）、]|[①-⑳]))/gu,"\n");
     for (const raw of lines.split(/\r?\n/)) {
       const line = raw.trim();
       if (!line) { list = null; continue; }
@@ -185,8 +207,22 @@ function inquiryText(response, className = "answer") {
 
 function renderInquiryPoints(answerBlock) {
   const visibleAnswer = answerBlock.querySelector("[data-content-language]:not([hidden])") || answerBlock;
-  const headings = [...visibleAnswer.querySelectorAll("h3,strong")].slice(0, 4).map(el => el.textContent);
-  learningPoints(answerBlock.dataset.pointsTitle, headings, "");
+  const headings = [...visibleAnswer.querySelectorAll("h3")].filter(heading =>
+    /[\p{L}]{2}/u.test(heading.textContent) && !/^\s*[=+−\d]/.test(heading.textContent));
+  const rail = $("#learning-points");
+  rail.hidden = !headings.length;
+  rail.replaceChildren();
+  if (!headings.length) return;
+  const list = node("ul");
+  headings.forEach((heading, index) => {
+    heading.id = "inquiry-section-" + (visibleAnswer.dataset.contentLanguage || "single") + "-" + index;
+    const link = node("a", heading.textContent);
+    link.href = "#" + heading.id;
+    const item = node("li");
+    item.append(link);
+    list.append(item);
+  });
+  rail.append(node("h2", "知识点"), list);
 }
 
 function inquiryLanguages(response) {
@@ -203,11 +239,27 @@ function inquiryLanguages(response) {
   return container;
 }
 
+function inquiryPractice(practice) {
+  const panel = section("先答一道题");
+  panel.append(inquiryLanguages(practice.prompt_zh + "\n<<EN>>\n" + practice.prompt_en));
+  const field = input("你的答案", panel, control => { control.rows = 2; }, "textarea");
+  const solution = node("div");
+  solution.hidden = true;
+  solution.append(node("h3", "参考解析"), inquiryLanguages(practice.solution_zh + "\n<<EN>>\n" + practice.solution_en));
+  const reveal = () => { solution.hidden = false; };
+  actions(panel, button("核对我的答案", () => {
+    if (!field.value.trim()) throw new Error(translate("请先填写答案"));
+    reveal();
+  }, true), button("直接看解析", reveal));
+  panel.append(solution);
+  return panel;
+}
+
 async function openInquiry(id, title) {
   const data = await api("network/open", {id});
   const generation = data.note.generation || {};
   const mode = generation.mode === "explore" ? "explore" : "answer";
-  drawInquiry(data.note.question || title, data.localized_answer || data.note.answer, id, generation.followups || [], {mode});
+  drawInquiry(data.note.question || title, data.localized_answer || data.note.answer, id, generation.followups || [], {mode}, generation);
   focusLearningResult();
 }
 
@@ -257,7 +309,8 @@ async function openQuiz(id, title, initial, back = () => openInquiry(id)) {
       if (selected != null) {
         const label = selected === item.correct ? "正确" : "这题还没答对";
         panel.append(node("h3", label), inquiryText(item["explanation_" + studyLocale], "lesson-copy"));
-        actions(panel, button("下一题", () => { index += 1; render(); }, true));
+        actions(panel, button(index === data.items.length - 1 ? "查看结果" : "下一题",
+          () => { index += 1; render(); }, true));
       }
       if (index > 0) actions(panel, button("上一步", () => { index -= 1; render(); }));
     }

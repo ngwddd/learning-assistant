@@ -94,7 +94,9 @@ async function api(path, data = {}, signal, logicalId) {
   if (!response.ok) {
     const message = payload.message || payload.code || "请求失败";
     if (payload.code === "E_MODEL_BUSY") throw new Error(message + "。稍后点击相同操作会继续原请求。");
-    throw new Error(message);
+    const error = new Error(message);
+    error.code = payload.code;
+    throw error;
   }
   return payload;
 }
@@ -120,13 +122,18 @@ async function recent() {
   for (const entry of data.history) {
     const row = node("li", "", "history-row");
     const title = entry.title;
-    const open = button(title, () => entry.kind === "course" ? openCourse(entry.id) : openInquiry(entry.id, title));
-    if (entry.kind === "inquiry") {
-      delete open.dataset.studyLabel;
-      open.textContent = title;
-      open.append(node("span", " · "), node("span", entry.mode === "explore" ? "探索" : "了解"));
-    }
+    const open = button(title, () => entry.kind === "course" ? openCourse(entry.id) :
+      entry.mode === "memory" ? openQuiz(entry.id, title) : openInquiry(entry.id, title));
+    const kind = entry.kind === "course" ? (entry.pending ? "课程草案" : "已开始课程") :
+      ({memory: "自测", explore: "探索"}[entry.mode] || "单次回答");
+    delete open.dataset.studyLabel;
+    open.textContent = title;
+    open.append(node("span", " · "), node("span", kind));
     const remove = button("删除", async () => {
+      if (entry.kind === "course" && entry.pending) {
+        await discardCourse({sessionId: entry.id}, await workspaceKey("course"));
+        return;
+      }
       if (!confirm(translate("从学习记录删除这条记录？"))) return;
       await api("workspace/hide", {id: entry.id, kind: entry.kind});
       if (entry.kind === "course" && sessionStorage.getItem(state.sessionKey) === entry.id) {
@@ -137,27 +144,37 @@ async function recent() {
       if (job?.sessionId === entry.id) sessionStorage.removeItem(storage);
       await recent();
     });
+    remove.dataset.studyAria = "删除";
+    remove.dataset.ariaSubject = title;
     remove.setAttribute("aria-label", translate("删除") + " " + title);
     row.append(open, remove);
     list.append(row);
   }
   if (!data.history.length) list.append(node("li", "还没有学习记录", "line-note"));
+  return data;
 }
 
 async function answer(question, context = {}) {
   if (!question) throw new Error("请输入想了解的问题");
-  const data = await api("knowledge/answer", {question, ...context, bilingual: true});
+  const data = await api("knowledge/answer", {question, ...context, bilingual: true, with_practice: context.mode === "answer"});
+  drawInquiry(question, data.answer, data.knowledge_id, data.followups, context, data);
   await recent();
-  drawInquiry(question, data.answer, data.knowledge_id, data.followups, context);
 }
 
-function drawInquiry(question, response, knowledgeId, followups = [], context = {}) {
-  show(inquiryTitle(question));
-  if (context.mode) result.append(node("p", context.mode === "explore" ? "探索 · 主题导览" : "了解 · 单题解答", "line-note"));
+function drawInquiry(question, response, knowledgeId, followups = [], context = {}, reading = {}) {
+  const title = reading.title?.trim() || shortInquiryTitle(question);
+  show(title);
+  const original = node("details", "", "secondary-tools");
+  original.append(node("summary", "原始提问"), node("p", question));
+  result.append(original);
   const answerBlock = inquiryLanguages(response);
-  answerBlock.dataset.pointsTitle = inquiryTitle(question);
-  renderInquiryPoints(answerBlock);
+  answerBlock.dataset.inquiryOutline = "true";
   result.append(answerBlock, node("p", "模型回答 · 来源未核验", "line-note"));
+  renderInquiryPoints(answerBlock);
+  if (reading.inquiry_practice?.prompt_zh && reading.inquiry_practice?.prompt_en &&
+      reading.inquiry_practice?.solution_zh && reading.inquiry_practice?.solution_en) {
+    result.append(inquiryPractice(reading.inquiry_practice));
+  }
   const isExplore = context.mode === "explore";
   const notes = node("details", "", "secondary-tools");
   notes.append(node("summary", "继续追问"));
@@ -165,8 +182,10 @@ function drawInquiry(question, response, knowledgeId, followups = [], context = 
     ...(context.materials && {materials: context.materials})};
   const follow = input("你在哪一步卡住了？", notes, field => {field.rows = 2;}, "textarea");
   actions(notes, button("提交追问", () => answer(follow.value.trim(), next), true));
-  if (isExplore) {
-    for (const item of followups) actions(notes, button(item, () => answer(item, next)));
+  if (isExplore && followups.length) {
+    const branches = section("继续探索");
+    actions(branches, ...followups.slice(0, 3).map(item => button(item, () => answer(item, next))));
+    result.append(branches);
   }
   actions(result, button("生成学习路径", () => newCourse(question, knowledgeId), true));
   const more = node("details", "", "secondary-tools");
@@ -175,7 +194,7 @@ function drawInquiry(question, response, knowledgeId, followups = [], context = 
     button("相关视频", () => relatedVideos(inquiryTitle(question), () => openInquiry(knowledgeId))));
   if (!response.includes("<<EN>>")) actions(more, button("翻译已保存的讲解", async () => {
     const localized = await api("network/translate", {id: knowledgeId});
-    drawInquiry(question, localized.answer, knowledgeId, followups, context);
+    drawInquiry(question, localized.answer, knowledgeId, followups, context, reading);
   }));
   result.append(notes, more);
 }
@@ -196,8 +215,10 @@ async function newCourse(goal, knowledgeId) {
   if (!state.token) return api("goals/open", {raw_goal: goal});
   const storage = await workspaceKey("course");
   let job = JSON.parse(sessionStorage.getItem(storage) || "null");
-  if (job && (job.goal !== goal || job.knowledgeId !== knowledgeId)) throw new Error("请先继续或放弃尚未发布的课程草案");
+  if (job && (job.goal !== goal || job.knowledgeId !== knowledgeId)) return showPendingJob(job, storage);
   if (!job) {
+    const {pending_course: existing} = await api("workspace/recent");
+    if (existing) return showPendingJob({goal: existing.title, sessionId: existing.id}, storage);
     job = {id: crypto.randomUUID(), goal, knowledgeId, materials: currentMaterials(), revision: 0};
     sessionStorage.setItem(storage, JSON.stringify(job));
   }
@@ -205,6 +226,7 @@ async function newCourse(goal, knowledgeId) {
 }
 
 async function resumeJob(job, storage) {
+  if (job.sessionId) return openCourse(job.sessionId, undefined, {workflow: {job, storage}});
   const suffix = path => job.id + "-" + path;
   const opened = job.knowledgeId
     ? await api("network/course", {id: job.knowledgeId, goal: job.goal}, undefined, suffix("open"))
@@ -214,10 +236,7 @@ async function resumeJob(job, storage) {
   sessionStorage.setItem(storage, JSON.stringify(job));
   state.session = sid;
   if (state.sessionKey) sessionStorage.setItem(state.sessionKey, sid);
-  await api("goals/confirm", {session_id: sid, terminal: job.goal}, undefined, suffix("confirm"));
-  await recent();
-  if (job.configure) return prepareCourse(sid, job, storage);
-  await draftCourse(sid, {job, storage});
+  return openCourse(sid, undefined, {workflow: {job, storage}, generate: true});
 }
 
 async function prepareCourse(sid, job, storage) {
@@ -283,23 +302,47 @@ async function prepareCourse(sid, job, storage) {
   result.append(researchForm(data.profile, data.research, sid, confirm));
 }
 
+function clearCourseJob(storage, sid) {
+  const current = JSON.parse(sessionStorage.getItem(storage) || "null");
+  if (current && current.sessionId === sid) sessionStorage.removeItem(storage);
+}
+
+async function discardCourse(job, storage) {
+  if (!confirm(translate("放弃这份草案？未开始的课程和本次草案设置将从学习记录移除。"))) return;
+  if (job.sessionId) {
+    await api("workspace/discard_draft", {id: job.sessionId});
+    if (state.sessionKey && sessionStorage.getItem(state.sessionKey) === job.sessionId) {
+      sessionStorage.removeItem(state.sessionKey);
+    }
+  }
+  clearCourseJob(storage, job.sessionId);
+  if (state.session === job.sessionId) state.session = null;
+  studyPage("home");
+  await recent();
+}
+
 function showPendingJob(job, storage) {
   show("继续课程草案");
   result.append(node("p", job.goal));
-  actions(result, button("继续上次操作", () => resumeJob(job, storage), true), button("放弃本地草案", async () => {
-    sessionStorage.removeItem(storage);
-    studyPage("home");
-  }));
+  actions(result, button("继续草案", () => resumeJob(job, storage), true),
+    button("放弃草案", () => discardCourse(job, storage)));
+  focusLearningResult();
 }
 
 async function draftCourse(sid, workflow = null) {
   const {job, storage} = workflow || {};
   const prepared = job ? job.materials : currentMaterials();
   const materials = Array.isArray(prepared) ? prepared : (prepared ? [prepared] : []);
-  const id = job ? job.id + "-generate-" + job.revision : undefined;
-  const draft = await api("plans/generate", {session_id: sid, method_execution: true, ...(materials.length ? {materials} : {}),
+  const request = {session_id: sid, method_execution: true, ...(materials.length ? {materials} : {}),
     ...(job?.subjects?.length ? {subjects: job.subjects} : {}),
-    ...(job?.materialIds?.length ? {material_ids: job.materialIds} : {})}, undefined, id);
+    ...(job?.materialIds?.length ? {material_ids: job.materialIds} : {})};
+  const id = job ? "draft-" + await requestHash([job.id, job.revision, request]) : undefined;
+  const draft = await api("plans/generate", request, undefined, id);
+  showCourseDraft(sid, draft, workflow);
+}
+
+function showCourseDraft(sid, draft, workflow) {
+  const {job, storage} = workflow || {};
   show("课程预览");
   const list = node("ol", "", "path-bands");
   for (const band of draft.outline) list.append(node("li", band.name + " · " + band.skills.join("、")));
@@ -311,9 +354,9 @@ async function draftCourse(sid, workflow = null) {
     }
     result.append(prior);
   }
-  actions(result, button("开始学习", async () => {
-    await api("plans/publish", {draft_id: draft.draft_id}, undefined, job ? job.id + "-publish-" + job.revision : undefined);
-    if (storage) sessionStorage.removeItem(storage);
+  actions(result, button("开始第一节", async () => {
+    await api("plans/publish", {draft_id: draft.draft_id});
+    if (storage) clearCourseJob(storage, sid);
     await openCourse(sid);
   }, true), ...(job ? [button("调整学习起点", () => prepareCourse(sid, job, storage))] : []), button("重新生成草案", async () => {
     if (job) {
@@ -322,6 +365,8 @@ async function draftCourse(sid, workflow = null) {
     }
     await draftCourse(sid, workflow);
   }));
+  if (storage) actions(result, button("放弃草案", () => discardCourse({sessionId: sid}, storage)));
+  focusLearningResult();
 }
 
 const modes = {
@@ -347,7 +392,7 @@ async function runEntry(mode, content) {
   if (mode === "learn") {
     await newCourse(content);
   } else if (mode === "memory") {
-    const data = await api("knowledge/answer", {question: content, mode: "answer", bilingual: true,
+    const data = await api("knowledge/answer", {question: content, mode: "memory", bilingual: true,
       ...(materials.length ? {materials} : {})});
     drawInquiry(content, data.answer, data.knowledge_id, [], {mode: "answer"});
     await recent();
@@ -430,12 +475,24 @@ async function restoreWorkspace() {
     return examDesk(state.session, assessment.paper.node_code, assessment);
   }
   await restoreMaterials();
-  await recent();
+  const history = await recent();
   const storage = await workspaceKey("course");
   const job = JSON.parse(sessionStorage.getItem(storage) || "null");
-  if (job) return showPendingJob(job, storage);
+  if (job?.sessionId) {
+    if (history.history.some(entry => entry.kind === "course" && entry.id === job.sessionId)) {
+      return openCourse(job.sessionId, undefined, {workflow: {job, storage}});
+    }
+    try {
+      return await openCourse(job.sessionId, undefined, {workflow: {job, storage}});
+    } catch (error) {
+      if (error.code !== "E_NOTFOUND") throw error;
+      clearCourseJob(storage, job.sessionId);
+    }
+  }
+  if (job && !job.sessionId) return showPendingJob(job, storage);
+  if (history.pending_course) return openCourse(history.pending_course.id);
   const sid = sessionStorage.getItem(state.sessionKey);
-  if (sid) await openCourse(sid);
+  if (sid && history.history.some(entry => entry.kind === "course" && entry.id === sid)) await openCourse(sid);
 }
 async function connectOnLoad() {
   const response = await fetch("/v1/auth/workspace", {headers: {"X-Study-Bootstrap": "1"}});

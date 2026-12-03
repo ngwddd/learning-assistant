@@ -213,3 +213,7 @@ button[aria-busy=true]::after, .status[data-study-label="处理中…"]::before 
     top: 1.5rem;
   }
 }
+
+#learning-points a { text-decoration-color: var(--line); text-underline-offset: .17em; }
+#learning-points a:hover, #learning-points a:focus-visible { text-decoration-color: currentColor; }
+.result h3[id^="inquiry-section-"] { scroll-margin-block-start: 1rem; }
