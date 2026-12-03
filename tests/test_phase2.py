@@ -339,6 +339,30 @@ class Phase2Test(unittest.TestCase):
                 app.execute("knowledge/answer", {"question": "三细是什么？"}, "two")
             self.assertEqual(blocked.exception.code, "E_MODEL_BUDGET")
 
+    def test_repair_first_exercise_and_read_saved_feedback(self):
+        class RepairThenAlign(WebModel):
+            aligned = False
+            repairs = 0
+
+            def generate(self, task, instructions, context, schema, **kwargs):
+                generation = super().generate(task, instructions, context, schema, **kwargs)
+                if task == "course_first_exercise":
+                    self.aligned = True
+                    self.repairs += 1
+                return generation
+
+        with TemporaryDirectory() as root, running(root, model := RepairThenAlign()) as call:
+            scope, published = create(call)
+            self.assertEqual(model.repairs, 1)
+            self.assertIsNone(expect(call, "learning/feedback", scope)["feedback"])
+            task = published["first_session"]["tasks"][0]
+            saved = expect(call, "learning/submit", {**scope, "task_id": task["id"], "answer": "15"})
+            evidence = expect(call, "learning/feedback", {**scope, "attempt_id": saved["attempt_id"]})["feedback"]
+            self.assertEqual(evidence["answer"], "15")
+            self.assertEqual(evidence["task_id"], task["id"])
+            self.assertNotIn("reference", evidence)
+            expect(call, "learning/feedback", scope, 404, token="beta")
+
     def test_busy_model_status_and_replay_without_second_supplier_call(self):
         entered = Event()
         released = Event()
