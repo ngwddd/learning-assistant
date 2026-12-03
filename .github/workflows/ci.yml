@@ -46,6 +46,9 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python }}
+      - name: Check Windows PDF extraction
+        if: runner.os == 'Windows'
+        run: python -X utf8 -m unittest tests.test_deployment.DeploymentTest.test_pdf_text_and_empty_page
       - run: python -X utf8 scripts/baseline_imports.py HEAD --check-core
       - name: Audit function references and transaction exceptions
         run: python -X utf8 scripts/maintenance_audit.py maintenance-inventory.json
@@ -102,6 +105,8 @@ jobs:
           python-version: '3.13'
       - run: python -m pip install playwright==1.65.2
       - run: python -m playwright install --with-deps chromium
+      - run: sudo apt-get install -y poppler-utils
+      - run: python -X utf8 -m unittest tests.test_deployment.DeploymentTest.test_pdf_text_and_empty_page
       - run: python -X utf8 scripts/verify_web_ui.py
 
   container:

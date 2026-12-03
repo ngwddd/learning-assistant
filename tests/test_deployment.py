@@ -11,11 +11,12 @@ from urllib.request import Request, urlopen
 from learning_web.http import make_server
 from pathlib import Path
 from io import BytesIO
+import shutil
 import sqlite3
 import tarfile
 from zipfile import ZipFile
 from tempfile import TemporaryDirectory
-from unittest import TestCase
+from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 from learning_web.backup import ISOLATED_MARKER, MANIFEST, backup, restore
@@ -41,6 +42,38 @@ class DeploymentTest(TestCase):
             self.assertEqual((status, len(excerpt["content"]), excerpt["truncated"]), (200, 3000, True))
             self.assertEqual(call("library/extract", {"filename": "broken.docx", "data": "dGVzdA=="})[0], 400)
             self.assertEqual(call("library/list", {})[1]["items"], [])
+
+    @skipUnless(shutil.which("pdftotext"), "requires the deployed Poppler extractor")
+    def test_pdf_text_and_empty_page(self):
+        def pdf(text):
+            content = (f"BT /F1 14 Tf 20 120 Td ({text}) Tj ET".encode() if text else b"")
+            objects = (
+                b"<< /Type /Catalog /Pages 2 0 R >>",
+                b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 160] "
+                b"/Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+                b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+                f"<< /Length {len(content)} >>\nstream\n".encode() + content + b"\nendstream",
+            )
+            output = bytearray(b"%PDF-1.4\n")
+            positions = []
+            for index, value in enumerate(objects, 1):
+                positions.append(len(output))
+                output.extend(f"{index} 0 obj\n".encode() + value + b"\nendobj\n")
+            xref = len(output)
+            output.extend(b"xref\n0 6\n0000000000 65535 f \n")
+            for offset in positions:
+                output.extend(f"{offset:010d} 00000 n \n".encode())
+            output.extend(f"trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode())
+            return b64encode(output).decode()
+
+        with TemporaryDirectory() as folder, running(folder, None) as call:
+            status, result = call("library/extract", {"filename": "chapter.pdf", "data": pdf("Fixture chapter 38")})
+            self.assertEqual(status, 200, result)
+            self.assertEqual(result["content"], "Fixture chapter 38")
+            status, result = call("library/extract", {"filename": "blank.pdf", "data": pdf("")})
+            self.assertEqual(status, 400)
+            self.assertIn("OCR", result["message"])
 
     def test_password_workspace_needs_no_token_and_uses_independent_storage(self):
         salt = b"unique-test-salt"

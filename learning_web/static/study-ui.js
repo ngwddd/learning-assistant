@@ -2,6 +2,10 @@
 
 let studyLocale = localStorage.getItem("study-locale") === "en" ? "en" : "zh";
 const labelsEN = {
+  "本次发送的资料":"Materials sent with this question", "带上资料开始新问题":"Start a new question with these materials",
+  "临时资料只用于本题。":"Temporary materials apply to this question.", "移除":"Remove",
+  "查看参考解析":"View worked solution", "模型批改":"AI grading",
+  "追问将沿用原问题，略去上一条回答。":"The follow-up uses the original question and omits the previous answer.",
   "主导航":"Main navigation","语音语言":"Dictation language","学习内容":"Learning content",
   "原始提问":"Original question","继续探索":"Explore a branch","先答一道题":"Try one question",
   "参考解析":"Worked solution","核对我的答案":"Check my answer","直接看解析":"Show solution",
@@ -119,7 +123,8 @@ function applyStudyLanguage() {
   });
   document.querySelectorAll("[data-study-aria]").forEach(element => {
     const label = translate(element.dataset.studyAria);
-    element.setAttribute("aria-label", element.dataset.ariaSubject ? label + " " + element.dataset.ariaSubject : label);
+    const subject = element.dataset.ariaSubject || translate(element.dataset.ariaSubjectLabel || "");
+    element.setAttribute("aria-label", subject ? label + " " + subject : label);
   });
   document.querySelectorAll("[data-study-placeholder]").forEach(element => {
     element.placeholder = translate(element.dataset.studyPlaceholder);
@@ -241,13 +246,14 @@ function inquiryLanguages(response) {
 
 function inquiryPractice(practice) {
   const panel = section("先答一道题");
+  panel.classList.add("practice-block");
   panel.append(inquiryLanguages(practice.prompt_zh + "\n<<EN>>\n" + practice.prompt_en));
   const field = input("你的答案", panel, control => { control.rows = 2; }, "textarea");
-  const solution = node("div");
+  const solution = node("div", "", "practice-solution");
   solution.hidden = true;
   solution.append(node("h3", "参考解析"), inquiryLanguages(practice.solution_zh + "\n<<EN>>\n" + practice.solution_en));
   const reveal = () => { solution.hidden = false; };
-  actions(panel, button("核对我的答案", () => {
+  actions(panel, button("查看参考解析", () => {
     if (!field.value.trim()) throw new Error(translate("请先填写答案"));
     reveal();
   }, true), button("直接看解析", reveal));

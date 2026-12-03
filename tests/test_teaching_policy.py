@@ -70,7 +70,7 @@ class TeachingPolicyTests(TestCase):
         self.assertIn("不受信任的数据", brief)
         self.assertIn("JSON Schema", brief)
         self.assertNotEqual(full_meta["prompt_hash"], brief_meta["prompt_hash"])
-        self.assertEqual(brief_meta["task_prompt_version"], "0.3.7")
+        self.assertEqual(brief_meta["task_prompt_version"], "0.3.8")
 
     def test_required_grading_checks_override_optimistic_or_strict_verdicts(self):
         mandatory = {"criterion": "Describe a row", "required": True, "status": "correct",
@@ -84,7 +84,11 @@ class TeachingPolicyTests(TestCase):
         candidate["verdict"] = "ok"
         candidate["checks"][1] = {**optional, "required": True}
         self.assertEqual(_constrain_grade(candidate, "A row is a single record.", [])["verdict"], "partial")
-        self.assertEqual(_constrain_grade(candidate, "Some other text", [])["verdict"], "undecidable")
+        unsupported = _constrain_grade(candidate, "Some other text", [])
+        self.assertEqual(unsupported["verdict"], "undecidable")
+        self.assertNotEqual(unsupported["reason"], candidate["reason"])
+        self.assertEqual(unsupported["checks"][0]["evidence"], "")
+        self.assertNotEqual(unsupported["checks"][0]["feedback"], mandatory["feedback"])
 
     def test_frozen_gateway_comparison(self):
         cases = list(product(CASES["topics"], CASES["cases"]))

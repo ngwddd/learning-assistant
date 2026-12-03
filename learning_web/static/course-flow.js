@@ -302,7 +302,7 @@ async function checkCourseAnswer(course, scope, attemptId, answer, prompt, extra
 }
 
 function coursePending(course, pending) {
-  courseFrame(course, course.unit.name, "作答反馈");
+  courseFrame(course, course.unit.name, "模型批改");
   const {answer, reason, task_id, attempt_id} = pending;
   result.append(node("p", "你的答案已保存。", "line-note"), inquiryText(answer, "learner-answer"));
   if (reason) result.append(gradingFeedback(pending));
@@ -333,7 +333,8 @@ function courseFeedback(course, scope, feedback, answer, prompt) {
   courseFrame(course, course.unit.name, "作答反馈");
   const heading = passed ? "这题答对了" : outcome === "partial" ? "核心思路有了，再补充一下" : "这一点可以再试试";
   const card = node("div", "", "feedback-card");
-  card.append(node("h3", heading));
+  card.append(node("p", feedback.assurance === "model_review" ? "模型批改" : "作答反馈", "line-note"),
+    node("h3", heading));
   if (prompt) card.append(inquiryText(prompt, "line-note"));
   card.append(inquiryText(answer, "learner-answer"));
   if (feedback.reason) card.append(gradingFeedback(feedback));
