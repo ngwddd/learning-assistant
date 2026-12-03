@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>登录 · 学习助手</title>
+<link rel="stylesheet" href="/app.css">
+<link rel="stylesheet" href="/login.css">
+<script defer src="/account-ui.js"></script>
+<script defer src="/login.js"></script>
+</head>
+<body class="login-page">
+<header class="login-header">
+  <a class="login-brand" href="/"><span class="brand-mark" aria-hidden="true"></span><span data-copy="brand">学习助手</span></a>
+  <nav aria-label="登录设置">
+    <button type="button" class="quiet" id="login-locale">English</button>
+    <button type="button" class="quiet" id="login-theme">深色</button>
+  </nav>
+</header>
+<main class="login-main">
+  <section class="login-card" aria-labelledby="login-title">
+    <div class="login-rule" aria-hidden="true"></div>
+    <h1 id="login-title" data-copy="signIn">登录</h1>
+    <p id="login-intro" data-copy="intro">继续你的学习路径、练习和复习。</p>
+    <form id="login-form" method="post" action="/v1/auth/login" novalidate>
+      <div id="login-name-group">
+        <label for="login-name" data-copy="username">用户名</label>
+        <input id="login-name" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="32" required>
+      </div>
+      <div id="login-secret-group">
+        <label for="login-secret" id="login-secret-label" data-copy="password">密码</label>
+        <div class="password-field">
+          <input id="login-secret" name="password" type="password" autocomplete="current-password" maxlength="256" required>
+          <button type="button" id="show-secret" class="quiet" aria-pressed="false" data-copy="show">显示</button>
+        </div>
+      </div>
+      <div id="new-secret-group" hidden>
+        <label for="new-secret" data-copy="newPassword">新密码</label>
+        <input id="new-secret" type="password" autocomplete="new-password" maxlength="128" aria-describedby="new-secret-help">
+        <p id="new-secret-help" class="line-note" data-copy="passwordHelp">至少 15 个字符。可以使用长短语或密码管理器。</p>
+      </div>
+      <p class="login-feedback" id="login-feedback" role="status" aria-live="polite" hidden></p>
+      <button type="submit" class="login-submit" data-copy="signIn">登录</button>
+    </form>
+    <div class="login-options">
+      <button type="button" id="activation-toggle" class="quiet" data-copy="activationLink">激活旧访问令牌或邀请码</button>
+      <p data-copy="inviteOnly">私有注册。开通账号或重置密码，请联系维护者。</p>
+    </div>
+  </section>
+</main>
+</body>
+</html>

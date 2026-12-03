@@ -1,0 +1,270 @@
+"""Password authentication and revocable, workspace-bound browser sessions."""
+
+from dataclasses import dataclass
+from hashlib import pbkdf2_hmac, sha256
+from hmac import compare_digest, digest as hmac_digest
+import re
+from secrets import token_hex, token_urlsafe
+from threading import BoundedSemaphore
+from time import time
+from uuid import uuid4
+
+from errors import ToolError
+from .auth_store import USERS
+
+
+ROUNDS = 600_000
+USER = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9_.-]{1,30})[A-Za-z0-9]\Z")
+WORKSPACE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9_-]{0,62})\Z")
+SECRET = re.compile(r"[A-Za-z0-9_-]{43}\Z")
+WEAK = {"passwordpassword", "password12345678", "123456789012345", "qwertyuiopasdfgh",
+        "letmeinletmeinletmein", "iloveyouiloveyou", "administrator123"}
+PUBLIC_FIELDS = "id username status must_change_password created_at last_login_at workspace_key quota_policy"
+
+
+class AuthError(ToolError):
+    def __init__(self, status, code, message, retry=0):
+        super().__init__(code, message)
+        self.status = status
+        self.retry = retry
+
+
+def denied():
+    return AuthError(401, "E_AUTH", "用户名或凭据不正确，或账号暂不可用。")
+
+
+def username_key(username):
+    if not isinstance(username, str) or not USER.fullmatch(username):
+        raise ValueError("用户名须为 3–32 位 ASCII 字母、数字、点、下划线或连字符，首尾使用字母或数字")
+    return username.lower()
+
+
+def _password_bytes(password):
+    if not isinstance(password, str) or not 1 <= len(password) <= 128:
+        raise ValueError("密码长度无效")
+    raw = password.encode("utf-8")
+    if len(raw) > 512:
+        raise ValueError("密码长度无效")
+    return raw
+
+
+def _strong(password, key):
+    _password_bytes(password)
+    value = password.strip().casefold()
+    return (len(password) >= 15 and len(value) >= 8 and value not in WEAK
+            and value != key and len(set(value)) >= 4 and not (key * 6).startswith(value))
+
+
+def new_password(password, key):
+    if not _strong(password, key):
+        raise ValueError("请使用至少 15 个字符且不易猜测的新密码，可以使用长短语或密码管理器")
+    salt = bytes.fromhex(token_hex(16))
+    raw = _password_bytes(password)
+    return f"pbkdf2_sha256${ROUNDS}${salt.hex()}${pbkdf2_hmac('sha256', raw, salt, ROUNDS).hex()}"
+
+
+def legacy_hash(encoded):
+    salt, digest = encoded.split("$")
+    if not re.fullmatch(r"[0-9a-fA-F]{32}", salt) or not re.fullmatch(r"[0-9a-fA-F]{64}", digest):
+        raise ValueError("Invalid legacy password hash")
+    return f"pbkdf2_sha256${ROUNDS}${salt.lower()}${digest.lower()}"
+
+
+def _matches(password, encoded):
+    scheme, rounds, salt, expected = encoded.split("$")
+    if scheme != "pbkdf2_sha256" or rounds != str(ROUNDS):
+        raise ValueError("Unsupported password format")
+    return compare_digest(pbkdf2_hmac("sha256", password, bytes.fromhex(salt), ROUNDS), bytes.fromhex(expected))
+
+
+def digest(value):
+    return sha256(value.encode("ascii")).hexdigest()
+
+
+@dataclass(frozen=True)
+class Session:
+    user: dict
+    token_digest: str
+    csrf: str
+    version: int
+
+    def public(self):
+        return {"user": {"username": self.user["username"], "id": self.user["id"]},
+                "workspace_namespace": self.user["id"], "csrf_token": self.csrf,
+                "must_change_password": bool(self.user["must_change_password"])}
+
+
+class AuthService:
+    def __init__(self, store, *, idle=7200, lifetime=43200, clock=time):
+        if not 60 <= idle <= lifetime <= 86400:
+            raise ValueError("Invalid authentication session expiration")
+        self.store, self.idle, self.lifetime, self.clock = store, idle, lifetime, clock
+        self.slots = BoundedSemaphore(4)
+        self.dummy = "pbkdf2_sha256$600000$" + token_hex(16) + "$" + token_hex(32)
+        with store.connect(write=True) as db:
+            db.execute("INSERT OR IGNORE INTO auth_settings VALUES ('csrf',?)", (token_hex(32),))
+            self.secret = bytes.fromhex(db.execute("SELECT value FROM auth_settings WHERE key='csrf'").fetchone()[0])
+
+    def _csrf(self, token):
+        return hmac_digest(self.secret, token.encode("ascii"), "sha256").hex()
+
+    def _throttle(self, key):
+        now = int(self.clock())
+        with self.store.connect(write=True) as db:
+            db.execute("DELETE FROM auth_throttle WHERE until<=?", (now,))
+            global_key = "!global"
+            counts = {row["key"]: row for row in db.execute("SELECT * FROM auth_throttle WHERE key IN (?,?)", (key, global_key))}
+            for ident, limit in ((global_key, 90), (key, 5)):
+                if ident in counts and counts[ident]["count"] >= limit:
+                    raise AuthError(429, "E_RATE_LIMIT", "尝试过于频繁，请稍后再试。", counts[ident]["until"] - now)
+            for ident, window in ((global_key, 60), (key, 300)):
+                db.execute("INSERT INTO auth_throttle VALUES (?,1,?) ON CONFLICT(key) DO UPDATE SET count=count+1",
+                           (ident, now + window))
+
+    def _run_kdf(self, key, action):
+        self._throttle(key)
+        if not self.slots.acquire(blocking=False):
+            raise AuthError(503, "E_BUSY", "登录服务繁忙，请稍后再试。", 2)
+        try:
+            return action()
+        finally:
+            self.slots.release()
+
+    def _user(self, db, key):
+        row = db.execute(USERS + " WHERE u.username_key=?", (key,)).fetchone()
+        return dict(row) if row else None
+
+    def _issue(self, db, user):
+        now = int(self.clock())
+        token = token_urlsafe(32)
+        hashed, csrf = digest(token), self._csrf(token)
+        db.execute("DELETE FROM auth_sessions WHERE idle_expires_at<=? OR absolute_expires_at<=?", (now, now))
+        db.execute("DELETE FROM auth_sessions WHERE user_id=? AND token_digest IN ("
+                   "SELECT token_digest FROM auth_sessions WHERE user_id=? ORDER BY created_at DESC,rowid DESC LIMIT -1 OFFSET 15)",
+                   (user["id"], user["id"]))
+        db.execute("INSERT INTO auth_sessions VALUES (?,?,?,?,?,?,?,?)",
+                   (hashed, user["id"], user["auth_version"], digest(csrf), now, now, now + self.idle, now + self.lifetime))
+        return token, Session(user, hashed, csrf, user["auth_version"])
+
+    def login(self, username, password):
+        try:
+            key, raw = username_key(username), _password_bytes(password)
+        except (TypeError, ValueError):
+            raise denied() from None
+        with self.store.connect() as db:
+            user = self._user(db, key)
+        encoded = user["password_hash"] if user and user["status"] == "active" else self.dummy
+        matches = self._run_kdf(key, lambda: _matches(raw, encoded))
+        with self.store.connect(write=True) as db:
+            current = self._user(db, key)
+            if matches and current and current["status"] == "active" and current["password_hash"] == encoded:
+                db.execute("DELETE FROM auth_throttle WHERE key=?", (key,))
+                require_change = current["must_change_password"] or not _strong(password, key)
+                db.execute("UPDATE users SET last_login_at=?,must_change_password=? WHERE id=?",
+                           (int(self.clock()), int(require_change), current["id"]))
+                current["must_change_password"] = require_change
+                self.store.record(db, current["id"], "login")
+                return self._issue(db, current)
+            self.store.record(db, current["id"] if current else None, "login", False)
+        raise denied()
+
+    def load(self, token, *, touch=True):
+        if not token or not SECRET.fullmatch(token):
+            return None
+        hashed, now = digest(token), int(self.clock())
+        with self.store.connect() as db:
+            row = db.execute(USERS.replace("SELECT u.*", "SELECT s.last_seen_at, u.*") + " JOIN auth_sessions s ON s.user_id=u.id "
+                             "WHERE token_digest=? AND u.status='active' AND s.auth_version=u.auth_version "
+                             "AND s.idle_expires_at>? AND s.absolute_expires_at>? "
+                             "AND csrf_digest=?", (hashed, now, now, digest(self._csrf(token)))).fetchone()
+            if not row:
+                return None
+            user = dict(row)
+        if touch and now - user["last_seen_at"] >= min(60, self.idle // 2):
+            with self.store.connect(write=True) as db:
+                db.execute("UPDATE auth_sessions SET last_seen_at=?,idle_expires_at=min(absolute_expires_at,?) "
+                           "WHERE token_digest=? AND idle_expires_at>? AND absolute_expires_at>?",
+                           (now, now + self.idle, hashed, now, now))
+        return Session(user, hashed, self._csrf(token), user["auth_version"])
+
+    def logout(self, session):
+        with self.store.connect(write=True) as db:
+            db.execute("DELETE FROM auth_sessions WHERE token_digest=?", (session.token_digest,))
+            self.store.record(db, session.user["id"], "logout")
+
+    def change(self, session, password, replacement=None):
+        try:
+            raw = _password_bytes(password)
+        except ValueError:
+            raise denied() from None
+        user = session.user
+        key, encoded = user["username_key"], user["password_hash"]
+
+        def verify_and_hash():
+            if not _matches(raw, encoded):
+                raise denied()
+            if replacement is not None:
+                if replacement == password:
+                    raise ValueError("新密码应与当前密码不同")
+                return new_password(replacement, key)
+            return None
+
+        changed = self._run_kdf(key, verify_and_hash)
+        with self.store.connect(write=True) as db:
+            current = self._user(db, key)
+            if (not current or current["status"] != "active" or current["auth_version"] != session.version
+                    or not db.execute("SELECT 1 FROM auth_sessions WHERE token_digest=? AND idle_expires_at>? "
+                                      "AND absolute_expires_at>?", (session.token_digest, int(self.clock()),
+                                                                    int(self.clock()))).fetchone()):
+                raise denied()
+            db.execute("DELETE FROM auth_sessions WHERE user_id=?", (user["id"],))
+            db.execute("DELETE FROM auth_throttle WHERE key=?", (key,))
+            now = int(self.clock())
+            if changed is None:
+                db.execute("UPDATE users SET auth_version=auth_version+1,updated_at=? WHERE id=?", (now, user["id"]))
+                self.store.record(db, user["id"], "logout_all")
+                return None
+            db.execute("UPDATE users SET password_hash=?,auth_version=auth_version+1,must_change_password=0,"
+                       "updated_at=?,password_changed_at=? WHERE id=?", (changed, now, now, user["id"]))
+            self.store.record(db, user["id"], "password_change")
+            return self._issue(db, self._user(db, key))
+
+    def activate(self, username, code, password):
+        try:
+            key = username_key(username)
+            if not isinstance(code, str) or not 32 <= len(code) <= 256 or not code.isascii() or any(c.isspace() for c in code):
+                raise ValueError
+        except ValueError:
+            raise denied() from None
+        with self.store.connect() as db:
+            row = db.execute(USERS.replace("SELECT u.*", "SELECT a.digest,u.*") +
+                             " JOIN auth_activation a ON a.user_id=u.id WHERE u.username_key=? "
+                             "AND u.status='pending_activation' AND a.expires_at>?", (key, int(self.clock()))).fetchone()
+        hashed = digest(code)
+
+        def verify_and_hash():
+            if not compare_digest(hashed, row["digest"] if row else "0" * 64) or row is None:
+                _matches(b"activation", self.dummy)
+                raise denied()
+            if password == code:
+                raise ValueError("激活凭据不能作为新密码")
+            return new_password(password, key)
+
+        encoded = self._run_kdf(key, verify_and_hash)
+        with self.store.connect(write=True) as db:
+            now = int(self.clock())
+            claimed = db.execute("DELETE FROM auth_activation WHERE user_id=? AND digest=? AND expires_at>? "
+                                 "AND user_id IN (SELECT id FROM users WHERE status='pending_activation')",
+                                 (row["id"], hashed, now)).rowcount
+            if not claimed:
+                raise denied()
+            db.execute("UPDATE users SET status='active',password_hash=?,password_changed_at=?,updated_at=? WHERE id=?",
+                       (encoded, now, now, row["id"]))
+            db.execute("DELETE FROM auth_throttle WHERE key=?", (key,))
+            self.store.record(db, row["id"], "activate")
+            return self._issue(db, self._user(db, key))
+
+    def workspaces(self):
+        with self.store.connect() as db:
+            return [row[0] for row in db.execute(USERS.replace("u.*, b.workspace_key, b.quota_policy", "b.workspace_key")
+                                                + " WHERE u.status IN ('active','pending_activation')")]

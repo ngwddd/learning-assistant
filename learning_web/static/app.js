@@ -1,7 +1,8 @@
 "use strict";
 
 const $ = selector => document.querySelector(selector);
-const state = {mode: "auto", session: null, token: sessionStorage.getItem("study-access") || "",
+const accountMode = window.location.pathname === "/app";
+const state = {mode: "auto", session: null, token: accountMode ? "" : sessionStorage.getItem("study-access") || "", account: null,
   workspace: new AbortController(), view: new AbortController(), sessionKey: null};
 const courseMaterials = new Map();
 const result = $("#result");
@@ -62,11 +63,12 @@ function resetView() {
 
 async function api(path, data = {}, signal, logicalId) {
   if (!state.token) {
+    if (accountMode) throw new DOMException("Sign-in required", "AbortError");
     $("#access-dialog").showModal();
     throw new Error("请先连接工作区");
   }
   const {token, workspace, view} = state;
-  const authorization = token.startsWith("basic:")
+  const authorization = accountMode ? {"X-CSRF-Token": state.account.csrf_token} : token.startsWith("basic:")
     ? {"X-Study-Workspace": token.slice(6)}
     : {"Authorization": "Bearer " + token};
   const handle = await requestKey(path, data, token, logicalId);
@@ -85,22 +87,45 @@ async function api(path, data = {}, signal, logicalId) {
       headers: {"Content-Type": "application/json", ...authorization,
         ...(handle.key ? {"Idempotency-Key": handle.key} : {})}
     });
-    payload = await response.json();
+    payload = await response.json().catch(error => {
+      if (!response.ok) return {};
+      throw error;
+    });
     request.signal.throwIfAborted();
+  } catch (error) {
+    if (!request.signal.aborted && error instanceof TypeError) {
+      throw new Error(translate("连接中断。请稍后重试同一操作。"));
+    }
+    throw error;
   } finally {
     workspace.signal.removeEventListener("abort", abort);
     view.signal.removeEventListener("abort", abort);
     signal?.removeEventListener("abort", abort);
   }
   if (response.status === 401) {
+    if (accountMode) {
+      leaveAccount(true);
+      throw new DOMException("Session expired", "AbortError");
+    }
     if (state.token !== token) throw new Error("工作区已切换，请重新操作");
     if (token.startsWith("basic:")) throw new Error("请重新打开网站并登录工作区");
     resetWorkspace("");
     $("#access-dialog").showModal();
     throw new Error("工作区令牌不可用");
   }
+  if (accountMode && payload.code === "E_PASSWORD_CHANGE_REQUIRED") {
+    leaveAccount(false);
+    throw new DOMException("Password change required", "AbortError");
+  }
   if (response.ok || !uncertainResponse(response.status, payload.code)) handle.completed();
   if (!response.ok) {
+    const wait = Number(response.headers.get("Retry-After") || 0);
+    if (wait > 0 && [429, 503].includes(response.status)) {
+      const error = new Error(translate("服务繁忙，请稍后重试同一操作。") + " · " + wait + " s");
+      error.retry = wait;
+      error.code = payload.code;
+      throw error;
+    }
     const message = payload.message || payload.code || "请求失败";
     if (payload.code === "E_MODEL_BUSY") throw new Error(message + "。稍后点击相同操作会继续原请求。");
     const error = new Error(message);
@@ -112,15 +137,21 @@ async function api(path, data = {}, signal, logicalId) {
 
 async function perform(action, control) {
   const workspace = state.workspace;
+  let backoff = 0;
   if (control) { control.disabled = true; control.setAttribute("aria-busy", "true"); }
   labelText(status, "处理中…");
   try {
     await action();
     if (workspace === state.workspace && status.dataset.studyLabel === "处理中…") labelText(status, "");
   } catch (error) {
+    backoff = error.retry || 0;
     if (workspace === state.workspace && error.name !== "AbortError") labelText(status, error.message);
   } finally {
-    if (control && workspace === state.workspace) { control.disabled = false; control.removeAttribute("aria-busy"); }
+    if (control && workspace === state.workspace) {
+      control.removeAttribute("aria-busy");
+      if (backoff) setTimeout(() => { control.disabled = false; }, Math.min(300, backoff) * 1000);
+      else control.disabled = false;
+    }
   }
 }
 
@@ -513,7 +544,7 @@ function resetWorkspace(token) {
   state.session = null;
   state.sessionKey = null;
   courseMaterials.clear();
-  if (token && !token.startsWith("basic:")) sessionStorage.setItem("study-access", token);
+  if (token && !token.startsWith("basic:") && !accountMode) sessionStorage.setItem("study-access", token);
   else sessionStorage.removeItem("study-access");
   sessionStorage.removeItem("study-session");
   result.replaceChildren();
@@ -588,6 +619,19 @@ async function restoreWorkspace() {
   if (sid && history.history.some(entry => entry.kind === "course" && entry.id === sid)) await openCourse(sid);
 }
 async function connectOnLoad() {
+  if (accountMode) {
+    document.body.hidden = true;
+    const active = await readAccount();
+    if (!active) return;
+    resetWorkspace("account:" + active.workspace_namespace);
+    state.account = active;
+    clearOldBrowserState("study-web:" + state.token);
+    $("#account-name").textContent = active.user.username;
+    for (const id of ["#account-name", "#logout", "#logout-all", "#change-password"]) $(id).hidden = false;
+    $("#connect").hidden = true;
+    document.body.hidden = false;
+    return perform(restoreWorkspace);
+  }
   const response = await fetch("/v1/auth/workspace", {headers: {"X-Study-Bootstrap": "1"}});
   if (response.status === 200) {
     const {workspace} = await response.json();
@@ -600,7 +644,106 @@ async function connectOnLoad() {
   if (state.token) await perform(restoreWorkspace);
 }
 setupStudyUI();
-connectOnLoad().catch(error => { status.textContent = error.message; });
+connectOnLoad().catch(error => {
+  if (accountMode) window.location.replace("/login");
+  else status.textContent = error.message;
+});
+
+function clearOldBrowserState(keep = "") {
+  for (const key of Object.keys(sessionStorage)) {
+    if ((key.startsWith("study-web:") && (!keep || !key.startsWith(keep + ":"))) ||
+        key === "study-access" || key === "study-session") sessionStorage.removeItem(key);
+  }
+}
+
+function leaveAccount(expired) {
+  document.body.hidden = true;
+  clearOldBrowserState();
+  resetWorkspace("");
+  state.account = null;
+  $("#account-form").reset();
+  window.location.replace(expired ? "/login?expired=1" : "/login");
+}
+
+async function readAccount() {
+  try {
+    const active = await accountRequest("session", undefined, undefined, state.workspace.signal);
+    if (active.must_change_password) return leaveAccount(false);
+    return active;
+  } catch (error) {
+    if (error.status === 401) return leaveAccount(true);
+    throw error;
+  }
+}
+
+async function checkAccount() {
+  if (!accountMode || !state.account) return;
+  const before = state.workspace;
+  try {
+    const active = await readAccount();
+    if (before !== state.workspace || !active) return;
+    if (active.workspace_namespace !== state.account.workspace_namespace) {
+      leaveAccount(false);
+      return;
+    }
+    state.account = active;
+    document.body.hidden = false;
+  } catch (error) {
+    if (before === state.workspace && error.name !== "AbortError" && document.body.hidden) leaveAccount(false);
+  }
+}
+if (accountMode) {
+  accountChannel?.addEventListener("message", checkAccount);
+  window.addEventListener("focus", checkAccount);
+  window.addEventListener("pagehide", () => { document.body.hidden = true; resetView(); });
+  window.addEventListener("pageshow", event => { if (event.persisted) checkAccount(); });
+}
+
+$("#logout").addEventListener("click", () => perform(async () => {
+  await accountRequest("logout", {}, state.account.csrf_token);
+  accountChannel?.postMessage("changed");
+  leaveAccount(false);
+}, $("#logout")));
+let accountOperation;
+function showAccountDialog(operation, title) {
+  accountOperation = operation;
+  $("#settings-menu").open = false;
+  $("#account-form").reset();
+  labelText($("#account-dialog-title"), title);
+  labelText($("#account-message"), "");
+  $("#account-new-group").hidden = operation !== "password/change";
+  $("#account-new").disabled = operation !== "password/change";
+  $("#account-new").required = operation === "password/change";
+  $("#account-dialog").showModal();
+}
+$("#change-password").addEventListener("click", () => showAccountDialog("password/change", "修改密码"));
+$("#logout-all").addEventListener("click", () => showAccountDialog("logout-all", "退出所有设备"));
+$("#account-cancel").addEventListener("click", () => $("#account-dialog").close());
+$("#account-dialog").addEventListener("close", () => $("#account-form").reset());
+$("#account-form").addEventListener("submit", async event => {
+  event.preventDefault();
+  const current = $("#account-current"), replacement = $("#account-new");
+  const changing = accountOperation === "password/change";
+  const data = {current_password: current.value, ...(changing && {new_password: replacement.value})};
+  const controls = [...$("#account-form").querySelectorAll("input,button")].filter(control => !control.disabled);
+  controls.forEach(control => { control.disabled = true; });
+  labelText($("#account-message"), "处理中…");
+  try {
+    const active = await accountRequest(accountOperation, data, state.account.csrf_token);
+    accountChannel?.postMessage("changed");
+    if (!changing) return leaveAccount(false);
+    state.account = active;
+    $("#account-dialog").close();
+    labelText(status, "密码已修改，其他设备已退出。");
+  } catch (error) {
+    const message = ({E_AUTH: "当前密码不正确或登录已过期。", E_PASSWORD_POLICY: "请使用不同且不易猜测的 15 字符以上密码。",
+      E_RATE_LIMIT: "尝试过于频繁，请稍后再试。"})[error.message] || "暂时无法完成，请稍后重试。";
+    labelText($("#account-message"), message);
+  } finally {
+    controls.forEach(control => { control.disabled = false; });
+    current.value = replacement.value = "";
+  }
+});
 
 function theme(value) {
   document.documentElement.dataset.theme = value;

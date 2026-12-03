@@ -8,6 +8,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends poppler-utils &
 COPY --from=build /wheel /wheel
 RUN python -m pip install --no-deps /wheel/*.whl && rm -r /wheel
 ENV HOST=0.0.0.0 STUDY_WEB_ROOT=/data/workspaces STUDY_WEB_REQUESTS_PER_MINUTE=120 PYTHONUNBUFFERED=1
+ENV STUDY_AUTH_MODE=accounts STUDY_AUTH_DB=/data/auth/accounts.db STUDY_AUTH_IMPORT_LEGACY=1
 COPY deploy/container-entrypoint.py /usr/local/bin/study-container-entrypoint.py
 ENV STUDY_WEB_MAX_CONNECTIONS=96 STUDY_WEB_PREAUTH_PER_MINUTE=600 STUDY_WEB_CHECK_STORAGE=1
 ENTRYPOINT ["python", "/usr/local/bin/study-container-entrypoint.py"]

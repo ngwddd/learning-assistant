@@ -1,0 +1,204 @@
+"""Exercise independent identity storage, real cookies, and legacy data migration."""
+
+from contextlib import contextmanager
+from hashlib import pbkdf2_hmac
+from http.cookiejar import CookieJar
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Thread
+from unittest import TestCase
+from urllib.error import HTTPError
+from urllib.request import HTTPCookieProcessor, HTTPRedirectHandler, Request, build_opener
+from uuid import uuid4
+
+from learning_web.auth_admin import AccountAdmin, migrate_legacy, open_deployed_auth
+from learning_web.auth_cli import verify_backup
+from learning_web.auth_service import AuthError, AuthService
+from learning_web.auth_store import AuthStore, auth_path
+from learning_web.http import make_server
+from learning_web.workspace_registry import WorkspaceRegistry
+
+
+OLD_PASSWORD = "synthetic old 4.0 password"
+NEW_PASSWORD = "ordinary river lanterns change color"
+LEGACY_TOKEN = "synthetic-legacy-activation-" + "a" * 24
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def old_hash(password):
+    salt = b"sixteen-byte-key"
+    return salt.hex() + "$" + pbkdf2_hmac("sha256", password.encode(), salt, 600000).hex()
+
+
+@contextmanager
+def account_server(registry, auth, **kwargs):
+    with make_server(("127.0.0.1", 0), registry.root, {}, auth=auth, development_auth=True, **kwargs) as server:
+        thread = Thread(target=server.serve_forever, kwargs={"poll_interval": .02})
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}"
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+class Client:
+    def __init__(self, origin):
+        self.origin = origin
+        self.jar = CookieJar()
+        self.opener = build_opener(NoRedirect(), HTTPCookieProcessor(self.jar))
+        self.csrf = ""
+
+    def call(self, path, data=None, *, headers=None, origin=True):
+        merged = {}
+        if data is not None:
+            merged.update({"Content-Type": "application/json", "X-Study-Auth": "1",
+                           "X-CSRF-Token": self.csrf, "Idempotency-Key": uuid4().hex})
+            if origin:
+                merged["Origin"] = self.origin
+        merged.update(headers or {})
+        payload = json.dumps(data).encode() if data is not None else None
+        try:
+            reply = self.opener.open(Request(self.origin + path, payload, merged), timeout=12)
+        except HTTPError as failure:
+            reply = failure
+        with reply:
+            raw = reply.read()
+            value = json.loads(raw) if raw and "application/json" in reply.headers.get("Content-Type", "") else raw
+            if isinstance(value, dict) and value.get("csrf_token"):
+                self.csrf = value["csrf_token"]
+            return reply.code, value, reply.headers
+
+    def login(self, username, password=OLD_PASSWORD):
+        return self.call("/v1/auth/login", {"username": username, "password": password})
+
+
+class AccountTests(TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.registry = WorkspaceRegistry(self.root / "workspaces")
+        self.db = AuthStore(auth_path(self.registry.root))
+        self.db.initialize()
+        self.admin = AccountAdmin(self.db, self.registry)
+        self.registry.provision("Original")
+        self.registry.provision("Invite")
+        self.legacy = (self.registry, {"Original": old_hash(OLD_PASSWORD)}, {"Invite": LEGACY_TOKEN},
+                       frozenset({"Original"}))
+        with self.registry.application("Original", "unlimited").store() as store:
+            self.original = store.session_open("Existing class", "Existing class")["session_id"]
+        self.assertEqual(migrate_legacy(self.db, *self.legacy)["password_accounts"], 1)
+        migrate_legacy(self.db, *self.legacy, apply=True)
+        self.auth = AuthService(self.db)
+
+    def test_http_cookie_migration_csrf_isolation_and_logout(self):
+        with account_server(self.registry, self.auth) as origin:
+            alice, bob = Client(origin), Client(origin)
+            self.assertIn(b'id="login-form"', alice.call("/")[1])
+            self.assertEqual(alice.call("/app")[2]["Location"], "/login")
+            self.assertEqual(alice.call("/app.js")[0], 401)
+            self.assertEqual(alice.call("/v1/workspace/recent", {}, headers={"Authorization": "Bearer " + LEGACY_TOKEN})[0], 401)
+            data = {"username": "original", "password": OLD_PASSWORD}
+            self.assertEqual(alice.call("/v1/auth/login", data, origin=False)[0], 403)
+            self.assertEqual(alice.call("/v1/auth/login", data, headers={"Origin": "https://other.example"})[0], 403)
+            self.assertEqual(alice.login("unknown", "wrong")[1], alice.login("Original", "wrong")[1])
+            code, session, response = alice.login("original")
+            self.assertEqual(code, 200)
+            self.assertNotIn("workspace_key", session)
+            self.assertFalse(session["must_change_password"])
+            cookie = response["Set-Cookie"]
+            self.assertIn("HttpOnly", cookie)
+            self.assertIn("SameSite=Lax", cookie)
+            raw_token = next(iter(alice.jar)).value
+            with self.db.connect() as db:
+                saved = dict(db.execute("SELECT * FROM auth_sessions").fetchone())
+                self.assertNotIn(raw_token, saved.values())
+                self.assertEqual(len(saved["token_digest"]), 64)
+            self.assertEqual(alice.call("/v1/auth/session")[1], session)
+            self.assertEqual(alice.call("/app")[0], 200)
+            self.assertEqual(alice.call("/versionz")[1]["version"], "0.4.0")
+            self.assertEqual(alice.call("/v1/workspace/recent", {}, origin=False)[0], 403)
+            self.assertEqual(alice.call("/v1/workspace/recent", {}, headers={"X-CSRF-Token": "false"})[0], 403)
+            self.assertEqual(alice.call("/v1/workspace/recent", {}, headers={"Authorization": "Bearer " + LEGACY_TOKEN})[0], 401)
+            existing = {"session_id": self.original}
+            self.assertEqual(alice.call("/v1/learning/state", existing)[0], 200)
+            self.assertIsNone(alice.call("/v1/model/status", {})[1]["call_limit"])
+            activation = {"username": "Invite", "activation_code": LEGACY_TOKEN, "new_password": NEW_PASSWORD}
+            self.assertEqual(bob.call("/v1/auth/activate", activation)[0], 200)
+            self.assertEqual(bob.call("/v1/auth/activate", activation)[0], 401)
+            self.assertEqual(bob.call("/v1/learning/state", existing, headers={"X-Study-Workspace": "Original"})[0], 404)
+            self.assertEqual(bob.call("/v1/workspace/recent", {})[1]["history"], [])
+            self.assertEqual(alice.call("/v1/auth/logout", {})[0], 204)
+            self.assertEqual(Client(origin).call("/v1/auth/session",
+                             headers={"Cookie": "study_dev_session=" + raw_token})[0], 401)
+            self.assertEqual(alice.call("/v1/auth/logout", {})[0], 204)
+
+    def test_password_rotation_restarts_and_independent_backup(self):
+        token, current = self.auth.login("Original", OLD_PASSWORD)
+        other, _ = self.auth.login("Original", OLD_PASSWORD)
+        self.assertIsNotNone(AuthService(self.db).load(token))
+        replacement, _ = self.auth.change(current, OLD_PASSWORD, NEW_PASSWORD)
+        self.assertIsNone(self.auth.load(token))
+        self.assertIsNone(self.auth.load(other))
+        self.assertEqual(migrate_legacy(self.db, *self.legacy, apply=True)["already_imported"], 2)
+        with self.assertRaises(AuthError):
+            self.auth.login("Original", OLD_PASSWORD)
+        self.assertEqual(self.auth.load(replacement).user["workspace_key"], "Original")
+        self.admin.manage("Original", "disable")
+        self.assertIsNone(self.auth.load(replacement))
+        migrate_legacy(self.db, *self.legacy, apply=True)
+        with self.assertRaises(AuthError):
+            self.auth.login("Original", NEW_PASSWORD)
+        self.admin.manage("Original", "enable")
+        valid, _ = self.auth.login("Original", NEW_PASSWORD)
+        archive = self.root / "isolated" / "account-backup.db"
+        self.db.backup(archive)
+        self.assertEqual(verify_backup(archive)["sessions"], 0)
+        isolated = AuthService(AuthStore(archive))
+        self.assertIsNone(isolated.load(valid))
+        dry = self.admin.list()
+        self.assertNotIn("password_hash", dry[0])
+        self.assertNotIn("password_hash", dry[1])
+
+    def test_new_account_force_change_and_rate_limit(self):
+        with account_server(self.registry, self.auth) as origin:
+            account = Client(origin)
+            self.admin.add("New-Student", OLD_PASSWORD)
+            self.assertTrue(account.login("new-student")[1]["must_change_password"])
+            self.assertEqual(account.call("/v1/workspace/recent", {})[1]["code"], "E_PASSWORD_CHANGE_REQUIRED")
+            self.assertEqual(account.call("/v1/auth/password/change", {
+                "current_password": OLD_PASSWORD, "new_password": "short"})[1]["code"], "E_PASSWORD_POLICY")
+            status, updated, _ = account.call("/v1/auth/password/change", {
+                "current_password": OLD_PASSWORD, "new_password": NEW_PASSWORD})
+            self.assertEqual(status, 200)
+            self.assertFalse(updated["must_change_password"])
+            self.assertEqual(account.call("/v1/workspace/recent", {})[0], 200)
+            for _ in range(5):
+                self.assertEqual(account.login("not-a-user", "wrong")[0], 401)
+            status, _, headers = account.login("not-a-user", "wrong")
+            self.assertEqual(status, 429)
+            self.assertGreater(int(headers["Retry-After"]), 0)
+            self.assertEqual(account.call("/healthz")[0], 200)
+
+    def test_expired_sessions_invalid_initialization_and_conflict(self):
+        clock = [1_000_000]
+        auth = AuthService(self.db, idle=60, lifetime=120, clock=lambda: clock[0])
+        token, _ = auth.login("Original", OLD_PASSWORD)
+        clock[0] += 55
+        self.assertIsNotNone(auth.load(token))
+        clock[0] += 60
+        self.assertIsNone(auth.load(token))
+        with self.assertRaisesRegex(ValueError, "conflict"):
+            migrate_legacy(self.db, self.registry, {"original": old_hash(OLD_PASSWORD)},
+                           {"Original": LEGACY_TOKEN}, frozenset())
+        other = AuthStore(self.root / "another-auth" / "accounts.db")
+        other.path.parent.mkdir()
+        (other.path.parent / ".initialized").touch()
+        with self.assertRaisesRegex(ValueError, "missing"):
+            open_deployed_auth(other, self.registry, migrate=True)

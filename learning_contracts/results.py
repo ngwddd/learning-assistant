@@ -151,7 +151,7 @@ def _strings(items):
 
 
 def _usage(value):
-    return _pick(value, "run_id input_tokens output_tokens requests estimated_unobserved_tokens "
+    return _pick(value, "run_id input_tokens output_tokens requests estimated_unobserved_tokens generation_attempts returned_run_ids "
                         "cost_usd_estimate final_response_cost_usd_estimate")
 
 

@@ -48,6 +48,8 @@ class FixtureModel:
             return Generation({"aligned": True, "reason": "练习考查讲解的记账规则"}, "fixture", 40, 20)
         if task == "answer_review":
             return Generation(review_fixture(context, self.verdict), "fixture", 40, 20)
+        if task == "reasoning_check":
+            return Generation({"supported": [item["id"] for item in context["checks"]]}, "fixture", 25, 5)
         candidate = {
             "bands": [{"name": "登记固定支出", "skills": [{
                 "code": "n01", "name": "记录两笔支出", "practice": "分别登记公交和午餐费用", "minutes": 25,
@@ -107,10 +109,12 @@ class PhaseOneHTTPTest(unittest.TestCase):
                         sleep(0.01)
                     self.assertEqual(server.slots._value, 0)
                     with self.assertRaises(HTTPError) as response:
-                        urlopen(f"http://127.0.0.1:{server.server_port}/healthz", timeout=5)
+                        urlopen(f"http://127.0.0.1:{server.server_port}/readyz", timeout=5)
                     with response.exception as overloaded:
                         self.assertEqual((overloaded.code, overloaded.headers["Retry-After"]), (503, "1"))
                         self.assertEqual(json.load(overloaded)["code"], "E_BUSY")
+                    with urlopen(f"http://127.0.0.1:{server.server_port}/healthz", timeout=5) as health:
+                        self.assertTrue(json.load(health)["ok"])
             finally:
                 server.shutdown()
                 worker.join(5)

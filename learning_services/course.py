@@ -17,7 +17,7 @@ from learning_core.planning_workflow import _current_assessment_research
 
 from learning_ai import prompts, research  # research remains the legacy test/customization hook
 from .research import prepare_domain
-from storage import model_records as records
+from storage import knowledge as knowledge_records, model_records as records
 from storage.common import _load, nid
 from learning_ai.provider import network_status
 
@@ -253,6 +253,7 @@ def prepare_model(app, route, args):
             context["learner_materials"] = args["materials"]
         parent_digest = None
         inherited_sources = []
+        material_digests = knowledge_records.material_scope(args.get("materials", ()))
         if relation:
             context["relation"] = relation
         if args.get("parent"):
@@ -262,12 +263,10 @@ def prepare_model(app, route, args):
                 parent = knowledge.get(store.main, parent_id)
                 context["parent"] = {"question": parent["question"]}
                 provenance = _load(parent.get("generation"), {})
-                used_sources = provenance.get("material_sources", [])
-                if not used_sources and provenance.get("used_materials"):
-                    used_sources = [parent_id]
-                if not args.get("omit_parent_answer") and (not used_sources or args.get("materials")):
+                scope = knowledge_records.source_scope(store.main, parent)
+                if not parent["archived"] and not args.get("omit_parent_answer") and scope is not None and scope <= material_digests:
                     context["parent"]["previous_model_answer"] = parent["answer"].partition("<<EN>>")[0].rstrip()[:1800]
-                    inherited_sources = used_sources
+                    inherited_sources = provenance.get("material_sources", [])
                 parent_digest = knowledge.content_digest([parent["question"], parent["answer"]])
             basis = knowledge.memory_basis(store.main, memory_id) if memory_id else None
             if basis:
@@ -300,6 +299,7 @@ def prepare_model(app, route, args):
                                                  "model": app.provider.model, "prompt_version": prompts.VERSION,
                                                  "parent_digest": parent_digest, "mode": mode, "used_materials": bool(source_ids),
                                                  "material_sources": source_ids,
+                                                 "material_digests": sorted(material_digests),
                                                  "material_inherited_from": parent_id if inherited_sources else None,
                                                  "followups": answer["followups"],
                                                  **{key: answer[key] for key in ("title", "inquiry_practice") if key in answer}})

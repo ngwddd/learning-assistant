@@ -1,5 +1,7 @@
 """Versioned workspace knowledge, material and preference records."""
 
+import unicodedata
+
 from errors import ToolError
 from .common import _json, _load, content_digest, nid, now
 
@@ -9,6 +11,29 @@ def get(db, ident):
     if not row:
         raise ToolError("E_NOTFOUND", "该知识节点不存在")
     return dict(row)
+
+
+def material_scope(excerpts):
+    # Keep meaningful whitespace (for example indentation in code). Only line endings,
+    # representation of Unicode, and edge whitespace are normalized.
+    return {content_digest(unicodedata.normalize("NFC", text.replace("\r\n", "\n").replace("\r", "\n").strip()))
+            for text in excerpts}
+
+
+def source_scope(db, note):
+    """Known excerpt fingerprints, or None when an older lineage cannot be reconstructed."""
+    seen = set()
+    while note["id"] not in seen and len(seen) < 64:
+        seen.add(note["id"])
+        generation = _load(note.get("generation"), {})
+        if "material_digests" in generation:
+            return set(generation["material_digests"])
+        if generation.get("used_materials") or generation.get("material_sources"):
+            return None
+        if not note["parent_id"]:
+            return set()
+        note = get(db, note["parent_id"])
+    return None
 
 def memory_basis(db, ident, revision=None):
     row = db.execute(
@@ -60,6 +85,10 @@ def detail(db, ident):
         "ORDER BY i.rowid DESC LIMIT 25", (ident, entry["memory_id"]))]
     basis = _load(entry.pop("memory_basis"), None)
     generation = _load(entry.pop("generation"), None)
+    if generation is not None:
+        scope = source_scope(db, get(db, ident))
+        generation["used_materials"] = scope is None or bool(scope)
+        generation.pop("material_digests", None)
     if basis:
         current = db.execute("SELECT revision FROM memory_item WHERE id=?", (entry["memory_id"],)).fetchone()
         basis["current"] = bool(current and current[0] == basis["revision"])
@@ -137,11 +166,12 @@ def pinned_materials(db, sid, path_id):
                                   (ref["id"], ref["revision"], ref["digest"])).fetchone())]
 
 def course_context(db, sid):
-    return [{**dict(row), "source_status": "unverified_model"} for row in db.execute(
-        "SELECT n.id,n.question,CASE WHEN NOT COALESCE(json_extract(n.generation,'$.used_materials'),0) "
-        "THEN substr(n.answer,1,1800) END AS answer FROM knowledge_course c "
+    rows = db.execute(
+        "SELECT n.id,n.question,n.parent_id,n.generation,substr(n.answer,1,1800) AS answer FROM knowledge_course c "
         "JOIN knowledge_note n ON n.id=c.note_id WHERE c.session_id=? AND n.archived=0 ORDER BY c.rowid DESC LIMIT 5",
-        (sid,))]
+        (sid,))
+    return [{"id": row["id"], "question": row["question"], "source_status": "unverified_model",
+             **({"answer": row["answer"]} if source_scope(db, dict(row)) == set() else {})} for row in rows]
 
 
 def link_course(db, note_id, sid):

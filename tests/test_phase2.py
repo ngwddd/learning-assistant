@@ -52,6 +52,8 @@ class WebModel(FixtureModel):
             return Generation({"category": "ready", "quote": ""}, "fixture", 50, 20)
         if task == "answer_review":
             value = review_fixture(context)
+        elif task == "reasoning_check":
+            value = {"supported": [item["id"] for item in context["checks"]]}
         elif task == "practice_alignment":
             value = {"aligned": self.aligned, "reason": "以本节实际知识点核对题目"}
         elif task == "practice_question":
@@ -86,6 +88,27 @@ def create(call):
 
 
 class Phase2Test(unittest.TestCase):
+    def test_followup_requires_every_previous_source_digest(self):
+        class Tracked(WebModel):
+            def generate(self, task, instructions, context, schema, **kwargs):
+                if task == "knowledge_answer":
+                    self.payload = context
+                return super().generate(task, instructions, context, schema, **kwargs)
+
+        model = Tracked()
+        with TemporaryDirectory() as root, running(root, model) as call:
+            original = expect(call, "knowledge/answer", {"question": "Explain the notes", "materials": ["Alpha", "Beta"]})
+            follow = {"question": "A second question", "parent_id": original["knowledge_id"]}
+            replaced = expect(call, "knowledge/answer", {**follow, "materials": ["Alpha", "Gamma"]})
+            self.assertNotIn("previous_model_answer", model.payload["parent"])
+            allowed = expect(call, "knowledge/answer", {**follow, "materials": ["Beta", "Alpha"]})
+            self.assertIn("previous_model_answer", model.payload["parent"])
+            self.assertTrue(allowed["used_materials"])
+            for parent in (replaced, allowed):
+                expect(call, "knowledge/answer", {**follow, "parent_id": parent["knowledge_id"], "materials": ["Alpha"]})
+                self.assertNotIn("previous_model_answer", model.payload["parent"])
+            expect(call, "network/translate", {"id": allowed["knowledge_id"]}, 409)
+
     def test_direct_and_explore_use_different_workflows_and_reference_material(self):
         class CapturingModel(WebModel):
             def generate(self, task, instructions, context, schema, **kwargs):

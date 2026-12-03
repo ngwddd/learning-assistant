@@ -8,10 +8,13 @@ from errors import ToolError
 
 
 _NUMBER = re.compile(r"[+-]?(?:[0-9]{1,30}(?:\.[0-9]{1,20})?|\.[0-9]{1,20})(?:[eE]([+-]?[0-9]{1,3}))?\Z")
+_SCI_NOTATION = re.compile(r"([+-]?[0-9.]+)\s*[×·]\s*10\s*\^\s*([+-]?[0-9]+)\Z")
 
 
 def _number(text):
-    text = normalize("NFKC", text).strip()
+    text = normalize("NFKC", text).strip().replace("−", "-")
+    if notation := _SCI_NOTATION.fullmatch(text):
+        text = notation[1] + "e" + notation[2]
     match = _NUMBER.fullmatch(text)
     if not match or abs(int(match.group(1) or 0)) > 100:
         return None
@@ -36,8 +39,11 @@ def check_answer(rule, answer):
     if rule["type"] == "numeric":
         unit = rule.get("unit")
         numeric = normalize("NFKC", answer).strip()
-        if unit and numeric.endswith(normalize("NFKC", unit)):
-            numeric = numeric.removesuffix(normalize("NFKC", unit)).rstrip()
+        if unit:
+            normalized_unit = normalize("NFKC", unit).replace("·", "*")
+            entered = numeric.replace("·", "*")
+            if entered.endswith(normalized_unit):
+                numeric = numeric[:-len(normalized_unit)].rstrip()
         observed = _number(numeric)
         if observed is None:
             return ("undecidable", f"请填写一个数值，可以附上单位 {unit}。" if unit

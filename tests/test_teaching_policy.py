@@ -80,6 +80,8 @@ class TeachingPolicyTests(TestCase):
             self.assertEqual(check_answer(rule, answer)[0], "undecidable")
         self.assertEqual(check_answer(rule, "5 A")[0], "fail")
         self.assertIn("5", check_answer(rule, "5 A")[1])
+        self.assertEqual(check_answer({"type": "numeric", "expected": "-0.04", "unit": "A"}, "−4 × 10^−2 A")[0], "ok")
+        self.assertEqual(check_answer({"type": "numeric", "expected": "20", "unit": "°C"}, "20 ℃")[0], "ok")
         reasoning = {**valid, "criteria": [{"kind": "reasoning", "text": "写出欧姆定律和代入"}]}
         self.assertIsNone(prompts.exercise_verification(reasoning))
         with patch.object(app, "_model", return_value=(invalid, {})) as model, self.assertRaises(ToolError) as error:
@@ -107,7 +109,7 @@ class TeachingPolicyTests(TestCase):
         self.assertIn("不受信任的数据", brief)
         self.assertIn("JSON Schema", brief)
         self.assertNotEqual(full_meta["prompt_hash"], brief_meta["prompt_hash"])
-        self.assertEqual(brief_meta["task_prompt_version"], "0.3.9")
+        self.assertEqual(brief_meta["task_prompt_version"], "0.4.0")
 
     def test_required_grading_checks_override_optimistic_or_strict_verdicts(self):
         mandatory = {"criterion": "Describe a row", "required": True, "status": "correct",

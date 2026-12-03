@@ -4,6 +4,8 @@
 
 [依赖矩阵与例外](adr/0003-maintenance.md) · [维护流程](MAINTENANCE.md) · [兼容入口](architecture/compatibility.md)
 
+V0.4.0 将账号、会话和身份管理留在 `learning_web`。工作区注册表通过固定映射取得现有 Application，学习服务与 MCP 不依赖账号库。部署、数据字典和迁移见 [Private accounts](ACCOUNTS.md)。
+
 ## 原始 MVP 模块索引
 
 适用于 Alpha 0.0.5。模型生成课程，MCP 校验、保存和恢复学习。普通课程的工具入口依次为 `session_open`、`goal_confirm`、`plan_launch`。

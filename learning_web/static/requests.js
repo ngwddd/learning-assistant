@@ -19,6 +19,7 @@ const readOnlyRoutes = new Set(["workspace/recent", "quiz/state", "exam/state", 
 readOnlyRoutes.add("library/extract");
 
 async function workspaceNamespace(token) {
+  if (token.startsWith("account:")) return "study-web:" + token;
   return "study-web:" + await requestHash(token);
 }
 
