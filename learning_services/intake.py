@@ -4,9 +4,9 @@ from base64 import b64decode
 from binascii import Error as Base64Error
 from io import BytesIO
 from threading import BoundedSemaphore
-from pathlib import PurePath
+from pathlib import Path, PurePath
 from subprocess import DEVNULL, TimeoutExpired, run
-from tempfile import TemporaryFile
+from tempfile import TemporaryDirectory, TemporaryFile
 import shutil
 import sys
 from xml.etree import ElementTree
@@ -38,7 +38,7 @@ def _pdf_text(data):
     executable = shutil.which("pdftotext")
     if not executable:
         raise ToolError("E_SCHEMA", "此部署尚未安装 PDF 文本提取器")
-    command = [executable, "-q", "-f", "1", "-l", "12", "-enc", "UTF-8", "-nopgbrk", "-", "-"]
+    command = [executable, "-q", "-f", "1", "-l", "12", "-enc", "UTF-8", "-nopgbrk"]
     if sys.platform.startswith("linux"):
         # Limits apply only to the worker, without preexec_fn in the threaded HTTP process.
         launcher = (
@@ -49,8 +49,18 @@ def _pdf_text(data):
         )
         command = [sys.executable, "-I", "-c", launcher, *command]
     try:
+        if sys.platform == "win32":
+            # Windows builds may require real input and output paths.
+            with TemporaryDirectory(prefix="study-pdf-") as folder:
+                source, target = (Path(folder) / name for name in ("source.pdf", "excerpt.txt"))
+                source.write_bytes(data)
+                converted = run([*command, str(source), str(target)], stdout=DEVNULL, stderr=DEVNULL,
+                                timeout=8, check=False)
+                if converted.returncode or not target.is_file() or target.stat().st_size > 262144:
+                    raise ValueError("PDF exceeds extraction constraints or cannot be decoded")
+                return target.read_text("utf-8")
         with TemporaryFile() as output:
-            converted = run(command, input=data, stdout=output, stderr=DEVNULL, timeout=8, check=False)
+            converted = run([*command, "-", "-"], input=data, stdout=output, stderr=DEVNULL, timeout=8, check=False)
             if converted.returncode or output.tell() > 262144:
                 raise ValueError("PDF exceeds extraction constraints or cannot be decoded")
             output.seek(0)

@@ -69,7 +69,8 @@ class DeploymentTest(TestCase):
 
         with TemporaryDirectory() as folder, running(folder, None) as call:
             status, result = call("library/extract", {"filename": "chapter.pdf", "data": pdf("Fixture chapter 38")})
-            self.assertEqual((status, result["content"]), (200, "Fixture chapter 38"))
+            self.assertEqual(status, 200, result)
+            self.assertEqual(result["content"], "Fixture chapter 38")
             status, result = call("library/extract", {"filename": "blank.pdf", "data": pdf("")})
             self.assertEqual(status, 400)
             self.assertIn("OCR", result["message"])
