@@ -69,6 +69,10 @@ def _state(value):
                               "review_nodes": _strings(practice.get("review_nodes", [])),
                               "mastery_practice": {code: _pick(item, "current required available available_at purpose practice_role")
                                                    for code, item in practice.get("mastery_practice", {}).items()}}
+    if value.get("draft"):
+        draft = value["draft"]
+        result["draft"] = {"draft_id": draft["draft_id"], "outline": [
+            {"name": row["name"], "skills": _strings(row["skills"])} for row in draft["outline"]]}
     if value.get("current_stage"):
         result["current_stage"] = _pick(value["current_stage"], "code name")
     if value.get("ready_nodes"):
@@ -155,6 +159,11 @@ def _phase2(route, value):
     info = _pick(value, "ok stage path_id version status complete draft_id base_version expires cancelled "
                         "task_id hint text label exhausted level answer source_status revision_id assessment_origin mode "
                         "model_configured requests metered_tokens estimated_cost_usd active past_deadline capacity call_limit token_limit knowledge_id")
+    if route == "knowledge/answer":
+        info.update(_pick(value, "title"))
+        if "inquiry_practice" in value:
+            info["inquiry_practice"] = _pick(value["inquiry_practice"],
+                                              "prompt_zh prompt_en solution_zh solution_en")
     for key in ("usage", "alignment_usage"):
         if key in value:
             info[key] = _usage(value[key])

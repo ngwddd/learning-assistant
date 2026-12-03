@@ -28,6 +28,12 @@ from learning_contracts.generation import INPUTS as _EXTRAS
 _OPERATION_INPUTS = operation_inputs(TASK_KINDS)
 def _learning_state(store, args):
     state = get_learning_state(store, args, review_details=True)
+    sid = state.get("session_id")
+    if sid and not state.get("path"):
+        planning.require_visible_course(store, sid)
+        draft = planning.initial_drafts(store, sid).fetchone()
+        if draft:
+            state["draft"] = {"draft_id": draft["id"], "outline": planning.draft_outline(json.loads(draft["plan"]))}
     if state.get("path"):
         _, seen = store.lesson_snapshot(state["session_id"], state["path"]["path_id"])
         state["completed_lessons"] = sorted(seen)
@@ -206,6 +212,7 @@ class Application:
             return value
         if route == "plans/publish":
             plan, bound_goal = records.read_draft(store.main, args["draft_id"])
+            planning.require_visible_course(store, plan["session_id"])
             if plan.get("kind") == "replan":
                 raise ToolError("E_CONFLICT", "请通过调节草案确认入口应用")
             if store.goal_get(plan["session_id"]) != bound_goal:

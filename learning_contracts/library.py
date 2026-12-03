@@ -10,6 +10,7 @@ TITLE = {"type": "string", "maxLength": 120, "pattern": r"\S"}
 REVISION = {"type": "integer", "minimum": 1}
 ROUTES = {
     "workspace/recent": ({}, []),
+    "workspace/discard_draft": ({"id": ID}, ["id"]),
     "workspace/hide": ({"id": ID, "kind": {"enum": ["course", "inquiry"]}}, ["id", "kind"]),
     "quiz/state": ({"id": ID}, ["id"]),
     "quiz/lesson": ({"session_id": ID, "node_code": ID}, ["session_id", "node_code"]),

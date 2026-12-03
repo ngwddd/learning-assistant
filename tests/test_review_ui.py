@@ -38,6 +38,26 @@ class QuizModel(WebModel):
 
 
 class ReviewFlowTest(TestCase):
+    def test_answer_to_saved_draft_restore_publish_and_discard(self):
+        with TemporaryDirectory() as root, running(root, QuizModel()) as call:
+            note = expect(call, "knowledge/answer", {"question": "Learning from a question"})["knowledge_id"]
+            args = {"id": note, "goal": "Learn to keep records"}
+            sid = expect(call, "network/course", args, key="one-course")["session_id"]
+            self.assertEqual(expect(call, "network/course", args, key="one-course")["session_id"], sid)
+            scope = {"session_id": sid}
+            expect(call, "goals/confirm", {**scope, "terminal": args["goal"]})
+            draft = expect(call, "plans/generate", scope, key="one-draft")
+            saved = expect(call, "learning/state", scope)["draft"]
+            self.assertEqual((saved["draft_id"], saved["outline"]), (draft["draft_id"], draft["outline"]))
+            self.assertEqual(expect(call, "workspace/recent", {})["pending_course"]["id"], sid)
+            expect(call, "learning/state", scope, 404, token="beta")
+            expect(call, "workspace/discard_draft", {"id": sid})
+            expect(call, "plans/publish", {"draft_id": draft["draft_id"]}, 404)
+            expect(call, "plans/generate", scope, 404)
+            self.assertIsNone(expect(call, "workspace/recent", {})["pending_course"])
+            started, _ = create(call)
+            expect(call, "workspace/discard_draft", {"id": started["session_id"]}, 409)
+
     def test_history_quiz_resume_and_hide(self):
         model = QuizModel()
         with TemporaryDirectory() as root, running(root, model) as call:
@@ -52,6 +72,8 @@ class ReviewFlowTest(TestCase):
             self.assertEqual(model.translation_calls, 1)
             prepared = expect(call, "quiz/prepare", {"id": ident})
             self.assertEqual(len(prepared["items"]), 3)
+            history = expect(call, "workspace/recent", {})["history"]
+            self.assertEqual(next(row["mode"] for row in history if row["id"] == ident), "memory")
             self.assertNotIn("correct", prepared["items"][0])
             self.assertEqual(expect(call, "quiz/prepare", {"id": ident}), prepared)
             self.assertEqual(model.review_calls, 1)

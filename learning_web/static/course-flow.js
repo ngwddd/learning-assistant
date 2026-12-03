@@ -64,14 +64,28 @@ async function openCourse(sid, focusReview, stage) {
   if (state.sessionKey) sessionStorage.setItem(state.sessionKey, sid);
   const data = await api("learning/state", {session_id: sid});
   const title = data.session?.title || "学习路径";
+  const storage = stage?.workflow?.storage || await workspaceKey("course");
+  const savedJob = stage?.workflow?.job || JSON.parse(sessionStorage.getItem(storage) || "null");
+  const job = savedJob?.sessionId === sid ? savedJob : null;
+  const workflow = {job, storage};
   if (!data.path) {
-    show(title);
-    actions(result, button("生成学习路径", async () => {
-      if (data.session.stage === "A") await api("goals/confirm", {session_id: sid, terminal: data.session.raw_goal});
-      await draftCourse(sid);
-    }, true));
+    if (data.draft) return showCourseDraft(sid, data.draft, workflow);
+    show("课程草案");
+    result.append(node("p", title));
+    const generate = async () => {
+      if (data.session.stage === "A") {
+        await api("goals/confirm", {session_id: sid, terminal: data.session.raw_goal});
+      }
+      if (job?.configure) return prepareCourse(sid, job, storage);
+      await draftCourse(sid, workflow);
+    };
+    actions(result, button("生成学习路径", generate, true),
+      button("放弃草案", () => discardCourse({sessionId: sid}, storage)));
+    focusLearningResult();
+    if (stage?.generate) await generate();
     return;
   }
+  if (job) clearCourseJob(storage, sid);
   const exam = await api("exam/state", {session_id: sid});
   if (["active", "prepared"].includes(exam.paper?.status)) return examDesk(sid, exam.paper.node_code, exam);
   const practice = data.practice || {};

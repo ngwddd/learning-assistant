@@ -38,7 +38,7 @@ ROUTES = {
     "domain/research": ({**SID, "topic": {"type": "string", "minLength": 2, "maxLength": 120, "pattern": r"\S"},
                          "depth": {"enum": list(RESEARCH_DEPTH)}}, ["session_id", "topic", "depth"]),
     "knowledge/answer": ({"question": TEXT, "bilingual": {"type": "boolean"}, "parent": TEXT, "parent_id": ID, "memory_id": ID,
-                          "mode": {"enum": ["answer", "explore"]},
+                          "mode": {"enum": ["answer", "explore", "memory"]}, "with_practice": {"type": "boolean"},
                           "materials": {"type": "array", "maxItems": 4,
                                         "items": {"type": "string", "maxLength": 3000}},
                           "relation": {"enum": list(RELATIONS)}}, ["question"]),

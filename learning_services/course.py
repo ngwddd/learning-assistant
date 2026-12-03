@@ -263,13 +263,18 @@ def prepare_model(app, route, args):
             if basis:
                 context["memory"] = {**basis, "source_status": "learner_reference"}
         mode = args.get("mode")
-        instructions = {"answer": prompts.DIRECT_ANSWER, "explore": prompts.EXPLORE}.get(mode, prompts.KNOWLEDGE)
+        instructions = {"answer": prompts.DIRECT_ANSWER, "memory": prompts.DIRECT_ANSWER,
+                        "explore": prompts.EXPLORE}.get(mode, prompts.KNOWLEDGE)
+        practice = args.get("with_practice") and mode == "answer" and args.get("bilingual")
+        schema = prompts.READING_SCHEMA if practice else prompts.KNOWLEDGE_SCHEMA
+        if practice:
+            instructions += "\n" + prompts.READING_PRACTICE
         if args.get("bilingual"):
             instructions += ("\n用同一次生成返回两种语言。answer 字段先写中文，再另起一行写 <<EN>>，然后写内容相同的英文。"
                              "保留公式与专有名词。followups 保持提问语言。")
-        answer, usage = app._model("knowledge_answer", instructions, context, prompts.KNOWLEDGE_SCHEMA,
-                                   2200 if args.get("bilingual") else 1200)
-        if mode == "answer":
+        answer, usage = app._model("knowledge_answer", instructions, context, schema,
+                                   2700 if practice else 2200 if args.get("bilingual") else 1200)
+        if mode in ("answer", "memory"):
             answer["followups"] = []
 
         def save(store):
@@ -281,7 +286,8 @@ def prepare_model(app, route, args):
                                      generation={"run_id": usage["run_id"], "provider": app.provider.name,
                                                  "model": app.provider.model, "prompt_version": prompts.VERSION,
                                                  "parent_digest": parent_digest, "mode": mode,
-                                                 "followups": answer["followups"]})
+                                                 "followups": answer["followups"],
+                                                 **{key: answer[key] for key in ("title", "inquiry_practice") if key in answer}})
             return {**answer, "knowledge_id": ident, "source_status": "unverified", "usage": usage}
         return save
     sid = args["session_id"]
