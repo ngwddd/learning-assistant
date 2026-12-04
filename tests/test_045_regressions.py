@@ -79,7 +79,7 @@ class ReleaseMaintenanceTests(TestCase):
                 retention.evidence(st.main, first, "reveal", {})
                 st.main.commit()
             with closing(Store(root)) as st:
-                for minutes, verdict in ((1, "assisted"), (16, "correct")):
+                for minutes, verdict in ((1, "assisted"), (17, "correct")):
                     with patch("learning_core.retention.now", return_value=start + timedelta(minutes=minutes)):
                         event = retention.start(st.main, ident, "forward", "test", 0)["event_id"]
                         self.assertNotEqual(event, first)
@@ -87,6 +87,17 @@ class ReleaseMaintenanceTests(TestCase):
                         self.assertEqual(result["verdict"], verdict)
                         if verdict == "assisted":
                             self.assertEqual(retention.statistics(st.main, batch)["independent_coverage"], 0)
+
+    def test_feedback_exposes_equivalent_card_in_another_deck(self):
+        with TemporaryDirectory() as root, closing(Store(root)) as st:
+            cards = [{"front": "Capital of France", "back": "Paris"}]
+            first, second = [retention.items(st.main, retention.import_cards(
+                st.main, cards, title, {}))[0]["id"] for title in ("First", "Second")]
+            attempt = retention.start(st.main, first, "forward", "test", 0)["event_id"]
+            feedback = retention.evidence(st.main, attempt, "submit", {"answer": "Lyon"})
+            self.assertEqual(feedback["answer"], "Paris")
+            retry = retention.start(st.main, second, "forward", "test", 0)["event_id"]
+            self.assertEqual(retention.evidence(st.main, retry, "submit", {"answer": "Paris"})["verdict"], "assisted")
 
     def test_future_missed_observation_preserves_planned_state(self):
         from datetime import timedelta
@@ -111,6 +122,32 @@ class ReleaseMaintenanceTests(TestCase):
             with patch("learning_core.cycles.now", return_value=deadline):
                 self.assertEqual(cycles.record(st.main, submission)["outcome"], "missed")
 
+    def test_premature_historical_miss_requeues_only_once(self):
+        from learning_core import cycles
+        with TemporaryDirectory() as root, closing(Store(root)) as st:
+            goal = "Play C"
+            task = {"title": goal, "due_at": "2026-12-05T12:00:00+00:00", "minutes": 5, "recovery": "Rest"}
+            plan = cycles.create(st, {"title": goal, "goal": goal, "domain": "music", "tasks": [task]})
+            cycles.confirm(st.main, plan["cycle_id"])
+            slot = cycles.inspect(st.main)["plans"][0]["cycles"][0]["tasks"][0]
+            st.main.execute("UPDATE practice_slot SET state='missed' WHERE id=?", (slot["id"],))
+            st.main.execute("INSERT INTO practice_observation VALUES (?,?,?,?)",
+                            ("legacy", slot["id"], "2026-12-04T12:00:00+00:00", '{"outcome":"missed"}'))
+            st.main.execute("SAVEPOINT reviewed_history")
+            cycles.close(st.main, {"cycle_id": plan["cycle_id"], "feedback": "Previously reviewed"})
+            note = cycles.correct_missed(st.main, slot["id"])
+            self.assertEqual(note["added"], [])
+            self.assertEqual(note, cycles.correct_missed(st.main, slot["id"]))
+            self.assertEqual(len(cycles.inspect(st.main)["plans"][0]["cycles"][0]["changes"]), 1)
+            st.main.execute("ROLLBACK TO reviewed_history")
+            st.main.execute("RELEASE reviewed_history")
+            first = cycles.correct_missed(st.main, slot["id"])
+            self.assertEqual(first, cycles.correct_missed(st.main, slot["id"]))
+            result = cycles.adjust(st.main, {"goal": goal, "cycle_id": plan["cycle_id"], "tasks": [task]})
+            self.assertEqual(result["replaced"], [])
+            tasks = cycles.inspect(st.main)["plans"][0]["cycles"][0]["tasks"]
+            self.assertCountEqual([row["state"] for row in tasks], ["missed", "planned", "planned"])
+
     def test_word_style_chain_and_direct_override(self):
         ns = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
         source = BytesIO()
@@ -127,9 +164,10 @@ class ReleaseMaintenanceTests(TestCase):
               <w:p><w:r><w:rPr><w:rStyle w:val="removed"/></w:rPr><w:t>100</w:t></w:r>
                 <w:r><w:rPr><w:rStyle w:val="removed"/><w:strike w:val="off"/></w:rPr><w:t>25</w:t></w:r></w:p>
               <w:p><w:r><w:rPr><w:rStyle w:val="hidden"/><w:vanish w:val="0"/></w:rPr>
-                <w:t>Visible override</w:t></w:r></w:p></w:body></w:document>""")
+                <w:t>Visible override</w:t></w:r></w:p>
+              <w:p><w:r><w:rPr><w:rStyle w:val="power"/><w:strike/></w:rPr><w:t>2</w:t></w:r></w:p></w:body></w:document>""")
         excerpt, _ = intake._word_text(source.getvalue())
-        self.assertEqual(excerpt.splitlines(), ["3 m²", "〔划掉：100〕25", "Visible override"])
+        self.assertEqual(excerpt.splitlines(), ["3 m²", "〔划掉：100〕25", "Visible override", "〔划掉：²〕"])
 
     def test_quantity_ratio_and_bounded_expressions(self):
         for expected, value in (("4", "(-2)^2"), ("-4", "-2^2"), ("1.5", "1½"), ("1000", "1*10^3")):
@@ -238,6 +276,8 @@ class ReleaseMaintenanceTests(TestCase):
         revised = corrected_inquiry("骑车转弯内倾与向心力", "支持力可分解为水平分量。")
         self.assertIn("静摩擦", revised)
         self.assertIn("Static friction", revised)
+        self.assertIsNotNone(corrected_inquiry("课堂记录", "自行车在平路转弯时，支持力有水平分量。"))
+        self.assertIsNone(corrected_inquiry("自行车在平路转弯", "只有路面倾斜时，支持力有水平分量。"))
         self.assertIsNone(corrected_inquiry("有倾角的公路弯道", "支持力可分解为水平分量。"))
 
     def test_fullwidth_knowledge_query_stays_accent_sensitive(self):

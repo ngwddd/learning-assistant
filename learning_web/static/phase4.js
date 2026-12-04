@@ -340,7 +340,7 @@ async function recallCard(queue, mode, batch, saved) {
     round.answer = "";
     persistRound(round);
     answer.readOnly = true;
-    feedback.textContent = translate(data.recent_answer_exposure ? "近期已查看答案，本次不计独立回忆" : explanation[data.verdict]) + (data.answer ? " · " + translate("参考答案") + " " + data.answer : "");
+    feedback.textContent = translate(data.recent_answer_exposure && data.verdict === "assisted" ? "近期已查看答案，本次不计独立回忆" : explanation[data.verdict]) + (data.answer ? " · " + translate("参考答案") + " " + data.answer : "");
     toolbar.replaceChildren();
     actions(toolbar, button("继续", next, true), button("结束本轮", finish));
     const source = data.supplemental_learning;
@@ -491,6 +491,15 @@ async function practiceDesk(anchor = {}, focus = "") {
           detail.append(node("p", (log.outcome === "completed" ? "已完成" : "未完成") + " · " +
             (log.origin === "external_observation" ? "外部资料" : "用户自报") +
             (log.actual_minutes == null ? "" : " · " + log.actual_minutes + " 分钟")));
+          if (task.state === "missed" && Date.parse(task.occurred_at) < Date.parse(task.due_at)) {
+            const correction = cycle.changes.find(change => change.replaced.includes(task.id));
+            const active = cycle.state === "active" && plan.state === "active";
+            if (correction) detail.append(node("p", correction.added.length ? "已重新安排，保留原记录。" : "误结记录已标注，原周期已结束。"));
+            else if (active || plan.state === "stopped" || cycle.state === "reviewed") actions(detail, button(active ? "重新安排误结任务" : "标注历史误结", async () => {
+              await api("practice/correct_missed", {task_id: task.id});
+              await practiceDesk();
+            }));
+          }
           if (log.fatigue != null) detail.append(node("p", translate("主观疲劳") + " · " + log.fatigue + "/10"));
           for (const value of [log.activity, log.recovery, log.performance || "实际表现未知", log.conditions, log.reference]) {
             if (value) detail.append(node("p", value));
@@ -538,7 +547,7 @@ async function practiceDesk(anchor = {}, focus = "") {
         }));
       }
       const open = cycle.tasks.filter(task => task.state === "planned");
-      if (cycle === plan.cycles.at(-1) && plan.state === "active" && (open.length || cycle.state === "reviewed")) {
+      if (cycle === plan.cycles.at(-1) && plan.state === "active" && ["active", "candidate", "reviewed"].includes(cycle.state)) {
         const editor = node("details");
         editor.append(node("summary", cycle.state === "reviewed" ? "规划下一周期" : "调整未来任务"));
         planEditor(editor, body => api("practice/adjust", {cycle_id: cycle.id, ...body}), cycle.state === "reviewed" ? [] : open,

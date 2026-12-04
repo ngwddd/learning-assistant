@@ -5,12 +5,12 @@ $("#ability-profile").addEventListener("click", () => perform(() => abilityProfi
 
 const relationLabels = {followup: "追问", explanation: "解释", prerequisite: "先修", counterexample: "反例", application: "应用"};
 
-async function knowledgeNetwork(parentId, beforeId, archived = false, query = "", scroll = 0, previous = []) {
+async function knowledgeNetwork(parentId, beforeId, archived = false, query = "", scroll = 0, previous = [], parentBack) {
   const data = await api("network/list", {...(parentId && {parent_id: parentId}),
     ...(beforeId && {before_id: beforeId}), include_archived: archived, ...(query && {query})});
   show(parentId ? "探索分支" : "知识网络");
   const search = input("搜索问题或回答", result, field => {field.value = query; field.maxLength = 200;});
-  const runSearch = () => knowledgeNetwork(parentId, undefined, archived, search.value.trim());
+  const runSearch = () => knowledgeNetwork(parentId, undefined, archived, search.value.trim(), 0, [], parentBack);
   actions(result, button("搜索", runSearch));
   search.addEventListener("keydown", event => {
     if (event.key === "Enter" && !event.isComposing) {
@@ -22,26 +22,34 @@ async function knowledgeNetwork(parentId, beforeId, archived = false, query = ""
   for (const entry of data.nodes) {
     actions(result, button((relationLabels[entry.relation] ? relationLabels[entry.relation] + " · " : "") + entry.question + (entry.archived ? " · 已归档" : ""), () => {
       const position = window.scrollY;
-      return knowledgeDetail(entry.id, () => knowledgeNetwork(parentId, beforeId, archived, query, position, previous));
+      return knowledgeDetail(entry.id, () => knowledgeNetwork(parentId, beforeId, archived, query, position, previous, parentBack));
     }));
   }
   if (previous.length) actions(result, button("上一页", () =>
-    knowledgeNetwork(parentId, previous.at(-1), archived, query, 0, previous.slice(0, -1))));
+    knowledgeNetwork(parentId, previous.at(-1), archived, query, 0, previous.slice(0, -1), parentBack)));
   if (data.next) actions(result, button("下一页", () =>
-    knowledgeNetwork(parentId, data.next, archived, query, 0, [...previous, beforeId])));
-  if (parentId) actions(result, button("返回父知识", () => knowledgeDetail(parentId)));
-  actions(result, button(archived ? "隐藏归档" : "含归档记录", () => knowledgeNetwork(parentId, undefined, !archived, query)));
+    knowledgeNetwork(parentId, data.next, archived, query, 0, [...previous, beforeId], parentBack)));
+  if (parentId) actions(result, button("返回父知识", parentBack || (() => knowledgeDetail(parentId))));
+  actions(result, button(archived ? "隐藏归档" : "含归档记录", () => knowledgeNetwork(parentId, undefined, !archived, query, 0, [], parentBack)));
   if (scroll) window.scrollTo(0, scroll);
 }
 
 async function knowledgeDetail(id, back = () => knowledgeNetwork()) {
   const data = await api("network/open", {id});
   const note = data.note;
+  if (note.generation?.quiz_only && note.archived) {
+    show(note.question);
+    actions(result, button("恢复知识记录", async () => {
+      await api("network/archive", {id, archive: false});
+      await knowledgeDetail(id, back);
+    }), button("返回知识网络", back));
+    return;
+  }
   if (note.generation?.quiz_only) return openQuiz(id, inquiryTitle(note.question), undefined, back);
   drawInquiry(note.question, data.localized_answer || note.answer, note.id, note.generation?.followups || [],
     {mode: note.generation?.mode || "answer", parent_id: note.parent_id}, note.generation || {});
   const links = section("知识关联");
-  if (note.parent_id) actions(links, button("来源 · " + (relationLabels[note.relation] || "追问"), () => knowledgeDetail(note.parent_id)));
+  if (note.parent_id) actions(links, button("来源 · " + (relationLabels[note.relation] || "追问"), () => knowledgeDetail(note.parent_id, () => knowledgeDetail(id, back))));
   if (note.memory_basis) {
     const basis = note.memory_basis;
     links.append(node("p", "参考卡片 v" + basis.revision + " · " + basis.front +
@@ -50,7 +58,7 @@ async function knowledgeDetail(id, back = () => knowledgeNetwork()) {
     links.append(node("p", "旧记录未保存卡片版本", "line-note"));
   }
   if (note.generation?.model) links.append(node("p", "生成模型 · " + note.generation.model, "line-note"));
-  actions(links, button("查看探索分支", () => knowledgeNetwork(note.id)),
+  actions(links, button("查看探索分支", () => knowledgeNetwork(note.id, undefined, false, "", 0, [], () => knowledgeDetail(id, back))),
     button("返回知识网络", back));
   for (const course of data.courses) actions(links, button("课程 · " + course.title, () => openCourse(course.id)));
   for (const card of data.memory) actions(links, button("记忆 · " + card.front, () => memoryDesk("", {}, card.batch)));
@@ -167,7 +175,7 @@ function versionComparison(data) {
 
 $("#material-library").addEventListener("click", () => perform(() => materialLibrary(), $("#material-library")));
 
-async function materialLibrary(archived = false, beforeId, previous = []) {
+async function materialLibrary(archived = false, beforeId, previous = [], parentBack) {
   const data = await api("library/list", {include_archived: archived, ...(beforeId && {before_id: beforeId})});
   show("学习资料库");
   const returnTo = () => materialLibrary(archived, beforeId, previous);
@@ -178,8 +186,8 @@ async function materialLibrary(archived = false, beforeId, previous = []) {
       async () => materialEditor(await api("library/open", {id: item.id}), returnTo)));
   }
   if (previous.length) actions(result, button("上一页", () =>
-    materialLibrary(archived, previous.at(-1), previous.slice(0, -1))));
-  if (data.next) actions(result, button("下一页", () => materialLibrary(archived, data.next, [...previous, beforeId])));
+    materialLibrary(archived, previous.at(-1), previous.slice(0, -1), parentBack)));
+  if (data.next) actions(result, button("下一页", () => materialLibrary(archived, data.next, [...previous, beforeId], parentBack)));
 }
 
 function pinnedMaterial(item) {

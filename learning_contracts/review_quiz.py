@@ -18,14 +18,15 @@ ARITHMETIC = re.compile(
 )
 
 
-def item_key(item):
+def item_key(item, *, legacy=False):
     if "options" in item:
         selected = next(value for value in item["options"] if value["id"] == item["correct_id"])
         pair = (selected["zh"], selected["en"])
     else:
         pair = (item["options_zh"][item["correct"]], item["options_en"][item["correct"]])
     text = (item["zh"], item["en"], *pair, item["explanation_zh"], item["explanation_en"])
-    canonical = [" ".join(normalize("NFKC", value).casefold().split()) for value in text]
+    canonical = ([" ".join(normalize("NFKC", value).casefold().split()) for value in text] if legacy else
+                 ["v2", *(" ".join(width_fold(value).split()) for value in text)])
     return sha256(json.dumps(canonical, ensure_ascii=False).encode("utf8")).hexdigest()
 CHOICE = input_schema({"id": {"type": "string", "enum": list(CHOICE_IDS)}, "zh": TEXT, "en": TEXT},
                       ["id", "zh", "en"], allow_extensions=False)

@@ -46,7 +46,7 @@ CREATE TABLE IF NOT EXISTS auth_settings(key TEXT PRIMARY KEY, value TEXT NOT NU
 """
 
 USERS = "SELECT u.*, b.workspace_key, b.quota_policy FROM users u JOIN workspace_bindings b ON b.user_id=u.id"
-AUTH_VERSION = 2
+AUTH_VERSION = 3
 PROFILE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS user_profile(
     user_id TEXT PRIMARY KEY REFERENCES users(id), display_name TEXT NOT NULL,
@@ -120,13 +120,17 @@ class AuthStore:
                     db.execute(statement)
                 # Revalidate pre-upgrade passwords at the next successful sign-in.
                 db.execute("DELETE FROM auth_sessions")
-                db.execute("INSERT OR IGNORE INTO schema_migrations VALUES (?,?)", (AUTH_VERSION, int(time())))
+                db.execute("INSERT OR IGNORE INTO schema_migrations VALUES (2,?)", (int(time()),))
+                version = 2
+            if version == 2:
+                db.execute("ALTER TABLE auth_sessions ADD COLUMN device TEXT")
+                db.execute("INSERT INTO schema_migrations VALUES (?,?)", (AUTH_VERSION, int(time())))
             elif version != AUTH_VERSION:
                 raise ValueError("Unsupported account database version")
 
     def ready(self):
         try:
-            return self.version() in (1, AUTH_VERSION)
+            return self.version() in (1, 2, AUTH_VERSION)
         except (sqlite3.Error, OSError):
             return False
 

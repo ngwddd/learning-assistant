@@ -13,7 +13,7 @@ from secrets import token_urlsafe
 
 from storage.workspace_lock import workspace_lock
 from .auth_service import PUBLIC_FIELDS, digest, legacy_hash, new_password, username_key
-from .auth_store import USERS
+from .auth_store import AUTH_VERSION, USERS
 from .account_backup import backup_set
 
 
@@ -95,7 +95,7 @@ def open_deployed_auth(store, registry, *, migrate, require_backup=False, create
     store.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with workspace_lock(store.path.parent / ".auth-init.lock", timeout=10):
         def upgrade():
-            if store.version() == 1:
+            if store.version() < AUTH_VERSION:
                 digest = _verified_preflight(store, registry, "identity-v2-preflight-", required=require_backup)
                 if digest:
                     print("Account migration backup verified:", digest, flush=True)

@@ -61,6 +61,7 @@ class CourseRecallTest(TestCase):
             self.assertEqual(node["evidence_details"]["R"]["covered"], 1)
             self.assertEqual(node["evidence_details"]["R"]["state"], "counterevidence")
             self.assertIn("R", [step["dimension"] for step in node["next_steps"]])
+            clock.return_value += timedelta(minutes=16)
             self.assertEqual(recall(debit, definitions["支出"]), "correct")
             self.assertTrue(project()["evidence_vector"]["R"])
             duplicate = expect(call, "memory/change", {"id": debit, "action": "edit", "front": "支出",
@@ -74,6 +75,7 @@ class CourseRecallTest(TestCase):
             expect(call, "memory/change", edit)
             self.assertEqual(recall(debit, "支出", "reverse"), "correct")
             self.assertEqual(project()["evidence_details"]["R"]["state"], "partial")
+            clock.return_value += timedelta(minutes=16)
             self.assertEqual(recall(debit, definitions["支出"]), "correct")
             self.assertEqual(recall(category, definitions["类别"]), "correct")
             self.assertEqual(project()["evidence_details"]["R"]["directions"], {"forward": 2, "reverse": 1})
@@ -84,6 +86,7 @@ class CourseRecallTest(TestCase):
             self.assertIsNone(project()["evidence_vector"]["R"])
             new_batch = expect(call, "memory/from_lesson", anchor)["batch"]
             new_card = next(x for x in expect(call, "memory/items", {"batch": new_batch})["items"] if x["front"] == "支出")
+            clock.return_value += timedelta(minutes=16)
             recall(new_card["id"], definitions["支出"])
             self.assertEqual(project()["evidence_details"]["R"]["covered"], 1)
             with closing(Store(Path(root) / "alpha")) as store, store.operation():

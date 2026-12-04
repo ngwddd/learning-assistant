@@ -73,20 +73,16 @@ def _word_run(element, warnings, depth=0):
         return "".join(_word_run(child, warnings, depth + 1) for child in element) + "〔链接见 Word 原件〕"
     if element.tag == _WORD + "r":
         properties = element.find(_WORD + "rPr")
-        if properties is not None:
-            formats = _run_properties(properties)
-            if _on(formats, "strike") or _on(formats, "dstrike"):
-                value = "".join(_word_run(child, warnings, depth + 1) for child in element if child is not properties)
-                return "〔划掉：" + value + "〕" if value else ""
-        vertical = element.find(_WORD + "rPr/" + _WORD + "vertAlign")
-        if vertical is not None:
-            style = vertical.get(_WORD + "val")
-            if style in ("superscript", "subscript"):
-                value = "".join(_word_run(child, warnings, depth + 1) for child in element
-                                if child.tag != _WORD + "rPr")
-                if value and all(char in "0123456789+-()" for char in value):
-                    return value.translate(_SUPER if style == "superscript" else _SUB)
-                return ("^(" if style == "superscript" else "_(") + value + ")"
+        formats = _run_properties(properties)
+        struck = _on(formats, "strike") or _on(formats, "dstrike")
+        vertical = formats.get(_WORD + "vertAlign")
+        value = "".join(_word_run(child, warnings, depth + 1) for child in element if child is not properties)
+        if value and vertical in ("superscript", "subscript"):
+            if all(char in "0123456789+-()" for char in value):
+                value = value.translate(_SUPER if vertical == "superscript" else _SUB)
+            else:
+                value = ("^(" if vertical == "superscript" else "_(") + value + ")"
+        return "〔划掉：" + value + "〕" if struck and value else value
     if element.tag.startswith(_MATH):
         if name.endswith("Pr"):
             return ""

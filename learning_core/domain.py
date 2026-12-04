@@ -70,7 +70,7 @@ def practice_observation_only(domain, goal):
                 r"|\b(running|swim\w*|cycl\w*|fitness|lifting|strength|boxing|rowing|yoga|pilates|marathon|climb\w*"
                 r"|sport\w*|natación|ciclismo|musculation|natation|fußball|bouldering|skating|triathlon)\b|水泳|筋トレ|수영")
     desk = (r"编程|程序设计|编程项目|计算机|软件开发|数据库|数学|写作|阅读|语言学习|"
-            r"(?:英语|法语|西班牙语)(?:口语|听力|阅读|写作)?|绘画|乐器|音乐|"
+            r"(?:英语|法语|西班牙语)(?:口语|听力|阅读|写作)?|绘画|乐器|音乐|吉他|钢琴|guitar|piano|"
             r"(?:python|javascript|sql)\s*(?:编程|程序设计|programming|coding)?|"
             r"programming|coding|software development|databases?|math(?:ematics)?|writing|"
             r"reading|language learning|(?:english|french|spanish)(?:\s+(?:listening|speaking|reading|writing))?|music")

@@ -73,10 +73,13 @@ class AccountHTTP:
                     not all(isinstance(v, str) or path == "/v1/profile/update" and k == "revision"
                             for k, v in args.items())):
                 return handler._response(400, {"code": "E_SCHEMA"})
+            agent = handler.headers.get("User-Agent", "")[:512]
+            device = next((label for token, label in (("iPhone", "iPhone"), ("iPad", "iPad"), ("Android", "Android"),
+                          ("Windows", "Windows"), ("Macintosh", "macOS"), ("Linux", "Linux")) if token in agent), None)
             if path == "/v1/auth/login":
-                token, session = self.service.login(args["username"], args["password"])
+                token, session = self.service.login(args["username"], args["password"], device=device)
             elif path == "/v1/auth/activate":
-                token, session = self.service.activate(args["username"], args["activation_code"], args["new_password"])
+                token, session = self.service.activate(args["username"], args["activation_code"], args["new_password"], device=device)
             else:
                 session = self.session(handler, touch=False)
                 if session is None:
@@ -94,7 +97,7 @@ class AccountHTTP:
                 if path == "/v1/auth/logout":
                     self.service.logout(session)
                     return handler._response(204, cookie=self.cookie("", revoke=True))
-                changed = self.service.change(session, args["current_password"], args.get("new_password"))
+                changed = self.service.change(session, args["current_password"], args.get("new_password"), device=device)
                 if changed is None:
                     return handler._response(204, cookie=self.cookie("", revoke=True))
                 token, session = changed

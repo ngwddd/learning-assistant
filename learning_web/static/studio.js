@@ -25,7 +25,7 @@ async function showExamResume() {
   if (view === state.view && !view.signal.aborted) renderExamResume(data);
 }
 
-async function chooseTimedExam(request) {
+async function chooseTimedExam(request, cursor, previous = []) {
   const current = await api("exam/state");
   if (["active", "prepared"].includes(current.paper?.status)) {
     return examDesk(current.paper.session_id, current.paper.node_code, current);
@@ -34,7 +34,7 @@ async function chooseTimedExam(request) {
     ({三: 3, 六: 6})[request.match(/([三六])\s*道?题/)?.[1]] || 3);
   const duration = Number(request.match(/\b(\d{1,3})\s*(?:分钟|minutes?)/i)?.[1] ||
     ({五: 5, 十: 10, 二十: 20})[request.match(/(二十|十|五)\s*分钟/)?.[1]] || 5);
-  const history = await api("workspace/recent");
+  const history = await api("workspace/recent", cursor ? {before_id: cursor} : {});
   show("选择限时测评的课程");
   result.append(node("p", request, "line-note"));
   const choices = history.history.filter(item => item.kind === "course" && !item.pending);
@@ -44,9 +44,11 @@ async function chooseTimedExam(request) {
     for (const skill of state.path?.spec?.nodes || []) {
       actions(result, button(skill.name, () => examDesk(item.id, skill.code, undefined, {count, duration})));
     }
-    actions(result, button("返回课程选择", () => chooseTimedExam(request)));
+    actions(result, button("返回课程选择", () => chooseTimedExam(request, cursor, previous)));
   }));
-  if (!choices.length) result.append(node("p", "先建立包含该主题的学习课程，再选择匹配的测评题库。"));
+  if (previous.length) actions(result, button("上一页", () => chooseTimedExam(request, previous.at(-1), previous.slice(0, -1))));
+  if (history.next) actions(result, button("下一页", () => chooseTimedExam(request, history.next, [...previous, cursor])));
+  if (!choices.length) result.append(node("p", history.next || cursor ? "本页没有可选课程。" : "先建立包含该主题的学习课程，再选择匹配的测评题库。"));
   actions(result, button("返回学习首页", () => showHome()));
   focusLearningResult();
 }
@@ -140,7 +142,10 @@ function examChoices(sid, code, data, change, request) {
     result.append(node("p", "该时限暂不可用，请选择 5、10 或 20 分钟。", "line-note"));
   }
   const matching = Object.values(data.choices).some(track => request ? track.node.includes(request.count) : track.node.length);
-  if (!matching) result.append(node("p", "当前知识点没有匹配题量的已审核试题，可以返回课程练习。", "line-note"));
+  if (!matching) {
+    result.append(node("p", "当前知识点没有匹配题量的已审核试题，可以返回课程练习。", "line-note"));
+    actions(result, button("回到该知识点", () => openCourse(sid, code, {code, goPractice: true})));
+  }
   const clockLabel = node("label", "作答时限");
   clockLabel.append(clock);
   result.append(clockLabel);

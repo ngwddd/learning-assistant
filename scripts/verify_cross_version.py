@@ -75,8 +75,8 @@ def verify(tree_ref, version, *, same_schema, portable=False):
                             if marker not in before_rows["meta"]:
                                 after_rows["meta"].remove(marker)
                         for marker in list(after_rows["meta"]):
-                            if marker[0] == "runtime_schema_2" and not any(
-                                    old[0] == "runtime_schema_2" for old in before_rows["meta"]):
+                            if marker[0] == "runtime_schema_3" and not any(
+                                    old[0] == "runtime_schema_3" for old in before_rows["meta"]):
                                 assert store.prepared()
                                 after_rows["meta"].remove(marker)
                     assert before_rows == after_rows

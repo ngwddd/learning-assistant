@@ -36,13 +36,21 @@ BUILT_INS = {key: ("flat-road-friction-v1", _FLAT_TURN) for key in (
 
 
 def corrections(db, items):
-    keys = list(dict.fromkeys(map(item_key, items)))
-    found = {key: BUILT_INS[key] for key in keys if key in BUILT_INS}
+    keys = {key for item in items for key in (item_key(item), item_key(item, legacy=True))}
+    found = {}
+    for item in items:
+        current, old = item_key(item), item_key(item, legacy=True)
+        if current in BUILT_INS or old in BUILT_INS:
+            found[current] = BUILT_INS.get(current) or BUILT_INS[old]
     if keys:
-        for key, reason, replacement in db.execute(
-                "SELECT fingerprint,reason,replacement FROM quiz_erratum WHERE fingerprint IN ("
-                + ",".join("?" for _ in keys) + ")", keys):
-            found[key] = (reason, json.loads(replacement))
+        rows = db.execute(
+            "SELECT e.reason,e.replacement,e.item_index,q.items FROM quiz_erratum e "
+            "JOIN web_quiz q ON q.note_id=e.note_id WHERE e.fingerprint IN (" + ",".join("?" for _ in keys) + ")",
+            tuple(keys))
+        for reason, replacement, index, original in rows:
+            current = item_key(json.loads(original)[index])
+            if current in keys:
+                found[current] = (reason, json.loads(replacement))
     return found
 
 
@@ -55,8 +63,12 @@ def register(db, note_id, index, reason, replacement):
     if not 0 <= index < len(items):
         raise ValueError("The frozen quiz item does not exist")
     original, revised = item_key(items[index]), item_key(replacement)
+    old = item_key(items[index], legacy=True)
+    row = db.execute("SELECT q.items,e.item_index FROM quiz_erratum e JOIN web_quiz q ON q.note_id=e.note_id "
+                     "WHERE e.fingerprint=?", (old,)).fetchone()
+    storage_key = old if row and item_key(json.loads(row[0])[row[1]]) == original else original
     previous = db.execute("SELECT reason,replacement,created_at FROM quiz_erratum WHERE fingerprint=?",
-                          (original,)).fetchone()
+                          (storage_key,)).fetchone()
     if original == revised or corrections(db, [replacement]):
         raise ValueError("The replacement is identical or already withdrawn")
     encoded = json.dumps(replacement, ensure_ascii=False)
@@ -67,9 +79,9 @@ def register(db, note_id, index, reason, replacement):
         if item_key(json.loads(previous[1])) == revised:
             raise ValueError("The replacement is unchanged")
         db.execute("INSERT INTO quiz_erratum_history SELECT ?,COALESCE(MAX(version),0)+1,?,?,? "
-                   "FROM quiz_erratum_history WHERE fingerprint=?", (original, *previous, original))
+                   "FROM quiz_erratum_history WHERE fingerprint=?", (storage_key, *previous, storage_key))
         db.execute("UPDATE quiz_erratum SET reason=?,replacement=?,created_at=? WHERE fingerprint=?",
-                   (reason.strip(), encoded, now(), original))
+                   (reason.strip(), encoded, now(), storage_key))
     return original
 
 

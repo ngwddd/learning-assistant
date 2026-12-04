@@ -11,6 +11,10 @@ REVISION = {"type": "integer", "minimum": 1}
 EXTRACTION_WARNINGS = ("pdf_reading_order", "word_formula_partial", "word_header_footer", "word_hidden_omitted",
                        "word_links_omitted", "word_notes_omitted", "word_numbering", "word_style_partial",
                        "word_symbol_omitted", "word_table_partial", "word_text_box")
+QUIZ_SOURCES = {"material_refs": {"type": "array", "maxItems": 3, "items": {"type": "object",
+                          "properties": {"id": ID, "revision": REVISION}, "required": ["id", "revision"],
+                          "additionalProperties": False}},
+               "materials": {"type": "array", "maxItems": 4, "items": {"type": "string", "maxLength": 3000}}}
 ROUTES = {
     "workspace/recent": ({"before_id": ID}, []),
     "workspace/discard_draft": ({"id": ID}, ["id"]),
@@ -20,11 +24,11 @@ ROUTES = {
     "quiz/rounds": ({"id": ID, "before_id": ID}, ["id"]),
     "quiz/lesson": ({"session_id": ID, "node_code": ID}, ["session_id", "node_code"]),
     "quiz/prepare": ({"id": ID, "omit_explanation": FLAG, "count": {"enum": [1, 3]},
+                      **QUIZ_SOURCES,
                       "scenario": {"enum": ["original", "variant"]},
-                      "question": {"type": "string", "maxLength": 8000, "pattern": r"\S"},
-                      "materials": {"type": "array", "maxItems": 4, "items": {"type": "string", "maxLength": 3000}}}, []),
+                      "question": {"type": "string", "maxLength": 8000, "pattern": r"\S"}}, []),
     "quiz/retest": ({"id": ID}, ["id"]),
-    "quiz/variant": ({"id": ID}, ["id"]),
+    "quiz/variant": ({"id": ID, **QUIZ_SOURCES}, ["id"]),
     "quiz/submit": ({"id": ID, "index": {"type": "integer", "minimum": 0, "maximum": 3},
                      "option": {"type": "integer", "minimum": 0, "maximum": 3}, "retest_id": ID},
                     ["id", "index", "option"]),

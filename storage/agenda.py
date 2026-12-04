@@ -1,5 +1,7 @@
 """Persist date-scoped budget overrides and query recorded study time."""
 
+from uuid import uuid4
+
 from .common import _json, _load
 
 
@@ -23,3 +25,21 @@ def daily_budget(db, begin, end):
     row = db.execute("SELECT value FROM meta WHERE key='agenda_daily_budget'").fetchone()
     override = _load(row[0], {}) if row else {}
     return override.get("budget") if override.get("begin") == begin and override.get("end") == end else None
+
+
+def cycle_slots(db, cycle_id):
+    return db.execute("SELECT s.*,o.occurred_at,o.body AS observed FROM practice_slot s LEFT JOIN practice_observation o "
+                      "ON o.slot_id=s.id WHERE s.cycle_id=? ORDER BY s.due_at,s.rowid", (cycle_id,))
+
+
+def observation_time(db, ident):
+    return db.execute("SELECT occurred_at FROM practice_observation WHERE slot_id=?", (ident,)).fetchone()
+
+
+def changed_tasks(db, cycle_id):
+    return db.execute("SELECT replaced,added FROM practice_cycle_change WHERE cycle_id=?", (cycle_id,))
+
+
+def record_adjustment(db, cycle, at, goal, replaced, added):
+    db.execute("INSERT INTO practice_cycle_change VALUES (?,?,?,?,?,?,?)",
+               (uuid4().hex, cycle["id"], at, cycle["goal"], goal, _json(replaced), _json(added)))

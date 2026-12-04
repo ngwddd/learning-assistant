@@ -56,7 +56,8 @@ def check_review_quizzes(conn):
             option = _record_json(replacement, dict, "纠正替换题")
             if (not _counter(index) or index >= len(items) or not _string(reason) or len(reason) > 400
                     or not _timestamp(created) or validate(option, ITEM)
-                    or item_key(items[index]) != fingerprint or item_key(option) == fingerprint):
+                    or fingerprint not in (item_key(items[index]), item_key(items[index], legacy=True))
+                    or item_key(option) == item_key(items[index])):
                 raise ValueError("快照错题纠正引用不匹配")
     if conn.execute("SELECT 1 FROM sqlite_master WHERE name='quiz_erratum_history' AND type='table'").fetchone():
         for fingerprint, reason, replacement, created in conn.execute(

@@ -127,7 +127,7 @@ async function privacyCenter() {
     return identityRequest(route, {...fields, current_password});
   };
   for (const session of sessions) {
-    security.append(node("p", formatAccountTime(session.last_seen_at * 1000) +
+    security.append(node("p", (session.device || translate("会话")) + " " + session.id.slice(0, 8) + " · " + formatAccountTime(session.last_seen_at * 1000) +
       (session.current ? " · " + translate("当前会话") : "")));
     if (!session.current) actions(security, button("撤销这个会话", async () => {
       await withPassword("auth/session/revoke", {session_id: session.id});

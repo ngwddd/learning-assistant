@@ -50,6 +50,7 @@ ROUTES = {
                          "activity": TEXT, "actual_minutes": MINS, "fatigue": {"type": "integer", "minimum": 0, "maximum": 10},
                          "recovery": TEXT, "performance": TEXT, "conditions": TEXT, "occurred_at": ID,
                          "origin": {"enum": ["user_report", "external_observation"]}, "reference": TEXT}, ["task_id", "outcome"]),
+    "practice/correct_missed": ({"task_id": ID}, ["task_id"]),
     "practice/review": ({"cycle_id": ID, "feedback": TEXT}, ["cycle_id", "feedback"]),
     "practice/adjust": ({"cycle_id": ID, "goal": TEXT, "tasks": TASKS, "replace":
                          {"type": "array", "maxItems": 90, "items": ID}}, ["cycle_id", "goal", "tasks"]),

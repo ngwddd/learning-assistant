@@ -79,6 +79,22 @@ class ReviewFlowTest(TestCase):
             with self.assertRaisesRegex(ValueError, "原题自测来源无效"):
                 restore(invalid, Path(root) / "invalid-restored")
 
+    def test_pinned_quiz_source_survives_recovery(self):
+        with TemporaryDirectory() as root, running(root, QuizModel()) as call:
+            material = expect(call, "library/save", {"title": "Database notes", "content": "Database definition"})
+            ref = {"id": material["id"], "revision": material["revision"]}
+            quiz = expect(call, "quiz/prepare", {"question": "What is a database?", "count": 1, "material_refs": [ref]})
+            self.assertTrue(quiz["variant_needs_sources"])
+            expect(call, "quiz/submit", {"id": quiz["id"], "index": 0, "option": 0})
+            expect(call, "quiz/variant", {"id": quiz["id"], "materials": ["unrelated"]}, expected=409)
+            variant = expect(call, "quiz/variant", {"id": quiz["id"], "material_refs": [ref]})
+            self.assertEqual(variant["retest"]["kind"], "variant")
+            self.assertEqual(quiz["material_versions"][0]["id"], ref["id"])
+            destination = restore(backup(Path(root) / "alpha", Path(root) / "archives"), Path(root) / "restored")
+            with closing(Store(destination)) as store:
+                frozen = json.loads(store.main.execute("SELECT generation FROM knowledge_note WHERE id=?", (quiz["id"],)).fetchone()[0])
+                self.assertEqual(frozen["material_versions"], quiz["material_versions"])
+
     def test_quick_quiz_variant_and_stable_history_page(self):
         with TemporaryDirectory() as root, running(root, QuizModel()) as call:
             with closing(Store(Path(root) / "alpha")) as store, store.main:
@@ -123,6 +139,27 @@ class ReviewFlowTest(TestCase):
             self.assertFalse(corrections(store.main, [{**items[0], "en": "Which normal force acts on a banked curve?"}]))
             from storage.backups import validate_workspace_snapshot
             validate_workspace_snapshot(store.main, "main")
+
+    def test_legacy_erratum_distinguishes_exponents_after_restore(self):
+        from learning_contracts.review_quiz import item_key
+        from learning_services.quiz_corrections import BUILT_INS, corrections, register
+        from storage.backups import validate_workspace_snapshot
+        items = QuizModel().generate("review_quiz", "", {}, {}).value["items"]
+        items[0]["zh"] = "计算 10³"
+        other = {**items[0], "zh": "计算 103"}
+        self.assertEqual(item_key(items[0], legacy=True), item_key(other, legacy=True))
+        replacement = next(iter(BUILT_INS.values()))[1]
+        with TemporaryDirectory() as root, closing(Store(root)) as store, store.main:
+            db = store.main
+            db.execute("INSERT INTO knowledge_note(id,question,answer,created_at) VALUES ('legacy','Q','A','2026-01-01')")
+            db.execute("INSERT INTO web_quiz(note_id,items) VALUES ('legacy',?)", (json.dumps(items),))
+            key = register(db, "legacy", 0, "first correction", replacement)
+            db.execute("UPDATE quiz_erratum SET fingerprint=? WHERE fingerprint=?", (item_key(items[0], legacy=True), key))
+            found = corrections(db, [items[0], other])
+            self.assertEqual(set(found), {key})
+            register(db, "legacy", 0, "second correction", {**replacement, "zh": replacement["zh"] + " 请说明。"})
+            validate_workspace_snapshot(db, "main")
+            self.assertEqual(db.execute("SELECT count(*) FROM quiz_erratum_history").fetchone()[0], 1)
 
     def test_retired_bicycle_question_keeps_first_choice_and_resumes_retest(self):
         model = QuizModel()

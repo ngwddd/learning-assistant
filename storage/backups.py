@@ -118,6 +118,8 @@ def _check_database(conn, required, reference=None):
     for name in required:
         expected = {row[1]: (row[2], row[5]) for row in reference.execute("PRAGMA table_info(" + name + ")")}
         actual = {row[1]: (row[2], row[5]) for row in conn.execute("PRAGMA table_info(" + name + ")")}
+        if name == "recall_event" and "answer_shown_at" not in actual:
+            expected.pop("answer_shown_at", None)  # Reconstructed during the historical workspace migration.
         if name == "web_quiz_retest":
             for optional in {"created_at", "kind"} - actual.keys():
                 expected.pop(optional)  # Older retests have neither a timestamp nor a variant marker.
@@ -168,6 +170,7 @@ def _has_material_revision(conn, ident, revision, digest):
 
 
 def _check_knowledge_references(conn):
+    from .knowledge import material_scope
     if "learner_material_warning" in _tables(conn):
         for (warning,) in conn.execute("SELECT DISTINCT warning FROM learner_material_warning"):
             if warning not in EXTRACTION_WARNINGS:
@@ -214,7 +217,7 @@ def _check_knowledge_references(conn):
                 # Direct quizzes intentionally store no answer and never run knowledge_answer.
                 # Accept only that saved shape; ordinary model notes still need their ledger records.
                 hashes = provenance.get("material_digests")
-                if (set(provenance) != {"mode", "quiz_only", "used_materials", "material_digests"}
+                if (set(provenance) - {"material_versions"} != {"mode", "quiz_only", "used_materials", "material_digests"}
                         or provenance["mode"] != "memory" or answer != "" or parent is not None
                         or memory_id is not None or basis is not None
                         or not isinstance(hashes, list) or len(hashes) > 4
@@ -223,6 +226,16 @@ def _check_knowledge_references(conn):
                         or not conn.execute("SELECT 1 FROM web_quiz WHERE note_id=? AND session_id IS NULL "
                                             "AND node_code IS NULL AND lesson_digest IS NULL", (note_id,)).fetchone()):
                     raise ValueError("快照中的原题自测来源无效")
+                refs = provenance.get("material_versions", [])
+                if not isinstance(refs, list) or len(refs) > 3:
+                    raise ValueError("快照自测资料版本无效")
+                for ref in refs:
+                    if not isinstance(ref, dict) or not isinstance(ref.get("id"), str) or type(ref.get("revision")) is not int:
+                        raise ValueError("快照自测资料版本无效")
+                    saved = conn.execute("SELECT digest,content FROM learner_material_content WHERE material_id=? AND revision=?",
+                                         (ref["id"], ref["revision"])).fetchone()
+                    if not saved or saved[0] != ref.get("digest") or not material_scope([saved[1]]) <= set(hashes):
+                        raise ValueError("快照自测资料摘要不匹配")
                 continue
             run_id = provenance.get("run_id")
             run = conn.execute("SELECT provider,model,prompt_version FROM web_model_run WHERE id=? "

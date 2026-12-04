@@ -35,11 +35,16 @@ def supersede(db, item):
                "AND (verdict='pending' OR status='open')", (item["id"], item["revision"]))
 
 
-def recent_reveal(db, item, since, until):
+def recently_exposed_cards(db, since, until):
+    """Only feedback that returned an answer counts, not merely opening a prompt."""
     return db.execute(
-        "SELECT 1 FROM recall_event WHERE item_id=? AND revision=? AND assistance='reveal' "
-        "AND exposed_at BETWEEN ? AND ? LIMIT 1", (item["id"], item["revision"], since, until)
-    ).fetchone() is not None
+        "SELECT DISTINCT c.front,c.back,c.kind FROM recall_event e JOIN memory_content c "
+        "ON c.item_id=e.item_id AND c.revision=e.revision WHERE e.answer_shown_at BETWEEN ? AND ?",
+        (since, until))
+
+
+def mark_answer_shown(db, ident, at):
+    db.execute("UPDATE recall_event SET answer_shown_at=? WHERE id=?", (at, ident))
 
 
 def supersede_open_recall(db, ident):

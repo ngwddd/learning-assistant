@@ -60,6 +60,8 @@ def execute(store, route, args):
         return cycles.change_plan(db, args)
     if route == "practice/record":
         return cycles.record(db, args)
+    if route == "practice/correct_missed":
+        return cycles.correct_missed(db, args["task_id"])
     if route == "practice/review":
         return cycles.close(db, args)
     if route == "practice/adjust":

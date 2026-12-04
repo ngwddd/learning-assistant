@@ -103,6 +103,17 @@ class AccountTests(TestCase):
         migrate_legacy(self.db, *self.legacy, apply=True)
         self.auth = AuthService(self.db)
 
+    def test_session_list_distinguishes_device_family_without_raw_agent(self):
+        with account_server(self.registry, self.auth) as origin:
+            phone, desktop = Client(origin), Client(origin)
+            credentials = {"username": "Original", "password": OLD_PASSWORD}
+            for browser, label in ((phone, "iPhone"), (desktop, "Windows")):
+                self.assertEqual(browser.call("/v1/auth/login", credentials, headers={"User-Agent": label + " private fixture"})[0], 200)
+            status, data, _ = phone.call("/v1/auth/sessions")
+            self.assertEqual(status, 200)
+            self.assertEqual({row["device"]: row["current"] for row in data["sessions"]}, {"iPhone": True, "Windows": False})
+            self.assertNotIn("private fixture", json.dumps(data))
+
     def test_password_minimum_public_policy(self):
         with patch.dict(os.environ, {"STUDY_AUTH_MIN_PASSWORD_LENGTH": "15"}):
             with self.assertRaisesRegex(ValueError, "15"):
@@ -386,17 +397,18 @@ class AccountTests(TestCase):
             verify_backup_set(destination, captured["manifest_sha256"])
 
     def test_production_upgrade_rehearses_backup_before_revoking_old_sessions(self):
+        token, existing = self.auth.login("Original", OLD_PASSWORD)
         with self.db.connect(write=True, maintenance=True) as db:
+            db.execute("ALTER TABLE auth_sessions DROP COLUMN device")
             db.execute("DROP TABLE user_profile")
             db.execute("DROP TABLE data_requests")
-            db.execute("DELETE FROM schema_migrations WHERE version=2")
-        token, existing = self.auth.login("Original", OLD_PASSWORD)
+            db.execute("DELETE FROM schema_migrations WHERE version>=2")
         self.assertTrue(self.auth.load(token))
         self.db.path.with_name(".initialized").touch()
         archives = self.root / "safe-preflight"
         with patch.dict(os.environ, {"STUDY_AUTH_UPGRADE_BACKUPS": str(archives)}):
             open_deployed_auth(self.db, self.registry, migrate=False)
-        self.assertEqual(self.db.version(), 2)
+        self.assertEqual(self.db.version(), 3)
         self.assertIsNone(self.auth.load(token))
         self.assertEqual(self.auth.login("Original", OLD_PASSWORD)[1].user["id"], existing.user["id"])
         saved, = archives.iterdir()

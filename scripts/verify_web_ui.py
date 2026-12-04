@@ -231,7 +231,7 @@ def verify_draft_flow(browser):
             try:
                 first.add_init_script("sessionStorage.setItem('study-access', 'a'.repeat(40))")
                 first.goto(f"http://127.0.0.1:{server.server_port}/")
-                first.wait_for_function("Boolean(state.sessionKey)")
+                first.locator("#recent .history-row").first.wait_for(state="attached")
                 ident = page.evaluate("tabStorage.getItem(state.sessionKey + ':quiz')")
                 first.evaluate("(id) => api('quiz/submit', {id, index: 0, option: 0})", ident)
                 other_choice = page.locator(".quiz-options button").nth(1).inner_text()

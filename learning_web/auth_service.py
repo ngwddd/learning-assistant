@@ -201,7 +201,7 @@ class AuthService:
         row = db.execute(USERS + " WHERE u.username_key=?", (key,)).fetchone()
         return dict(row) if row else None
 
-    def _issue(self, db, user):
+    def _issue(self, db, user, device):
         now = int(self.clock())
         token = token_urlsafe(32)
         hashed, csrf = digest(token), self._csrf(token)
@@ -209,11 +209,12 @@ class AuthService:
         db.execute("DELETE FROM auth_sessions WHERE user_id=? AND token_digest IN ("
                    "SELECT token_digest FROM auth_sessions WHERE user_id=? ORDER BY created_at DESC,rowid DESC LIMIT -1 OFFSET 15)",
                    (user["id"], user["id"]))
-        db.execute("INSERT INTO auth_sessions VALUES (?,?,?,?,?,?,?,?)",
-                   (hashed, user["id"], user["auth_version"], digest(csrf), now, now, now + self.idle, now + self.lifetime))
+        db.execute("INSERT INTO auth_sessions (token_digest,user_id,auth_version,csrf_digest,created_at,last_seen_at,"
+                   "idle_expires_at,absolute_expires_at,device) VALUES (?,?,?,?,?,?,?,?,?)",
+                   (hashed, user["id"], user["auth_version"], digest(csrf), now, now, now + self.idle, now + self.lifetime, device))
         return token, Session(user, hashed, csrf, user["auth_version"])
 
-    def login(self, username, password):
+    def login(self, username, password, *, device=None):
         try:
             key, raw = username_key(username), _password_bytes(password)
         except (TypeError, ValueError):
@@ -231,7 +232,7 @@ class AuthService:
                            (int(self.clock()), int(require_change), current["id"]))
                 current["must_change_password"] = require_change
                 self.store.record(db, current["id"], "login")
-                return self._issue(db, current)
+                return self._issue(db, current, device)
             self.store.record(db, current["id"] if current else None, "login", False)
         raise denied()
 
@@ -269,7 +270,7 @@ class AuthService:
                              lambda: _matches(raw, user["password_hash"]), partition="account", clear_on_success=True):
             raise denied()
 
-    def change(self, session, password, replacement=None):
+    def change(self, session, password, replacement=None, *, device=None):
         try:
             raw = _password_bytes(password)
         except ValueError:
@@ -305,9 +306,9 @@ class AuthService:
             db.execute("UPDATE users SET password_hash=?,auth_version=auth_version+1,must_change_password=0,"
                        "updated_at=?,password_changed_at=? WHERE id=?", (changed, now, now, user["id"]))
             self.store.record(db, user["id"], "password_change")
-            return self._issue(db, self._user(db, key))
+            return self._issue(db, self._user(db, key), device)
 
-    def activate(self, username, code, password):
+    def activate(self, username, code, password, *, device=None):
         try:
             key = username_key(username)
             if not isinstance(code, str) or not 32 <= len(code) <= 256 or not code.isascii() or any(c.isspace() for c in code):
@@ -341,7 +342,7 @@ class AuthService:
                        (encoded, now, now, row["id"]))
             db.execute("DELETE FROM auth_throttle WHERE key IN (?,?)", (key, activation_key))
             self.store.record(db, row["id"], "activate")
-            return self._issue(db, self._user(db, key))
+            return self._issue(db, self._user(db, key), device)
 
     def workspaces(self):
         with self.store.connect() as db:

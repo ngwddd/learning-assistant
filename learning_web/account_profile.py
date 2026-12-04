@@ -55,7 +55,7 @@ def _session_id(digest):
 
 def _sessions(db, session, now):
     return db.execute(
-        "SELECT token_digest,created_at,last_seen_at,absolute_expires_at FROM auth_sessions "
+        "SELECT token_digest,created_at,last_seen_at,absolute_expires_at,device FROM auth_sessions "
         "WHERE user_id=? AND auth_version=? AND idle_expires_at>? AND absolute_expires_at>? "
         "ORDER BY last_seen_at DESC,rowid DESC",
         (session.user["id"], session.version, now, now),
@@ -67,7 +67,7 @@ def read(service, session, path):
         require_active(db, session, service.clock)
         if path == "/v1/auth/sessions":
             return {"sessions": [{"id": _session_id(row["token_digest"]),
-                                  "current": row["token_digest"] == session.token_digest,
+                                  "device": row["device"], "current": row["token_digest"] == session.token_digest,
                                   **{key: row[key] for key in ("created_at", "last_seen_at", "absolute_expires_at")}}
                                  for row in _sessions(db, session, int(service.clock()))]}
         return profile(db, session.user["id"])

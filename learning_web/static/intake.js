@@ -19,6 +19,12 @@ function materialPayload(materials) {
   });
 }
 
+function materialLabel(item, materials) {
+  if (!item.filename) return translate("粘贴摘录");
+  return materials.some(other => other !== item && other.filename === item.filename)
+    ? item.filename + " · " + (item.digest || item.id).slice(-8) : item.filename;
+}
+
 function materialSelection(materials, remove) {
   const panel = node("div", "", "current-materials");
   panel.hidden = !materials.length;
@@ -27,12 +33,12 @@ function materialSelection(materials, remove) {
   const list = node("ul", "", "material-chips");
   materials.forEach((item, index) => {
     const row = node("li");
-    row.append(node("span", item.filename || "粘贴摘录"));
+    row.append(node("span", materialLabel(item, materials)));
     const control = button("移除", () => remove(index));
     control.dataset.studyAria = "移除";
-    if (item.filename) control.dataset.ariaSubject = item.filename;
+    if (item.filename) control.dataset.ariaSubject = materialLabel(item, materials);
     else control.dataset.ariaSubjectLabel = "粘贴摘录";
-    control.setAttribute("aria-label", translate("移除") + " " + (item.filename || translate("粘贴摘录")));
+    control.setAttribute("aria-label", translate("移除") + " " + materialLabel(item, materials));
     row.append(control);
     list.append(row);
   });
@@ -86,7 +92,7 @@ function renderStagedMaterials() {
   for (const item of stagedMaterials) {
     const row = node("li");
     const preview = node("details");
-    preview.append(node("summary", item.filename), node("p", item.content, "answer"));
+    preview.append(node("summary", materialLabel(item, stagedMaterials)), node("p", item.content, "answer"));
     if (item.truncated) preview.append(node("p", "已截取前 3000 字。", "line-note"));
     if (item.page_limit) preview.append(node("p", "只读取 PDF 的前 12 页。", "line-note"));
     row.append(preview);

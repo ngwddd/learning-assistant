@@ -8,7 +8,7 @@ import unicodedata
 from uuid import uuid4
 
 from storage.memory import (_read, aligned_recall_rows, complete_course_deck, due_candidates, item_revisions,
-                            pending_review, pending_recall, recent_reveal, record_course_contact, schedule, supersede, supersede_open_recall)
+                            pending_review, pending_recall, mark_answer_shown, recently_exposed_cards, record_course_contact, schedule, supersede, supersede_open_recall)
 from problem_identity import objective_digest
 from teaching_policy import term_key
 from learning_contracts.vocabulary import KINDS
@@ -427,7 +427,12 @@ def require_available(db, item, direction, current):
 
 def lately_revealed(db, item):
     current = now()
-    return recent_reveal(db, item, stamp(current - RECENT_REVEAL_WINDOW), stamp(current))
+    rows = recently_exposed_cards(db, stamp(current - RECENT_REVEAL_WINDOW), stamp(current))
+    for row in rows:
+        kind = "strict" if "strict" in (row["kind"], item["kind"]) else item["kind"]
+        if matches(row["front"], item["front"], kind) and matches(row["back"], item["back"], kind):
+            return True
+    return False
 
 
 def evidence(db, ident, action, args):
@@ -449,6 +454,8 @@ def evidence(db, ident, action, args):
             return {"hint": None}
         db.execute("UPDATE recall_event SET assistance=?,exposed_at=? WHERE id=?",
                    ("reveal" if event["assistance"] == "reveal" else action, stamp(now()), ident))
+        if action == "reveal":
+            mark_answer_shown(db, ident, stamp(now()))
         return {"hint": item["hint"]} if action == "hint" else {"answer": correct}
     answer = args.get("answer", "").strip()
     if action != "skip" and not answer:
@@ -457,7 +464,7 @@ def evidence(db, ident, action, args):
     if action == "skip":
         answer = ""
         verdict = "skipped"
-    elif event["assistance"] != "none" or prior_reveal:
+    elif event["assistance"] != "none" or (prior_reveal and (item["kind"] == "open" or matches(answer, correct, item["kind"]))):
         verdict = "assisted"
     elif item["kind"] == "open":
         verdict = "pending"
@@ -475,6 +482,7 @@ def review_details(db, ident):
     if not event:
         raise ToolError("E_NOTFOUND", "没有待复核的回忆")
     db.execute("UPDATE recall_event SET exposed_at=? WHERE id=?", (stamp(now()), ident))
+    mark_answer_shown(db, ident, stamp(now()))
     forward = event["direction"] == "forward"
     return {"prompt": event["front" if forward else "back"],
             "reference": event["back" if forward else "front"], "submitted": event["answer"]}
@@ -553,6 +561,7 @@ def _finish(db, event, verdict, answer, assurance, reveal=None):
                    (item["id"], item["revision"], direction))
     result = {"verdict": verdict, "assurance": assurance}
     if reveal is not None:
+        mark_answer_shown(db, event["id"], stamp(current))
         result["answer"] = reveal
     if verdict == "miss" and any(item["source"].get(key) for key in ("knowledge_id", "session_id")):
         recent = db.execute("SELECT verdict FROM recall_event WHERE item_id=? AND revision=? AND direction=? "

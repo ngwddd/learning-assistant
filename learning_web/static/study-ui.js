@@ -8,6 +8,8 @@ const labelsEN = {
   "24 小时至 7 天":"24 hours to 7 days","7 至 30 天":"7 to 30 days","30 至 90 天":"30 to 90 days",
   "90 天以上":"90 days or more","暂无实测":"Unmeasured","预测保持率 · 暂无估计":"Predicted retention · no estimate",
   "已归档卡片的回忆记录":"Recall events for archived cards",
+  "原自测资料":"Original quiz sources","原始摘录":"Original excerpt","添加原始摘录":"Add original excerpt","本页没有可选课程。":"No eligible courses on this page.","回到该知识点":"Return to this topic","会话":"Session","重新安排误结任务":"Requeue prematurely closed task","已重新安排，保留原记录。":"Requeued. Original record retained.",
+  "请选择原资料重新创建自测。":"Select the original material to create a new quiz.",
   "等值卡片序号":"Equivalent card numbers","此附件已暂存。":"This attachment is already staged.",
   "提取内容不完整，原文件不会保存。":"This is a partial extract. The original file is not stored.",
   "将此历史版本设为当前版本？其他版本仍会保留。":"Make this historical version current? Other versions will be retained.",
@@ -646,6 +648,7 @@ async function openQuiz(id, title, initial, back, {omitExplanation = false, coun
     panel.replaceChildren();
     const items = activeItems();
     const variant = retest && data.retest.kind === "variant";
+    for (const ref of data.material_versions || []) panel.append(node("p", translate("使用的资料版本") + " · " + (ref.title || ref.id) + " v" + ref.revision, "line-note"));
     panel.append(node("p", variant ? "本次复测 · 新情境" : retest ? "本次复测 · 重复练习" : "首次作答", "line-note"));
     if (retest) panel.append(node("p", variant ? "变式用于练习，暂不计入独立掌握度。" : "原题复习，不计入独立掌握度。", "line-note"));
     if (index >= items.length) {
@@ -661,13 +664,27 @@ async function openQuiz(id, title, initial, back, {omitExplanation = false, coun
         render(true);
       }, true),
         button("重新查看解析", () => { index = 0; render(true); }));
-      if (!data.retest?.items.some(item => !item.retired && item.selected == null)) actions(panel,
-        button("生成变式题", async () => {
-          data = await api("quiz/variant", {id});
+      if (data.variant_available === false) panel.append(node("p", translate("请选择原资料重新创建自测。"), "line-note"));
+      else if (!data.retest?.items.some(item => !item.retired && item.selected == null)) {
+        const refs = (data.material_versions || []).map(({id, revision}) => ({id, revision}));
+        const fields = [];
+        if (data.variant_needs_sources) {
+          const sources = section("原自测资料");
+          const addExcerpt = () => {
+            if (refs.length + fields.length < 4) fields.push(input("原始摘录", sources, field => {field.maxLength = 3000;}, "textarea"));
+          };
+          if (!refs.length) addExcerpt();
+          if (refs.length < 4) actions(sources, button("添加原始摘录", addExcerpt));
+          panel.append(sources);
+        }
+        actions(panel, button("生成变式题", async () => {
+          const materials = fields.map(field => field.value.trim()).filter(Boolean);
+          data = await api("quiz/variant", {id, ...(refs.length && {material_refs: refs}), ...(materials.length && {materials})});
           retest = true;
           index = position();
           render(true);
         }));
+      }
     } else {
       const item = items[index];
       const {selected} = item;
@@ -789,6 +806,7 @@ async function openRetestHistory(id, retestId, title, back) {
     const panel = node("section");
     panel.append(inquiryText(item[studyLocale]));
     if (item.selected != null) panel.append(node("p", translate("原作答") + " · " + item["options_" + studyLocale][item.selected]));
+    if (item.selected != null && !item.retired) panel.append(node("p", item.selected === item.correct ? "✓ " + translate("正确") : "✗ " + translate("正确答案") + " · " + item["options_" + studyLocale][item.correct]));
     if (item.retired || item.selected != null) panel.append(inquiryText(item["explanation_" + studyLocale] || ""));
     else panel.append(node("p", "未答"));
     result.append(panel);

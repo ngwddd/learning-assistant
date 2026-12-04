@@ -381,6 +381,12 @@ def migrate_main(conn):
                              (strongest, max(row[2] for row in records), records[0][0]))
                 conn.executemany("UPDATE recall_event SET status='finished',verdict='superseded' WHERE id=?",
                                  [(row[0],) for row in records[1:]])
+        if "answer_shown_at" not in recall_columns:
+            conn.execute("ALTER TABLE recall_event ADD COLUMN answer_shown_at TEXT")
+            conn.execute("UPDATE recall_event SET answer_shown_at=exposed_at WHERE assistance='reveal' OR "
+                         "(verdict IN ('correct','miss','assisted') AND assurance IN ('exact','recorded'))")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_recall_answer_shown ON recall_event(answer_shown_at) "
+                     "WHERE answer_shown_at IS NOT NULL")
         import_legacy_cards(conn)
 
 

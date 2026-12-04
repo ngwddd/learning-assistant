@@ -187,6 +187,8 @@ class Phase5Test(TestCase):
             self.assertEqual(stats["30d"]["measured"], 0)
 
             expect(call, "agenda/preferences", {"minutes": 30, "new_cards": 1})
+            # The identically worded card in the other deck just displayed its answer.
+            clock.return_value += timedelta(minutes=16)
             event = start("open", "long")
             running_today = expect(call, "agenda/today", {})
             self.assertEqual(running_today["new_memory_introduced"], 1)

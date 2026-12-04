@@ -4,6 +4,7 @@ import json
 from uuid import uuid4
 
 from errors import ToolError
+from storage import agenda as schedule_store
 from .retention import now, parse_time, source, stamp
 from .disposition import is_blocked
 
@@ -67,8 +68,7 @@ def inspect(db, plan_id=None):
             cycle["changes"] = [{**dict(row), "replaced": json.loads(row["replaced"]), "added": json.loads(row["added"])}
                                 for row in db.execute("SELECT * FROM practice_cycle_change WHERE cycle_id=? ORDER BY rowid",
                                                       (cycle["id"],))]
-            for row in db.execute("SELECT s.*,o.body AS observed FROM practice_slot s LEFT JOIN practice_observation o "
-                                  "ON o.slot_id=s.id WHERE s.cycle_id=? ORDER BY s.due_at,s.rowid", (cycle["id"],)):
+            for row in schedule_store.cycle_slots(db, cycle["id"]):
                 task = dict(row)
                 task["observation"] = json.loads(task.pop("observed") or "null")
                 cycle["tasks"].append(task)
@@ -114,6 +114,26 @@ def record(db, args):
     return {"id": ident, **body}
 
 
+def correct_missed(db, ident):
+    """Requeue a prematurely closed slot while retaining the original observation."""
+    slot = _row(db, "practice_slot", ident)
+    cycle = _row(db, "practice_cycle", slot["cycle_id"])
+    observed = schedule_store.observation_time(db, ident)
+    if slot["state"] != "missed" or not observed or parse_time(observed[0]) >= parse_time(slot["due_at"]):
+        raise ToolError("E_CONFLICT", "只有计划时间前误记为未完成的任务可以重新安排")
+    for change in schedule_store.changed_tasks(db, cycle["id"]):
+        if ident in json.loads(change["replaced"]):
+            return {"cycle_id": cycle["id"], "added": json.loads(change["added"])}
+    plan = _row(db, "practice_plan", cycle["plan_id"])
+    if plan["state"] == "paused" and cycle["state"] == "active":
+        raise ToolError("E_CONFLICT", "请先恢复计划后重新安排任务")
+    # A reviewed cycle or stopped plan can accept an audit correction only.
+    active = cycle["state"] == "active" and plan["state"] == "active"
+    added = _slots(db, cycle["id"], [slot]) if active else []
+    schedule_store.record_adjustment(db, cycle, stamp(now()), cycle["goal"], [ident], added)
+    return {"cycle_id": cycle["id"], "added": added}
+
+
 def close(db, args):
     cycle = _row(db, "practice_cycle", args["cycle_id"])
     plan = _row(db, "practice_plan", cycle["plan_id"])
@@ -137,15 +157,14 @@ def adjust(db, args):
         return {"cycle_id": _new_cycle(db, plan["id"], latest + 1, args)}
     selected = args.get("replace", [])
     future = {row[0] for row in db.execute("SELECT id FROM practice_slot WHERE cycle_id=? AND state='planned'", (cycle["id"],))}
-    if not selected or len(set(selected)) != len(selected) or not set(selected) <= future:
+    if len(set(selected)) != len(selected) or not set(selected) <= future:
         raise ToolError("E_CONFLICT", "请选择仍未执行的待办")
     for ident in selected:
         db.execute("UPDATE practice_slot SET state='superseded' WHERE id=?", (ident,))
     # Existing completed observations remain attached to their original task IDs.
     db.execute("UPDATE practice_cycle SET goal=? WHERE id=?", (args["goal"], cycle["id"]))
     added = _slots(db, cycle["id"], args["tasks"])
-    db.execute("INSERT INTO practice_cycle_change VALUES (?,?,?,?,?,?,?)",
-               (uuid4().hex, cycle["id"], stamp(now()), cycle["goal"], args["goal"], json.dumps(selected), json.dumps(added)))
+    schedule_store.record_adjustment(db, cycle, stamp(now()), args["goal"], selected, added)
     return {"cycle_id": cycle["id"], "replaced": selected, "added": added}
 
 

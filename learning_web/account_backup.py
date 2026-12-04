@@ -31,7 +31,7 @@ def verify_backup(path):
     with check.connect(mode="ro") as db:
         if (db.execute("PRAGMA quick_check").fetchone()[0] != "ok"
                 or db.execute("PRAGMA foreign_key_check").fetchone()
-                or db.execute("SELECT max(version) FROM schema_migrations").fetchone()[0] not in (1, AUTH_VERSION)
+                or db.execute("SELECT max(version) FROM schema_migrations").fetchone()[0] not in (1, 2, AUTH_VERSION)
                 or db.execute("SELECT 1 FROM auth_sessions LIMIT 1").fetchone()
                 or db.execute("SELECT 1 FROM auth_activation LIMIT 1").fetchone()):
             raise ValueError("Account backup validation failed")

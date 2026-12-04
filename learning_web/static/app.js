@@ -307,6 +307,9 @@ function drawInquiry(question, response, knowledgeId, followups = [], context = 
       const item = await api("library/detail", {id: source.id, revision: source.revision});
       if (item.archived) throw new Error(translate("该资料版本当前不可用于追问。"));
       materials = [...materials, pinnedMaterial(item)];
+      if (reading.material_versions.every(ref => materials.some(entry => entry.reference?.id === ref.id && entry.reference?.revision === ref.revision))) {
+        delete next.omit_parent_answer;
+      }
       refreshSources();
       notes.open = true;
       follow.focus();
@@ -738,7 +741,8 @@ async function createDirectQuiz(question, materials, count, scenario) {
   result.append(node("p", "作答后才会显示答案。", "line-note"));
   try {
     const quiz = await api("quiz/prepare", {question, count, ...(scenario && {scenario}),
-      ...(materials.length ? {materials: materialPayload(materials)} : {})});
+      material_refs: materials.filter(item => item.reference).map(item => item.reference),
+      materials: materialPayload(materials.filter(item => !item.reference))});
     await openQuiz(quiz.id, inquiryTitle(question), quiz);
     await recent();
   } catch (error) {
