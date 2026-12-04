@@ -193,7 +193,11 @@ function materialEditor(item) {
     result.append(node("p", item.content, "answer"));
   } else {
     const title = input("资料名称", result, field => {field.value = item?.title || ""; field.maxLength = 120;});
-    const content = input("资料正文", result, field => {field.value = item?.content || ""; field.maxLength = 3000;}, "textarea");
+    const content = input("资料正文", result, field => {
+      field.value = item?.content || "";
+      field.maxLength = 3000;
+      field.classList.add("material-edit");
+    }, "textarea");
     allowLeave = () => title.value === (item?.title || "") && content.value === (item?.content || "") ||
       confirm(translate("资料有未保存的修改，仍要离开？"));
     actions(result, button("保存资料", async () => {

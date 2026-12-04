@@ -116,6 +116,18 @@ def open_deployed_auth(store, registry, *, migrate):
         marker.touch(mode=0o600, exist_ok=False)
 
 
+def prepare_runtime_workspaces(store, registry, keys):
+    with workspace_lock(store.path.parent / ".auth-init.lock", timeout=10):
+        pending = registry.unprepared(keys)
+        directory = os.environ.get("STUDY_AUTH_UPGRADE_BACKUPS")
+        if pending and directory:
+            target = Path(directory) / ("runtime-preflight-" + uuid4().hex)
+            captured = backup_set(store, registry, target)
+            verify_backup_set(target, captured["manifest_sha256"])
+            print("Workspace migration backup verified:", captured["manifest_sha256"], flush=True)
+        registry.prepare_existing(pending)
+
+
 class AccountAdmin:
     def __init__(self, store, registry):
         self.store, self.registry = store, registry

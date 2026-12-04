@@ -28,7 +28,7 @@ from validate import SchemaError
 from learning_services.application import Application, error_response
 from learning_services.intake import ENCODED_LIMIT
 from learning_ai.provider import DeepSeekResponses, OpenAIResponses
-from .auth_admin import open_deployed_auth
+from .auth_admin import open_deployed_auth, prepare_runtime_workspaces
 from .auth_http import AUTH_FIELDS, PUBLIC_ASSETS, PUBLIC_PAGES, AccountHTTP
 from .auth_service import AuthError, AuthService, password_minimum
 from . import account_profile
@@ -596,7 +596,7 @@ def main(argv=None):
             open_deployed_auth(database, registry, migrate=os.environ.get("STUDY_AUTH_IMPORT_LEGACY") == "1")
             auth = AuthService(database, idle=int(os.environ.get("STUDY_AUTH_IDLE_SECONDS", 7200)),
                                lifetime=int(os.environ.get("STUDY_AUTH_MAX_AGE_SECONDS", 43200)))
-            registry.prepare_existing(auth.workspaces())
+            prepare_runtime_workspaces(database, registry, auth.workspaces())
         clients = {} if auth else json.loads(os.environ.get("STUDY_WEB_CLIENTS", "{}"))
         password_hashes = {} if auth else json.loads(os.environ.get("STUDY_WEB_PASSWORDS", "{}"))
         adapter = DeepSeekResponses if args.provider == "deepseek" else OpenAIResponses

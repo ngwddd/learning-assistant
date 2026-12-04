@@ -14,7 +14,7 @@ from urllib.error import HTTPError
 from urllib.request import HTTPCookieProcessor, HTTPRedirectHandler, Request, build_opener
 from uuid import uuid4
 
-from learning_web.auth_admin import AccountAdmin, migrate_legacy, open_deployed_auth
+from learning_web.auth_admin import AccountAdmin, migrate_legacy, open_deployed_auth, prepare_runtime_workspaces
 from learning_web.auth_cli import backup_set, verify_backup, verify_backup_set
 from learning_web.auth_service import AuthError, AuthService, new_password
 from learning_web.auth_store import AuthStore, auth_path
@@ -161,7 +161,13 @@ class AccountTests(TestCase):
             with self.assertRaisesRegex(ToolError, "维护检查"):
                 with self.registry.application("Original", "unlimited").store():
                     self.fail("unprepared workspace unexpectedly opened")
-        self.registry.prepare_existing(["Original"])
+        archives = self.root / "runtime-preflight"
+        with patch.dict(os.environ, {"STUDY_AUTH_UPGRADE_BACKUPS": str(archives)}):
+            prepare_runtime_workspaces(self.db, self.registry, self.auth.workspaces())
+            prepare_runtime_workspaces(self.db, self.registry, self.auth.workspaces())
+        snapshots = list(archives.iterdir())
+        self.assertEqual(len(snapshots), 1)
+        self.assertEqual(verify_backup_set(snapshots[0])["integrity"], "ok")
         with self.registry.application("Original", "unlimited").store() as store:
             self.assertTrue(store.prepared())
 

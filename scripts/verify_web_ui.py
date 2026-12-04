@@ -217,6 +217,16 @@ def verify_draft_flow(browser):
             assert page.locator(".quiz-page").get_by_text("2 / 3", exact=True).is_visible()
             page.get_by_role("button", name="查看首次作答").click()
             assert page.get_by_text("首次作答", exact=True).is_visible()
+            page.evaluate("""async () => {
+              const history = await api('workspace/recent');
+              const sid = history.history.find(entry => entry.kind === 'course').id;
+              const prepared = await api('exam/prepare', {session_id: sid, node_code: 'n01', track: 'math', duration_minutes: 10});
+              const active = await api('exam/start', {paper_id: prepared.paper.id});
+              await examDesk(sid, 'n01', active);
+            }""")
+            page.locator("#home").click()
+            page.locator("#exam-resume").get_by_role("button", name="继续未交试卷", exact=True).click()
+            expect(page.locator("#exam-answer-0")).to_be_visible()
         finally:
             page.close()
             server.shutdown()

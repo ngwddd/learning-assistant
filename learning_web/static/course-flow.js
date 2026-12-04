@@ -391,9 +391,9 @@ function gradingFeedback(feedback) {
       missing: ["?", "grade-check"], partial: ["?", "grade-check"]
     }[check.status];
     const row = node("div", "", style);
-    row.append(node("strong", icon + " " + check.criterion), node("p", check.required ? "必做" : "补充", "line-note"),
+    row.append(node("strong", icon + " " + check.criterion), node("p", check.required ? "必做" : "补充", "review-label"),
       node("p", check.feedback));
-    if (check.evidence) row.append(node("p", "作答原文", "line-note"), node("blockquote", check.evidence));
+    if (check.evidence) row.append(node("p", "作答原文", "review-label"), node("blockquote", check.evidence));
     view.append(row);
   }
   return view;

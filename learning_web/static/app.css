@@ -158,6 +158,8 @@ code { font-size: .92em; }
 .path-bands { padding-inline-start: 1.2rem; }
 .path-bands li { padding-block: .3rem; }
 .line-note { color: var(--muted); font-size: .9rem; }
+.review-label { color: var(--fg); font-size: .9rem; font-weight: 600; }
+.result textarea.material-edit { border: 1px solid var(--muted); }
 .quiz-options { display: grid; gap: .55rem; }
 .quiz-options button { text-align: left; min-height: 3rem; }
 .quiz-options button.correct-option { border: 2px solid var(--fg); opacity: 1; }

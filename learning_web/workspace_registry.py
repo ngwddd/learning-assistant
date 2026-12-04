@@ -5,6 +5,7 @@ from pathlib import Path
 from threading import Lock
 from weakref import WeakValueDictionary
 
+from errors import ToolError
 from learning_services.application import Application
 from storage.workspace import WorkspaceRepository
 from .auth_service import WORKSPACE
@@ -50,6 +51,21 @@ class WorkspaceRegistry:
                 raise ValueError("The assigned learning databases are missing")
             with WorkspaceRepository(path, create=False).open():
                 pass
+
+    def unprepared(self, keys):
+        pending = []
+        for key in keys:
+            path = self.path(key)
+            if not all(file.is_file() for file in databases(path)):
+                raise ValueError("The assigned learning databases are missing")
+            try:
+                with WorkspaceRepository(path, create=False, prepared_only=True).open():
+                    pass
+            except ToolError as error:
+                if error.code != "E_STORAGE":
+                    raise
+                pending.append(key)
+        return pending
 
     def ready(self, keys):
         try:

@@ -39,12 +39,10 @@ function enforceDraftPolicy() {
 }
 
 function formatAccountTime(value) {
-  let time = value;
-  if (typeof time === "string" && /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.test(time)) {
-    // The legacy server database recorded local Malaysia time without an offset.
-    time = time.replace(" ", "T") + "+08:00";
+  if (typeof value === "string" && /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.test(value)) {
+    return value.replace("T", " ") + " · " + translate("旧记录时区未知");
   }
-  const date = new Date(time);
+  const date = new Date(value);
   if (!Number.isFinite(date.getTime())) return "—";
   return date.toLocaleString(studyLocale === "en" ? "en" : "zh", {
     ...(state.profile?.timezone && {timeZone: state.profile.timezone}), timeZoneName: "short"

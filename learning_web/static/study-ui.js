@@ -624,8 +624,7 @@ async function openQuiz(id, title, initial, back, {omitExplanation = false, coun
 
 function retestDate(value) {
   if (!value) return translate("较早记录，时间未知");
-  return /(?:Z|[+-]\d{2}:\d{2})$/.test(value) ? new Date(value).toLocaleString()
-    : value.replace("T", " ") + " · " + translate("旧记录时区未知");
+  return formatAccountTime(value);
 }
 
 async function openRetestHistory(id, retestId, title, back) {

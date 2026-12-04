@@ -57,7 +57,7 @@ def _word_rows(table, warnings):
         cells = []
         next_merged = {}
         for cell in row.findall(_WORD + "tc"):
-            content = " / ".join(_word_paragraph(p, warnings) for p in cell.findall(_WORD + "p"))
+            content = " / ".join(_word_paragraph(p, warnings) for p in cell.iter(_WORD + "p"))
             content = content.strip().replace("|", "\\|").replace("\n", " / ") or "（空）"
             span = cell.find(_WORD + "tcPr/" + _WORD + "gridSpan")
             width = 1 if span is None else max(1, min(200, int(span.get(_WORD + "val", "1"))))

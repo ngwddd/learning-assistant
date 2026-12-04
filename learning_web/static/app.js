@@ -6,9 +6,12 @@ const state = {mode: "auto", session: null, token: accountMode ? "" : sessionSto
   workspace: new AbortController(), view: new AbortController(), sessionKey: null};
 const sensitiveDraftAllowed = () => !accountMode || state.profile?.draft_policy === "same_tab_explicit";
 const draftCache = createDraftCache(sessionStorage, sensitiveDraftAllowed, {legacyHome: !accountMode});
-document.addEventListener("visibilitychange", () => { if (!document.hidden) draftCache.sweep(); });
-window.addEventListener("pageshow", () => draftCache.sweep());
-setInterval(() => draftCache.sweep(), 60_000);
+function sweepReadyDrafts() {
+  if (!accountMode || state.profile) draftCache.sweep();
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden) sweepReadyDrafts(); });
+window.addEventListener("pageshow", sweepReadyDrafts);
+setInterval(sweepReadyDrafts, 60_000);
 const courseMaterials = new Map();
 const result = $("#result");
 const status = $("#status");
@@ -683,7 +686,7 @@ async function createDirectQuiz(question, materials, count, scenario) {
   try {
     const quiz = await api("quiz/prepare", {question, count, ...(scenario && {scenario}),
       ...(materials.length ? {materials: materialPayload(materials)} : {})});
-    await openQuiz(quiz.id, inquiryTitle(question), quiz, () => showHome());
+    await openQuiz(quiz.id, inquiryTitle(question), quiz);
     await recent();
   } catch (error) {
     if (error.name === "AbortError") throw error;
