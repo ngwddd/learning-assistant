@@ -60,7 +60,7 @@ def quantity(text):
         dimension, factor = _UNITS[parts[2]]
         with localcontext() as context:
             context.prec = 256
-            return dimension, number.scaleb(factor.adjusted())
+            return dimension, number * factor
 
     main, marker, alias = width_fold(text).partition("(")
     measured = parse(main)
@@ -94,7 +94,7 @@ def check_answer(rule, answer):
             if measured and measured[0] == unit_parts[0]:
                 with localcontext() as context:
                     context.prec = 256
-                    observed = measured[1].scaleb(-unit_parts[1].adjusted())
+                    observed = measured[1] / unit_parts[1]
             else:
                 suffix = next((index for index in range(max(0, len(numeric) - 24), len(numeric))
                                if normalize("NFKC", numeric[index:]).replace("·", "*") == normalized_unit), None)
