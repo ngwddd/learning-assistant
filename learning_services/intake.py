@@ -19,6 +19,61 @@ FILE_LIMIT = 1024 * 1024
 ENCODED_LIMIT = 4 * ((FILE_LIMIT + 2) // 3)
 EXCERPT_LIMIT = 3000
 _WORD = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+_MATH = "{http://schemas.openxmlformats.org/officeDocument/2006/math}"
+_WORD_SPACING = {"br": "\n", "cr": "\n", "tab": "\t"}
+
+
+def _word_paragraph(paragraph, warnings):
+    return "".join(_word_run(child, warnings) for child in paragraph)
+
+
+def _word_run(element, warnings, depth=0):
+    if depth > 48:
+        raise ValueError("Word document nesting exceeds extraction limit")
+    name = element.tag.split("}", 1)[-1]
+    if element.tag in (_WORD + "t", _MATH + "t"):
+        return element.text or ""
+    if element.tag == _WORD + name and name in _WORD_SPACING:
+        return _WORD_SPACING[name]
+    if element.tag.startswith(_MATH):
+        if name.endswith("Pr"):
+            return ""
+        if name in ("f", "sSup", "sSub"):
+            left, right, operator = {"f": ("num", "den", "/"), "sSup": ("e", "sup", "^"),
+                                     "sSub": ("e", "sub", "_")}[name]
+            parts = [element.find(_MATH + field) for field in (left, right)]
+            if all(part is not None for part in parts):
+                first, second = (_word_run(part, warnings, depth + 1) for part in parts)
+                return f"({first}){operator}({second})"
+        if name not in ("oMath", "oMathPara", "r", "num", "den", "e", "sup", "sub"):
+            warnings.add("word_formula_partial")
+            return "〔Word 公式未完整提取〕"
+    return "".join(_word_run(child, warnings, depth + 1) for child in element)
+
+
+def _word_rows(table, warnings):
+    merged = {}
+    for index, row in enumerate(table.findall(_WORD + "tr"), 1):
+        cells = []
+        next_merged = {}
+        for cell in row.findall(_WORD + "tc"):
+            content = " / ".join(_word_paragraph(p, warnings) for p in cell.findall(_WORD + "p"))
+            content = content.strip().replace("|", "\\|").replace("\n", " / ") or "（空）"
+            span = cell.find(_WORD + "tcPr/" + _WORD + "gridSpan")
+            width = 1 if span is None else max(1, min(200, int(span.get(_WORD + "val", "1"))))
+            column = len(cells)
+            vertical = cell.find(_WORD + "tcPr/" + _WORD + "vMerge")
+            if vertical is not None:
+                if vertical.get(_WORD + "val") == "restart":
+                    next_merged[column] = content
+                elif column in merged:
+                    next_merged[column] = merged[column]
+                    content = "（同上：" + merged[column] + "）"
+                else:
+                    content = "（纵向合并）"
+            cells.extend([content, *(["（合并）"] * (width - 1))])
+        merged = next_merged
+        yield "表格第 " + str(index) + " 行 | " + " | ".join(cells)
 
 
 def _word_text(data):
@@ -33,22 +88,16 @@ def _word_text(data):
     body = root.find(_WORD + "body")
     if body is None:
         body = root
-    lines = []
+    lines, warnings = [], set()
     for element in body:
-        if element.tag != _WORD + "tbl":
-            lines.extend("".join(t.text or "" for t in paragraph.iter(_WORD + "t"))
-                         for paragraph in ([element] if element.tag == _WORD + "p" else element.iter(_WORD + "p")))
-            continue
-        for index, row in enumerate(element.findall(_WORD + "tr"), 1):
-            cells = []
-            for cell in row.findall(_WORD + "tc"):
-                cells.append(" ".join("".join(t.text or "" for t in p.iter(_WORD + "t"))
-                                      for p in cell.iter(_WORD + "p")).strip().replace("|", "\\|") or "（空）")
-                span = cell.find(".//" + _WORD + "gridSpan")
-                if span is not None:
-                    cells.extend(["（合并）"] * max(0, min(200, int(span.get(_WORD + "val", "1"))) - 1))
-            lines.append("表格第 " + str(index) + " 行 | " + " | ".join(cells))
-    return "\n".join(lines)
+        if element.tag == _WORD + "tbl":
+            lines.extend(_word_rows(element, warnings))
+        elif element.tag == _MATH + "oMathPara":
+            lines.append(_word_run(element, warnings))
+        else:
+            lines.extend(_word_paragraph(p, warnings)
+                         for p in ([element] if element.tag == _WORD + "p" else element.iter(_WORD + "p")))
+    return "\n".join(lines), sorted(warnings)
 
 
 def _pdf_text(data):
@@ -90,12 +139,13 @@ def extract(args):
     suffix = PurePath(args["filename"]).suffix.casefold()
     if suffix not in (".txt", ".md", ".csv", ".tsv", ".docx", ".pdf"):
         raise ToolError("E_SCHEMA", "支持 TXT、Markdown、CSV、TSV、Word DOCX 和可选中文本的 PDF")
+    warnings = []
     try:
         data = b64decode(args["data"], validate=True)
         if not 1 <= len(data) <= FILE_LIMIT:
             raise ToolError("E_SCHEMA", "每份文件最大 1 MB")
         if suffix == ".docx":
-            text = _word_text(data)
+            text, warnings = _word_text(data)
         elif suffix == ".pdf":
             if not _PDF_SLOTS.acquire(blocking=False):
                 raise ToolError("E_MODEL_BUSY", "文档读取正忙，请稍后重试")
@@ -120,4 +170,4 @@ def extract(args):
     if not text or "\0" in text:
         raise ToolError("E_SCHEMA", "未提取到文字。扫描件请先进行 OCR")
     return {"content": text[:EXCERPT_LIMIT], "truncated": len(text) > EXCERPT_LIMIT,
-            "page_limit": 12 if suffix == ".pdf" else None}
+            "page_limit": 12 if suffix == ".pdf" else None, **({"warnings": warnings} if warnings else {})}

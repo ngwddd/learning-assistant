@@ -300,7 +300,7 @@ def prepare_model(app, route, args):
                 parent_digest = knowledge.content_digest([parent["question"], parent["answer"]])
             basis = knowledge.memory_basis(store.main, memory_id) if memory_id else None
             if basis:
-                context["memory"] = {**basis, "source_status": "learner_reference"}
+                context["memory"] = {key: basis[key] for key in ("front", "back", "kind", "revision")}
         mode = args.get("mode")
         instructions = {"answer": prompts.DIRECT_ANSWER, "memory": prompts.DIRECT_ANSWER,
                         "explore": prompts.EXPLORE}.get(mode, prompts.KNOWLEDGE)
@@ -313,7 +313,7 @@ def prepare_model(app, route, args):
                              "保留公式与专有名词。followups 保持提问语言。")
         branch_limit = 3
         if mode == "explore":
-            size = re.search(r"(?:只(?:给|要|列|生成)|恰好|exactly\s+|only\s+)([一两二三123]|one|two|three)\s*(?:条|个|支|branches?)",
+            size = re.search(r"(?:只(?:给|要|列|生成)(?:我)?|恰好|\bexactly|\bonly)\s*([一两二三123]|one|two|three)\s*(?:条|个|支|branch(?:es)?)",
                              args["question"], re.I)
             if size:
                 branch_limit = {"一": 1, "两": 2, "二": 2, "三": 3, "1": 1, "2": 2, "3": 3,

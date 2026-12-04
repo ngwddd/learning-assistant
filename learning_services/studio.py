@@ -48,8 +48,7 @@ def project(p):
                         for i in p["items"]]
     if p["status"] == "scored":
         out["reviews"] = p["reviews"]
-        void = {r["item_id"] for r in out["reviews"] if r["action"] == "void"}
-        out["score"] = exam_bank.grade(p["items"], p["answers"], void)
+        out["score"], void = exam_bank.effective_grade(p["items"], p["answers"], out["reviews"])
         if void:
             original = exam_bank.grade(p["items"], p["answers"], set())
             out["original_score"] = {key: original[key] for key in ("correct", "possible")}
@@ -69,7 +68,7 @@ def exam(store, route, args):
         for row in rows[:20]:
             result = dict(row)
             items, answers, reviews = (json.loads(result.pop(key)) for key in ("items", "answers", "reviews"))
-            score = exam_bank.grade(items, answers, {r["item_id"] for r in reviews if r["action"] == "void"})
+            score, _ = exam_bank.effective_grade(items, answers, reviews)
             history.append({**result, "subject": exam_bank.TRACKS[row["track"]],
                             "purpose": "node" if all(item.get("node_bound") for item in items) else "specialty",
                             "correct": score["correct"], "possible": score["possible"]})

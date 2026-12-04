@@ -63,7 +63,8 @@ def list_notes(db, args):
         filters.append("parent_id=?")
         params.append(args["parent_id"])
     if query := args.get("query", "").strip():
-        filters.append("(instr(lower(question),lower(?))>0 OR instr(lower(answer),lower(?))>0)")
+        filters.append("(instr(study_casefold(question),study_casefold(?))>0 OR "
+                       "instr(study_casefold(answer),study_casefold(?))>0)")
         params.extend((query, query))
     if args.get("before_id"):
         filters.append("rowid < (SELECT rowid FROM knowledge_note WHERE id=?)")

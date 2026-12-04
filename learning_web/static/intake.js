@@ -85,6 +85,9 @@ function renderStagedMaterials() {
     const preview = node("details");
     preview.append(node("summary", item.filename), node("p", item.content, "answer"));
     if (item.truncated) preview.append(node("p", "已截取前 3000 字。", "line-note"));
+    if (item.warnings?.includes("word_formula_partial")) {
+      preview.append(node("p", "部分 Word 公式无法完整提取，请对照原文件。", "line-note"));
+    }
     if (item.page_limit) preview.append(node("p", "只读取 PDF 的前 12 页。", "line-note"));
     row.append(preview);
     const partial = item.truncated || item.page_limit;
@@ -207,6 +210,7 @@ function bindVoice(field, control, feedback, language) {
       labelText(feedback, keyboardMessage);
       return;
     }
+    if (!confirm(translate("听写由浏览器的语音服务处理。请勿口述敏感资料。"))) return;
     const recognition = new Recognition();
     recognition.lang = language.value;
     recognition.continuous = true;

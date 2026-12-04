@@ -161,6 +161,9 @@ code { font-size: .92em; }
 .quiz-options { display: grid; gap: .55rem; }
 .quiz-options button { text-align: left; min-height: 3rem; }
 .quiz-options button.correct-option { border: 2px solid var(--fg); opacity: 1; }
+.quiz-options button.selected-option { background: var(--soft); color: var(--fg); opacity: 1; }
+.quiz-options button span { display: block; margin-block-start: .2rem; font-size: .85rem; }
+#exam-resume:not([hidden]) { border-inline-start: .25rem solid var(--fg); padding-inline-start: .8rem; margin-block: 1rem; }
 .video-source { display: inline-block; margin: .45rem .75rem .45rem 0; text-underline-offset: .2em; }
 dialog {
   width: min(92vw, 25rem); background: var(--surface); color: var(--fg);

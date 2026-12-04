@@ -302,10 +302,10 @@ function courseExercise(course, task, saved = "", assist = "") {
   const field = input("你的答案", result, input => {
     input.rows = 3;
     input.maxLength = 8000;
-    input.value = readSensitiveDraft(draftKey) ?? saved;
+    input.value = draftCache.read(draftKey) ?? saved;
   }, "textarea");
   if (draftKey) field.addEventListener("input", () => {
-    writeSensitiveDraft(draftKey, field.value || null);
+    draftCache.write(draftKey, field.value || null);
   });
   if (accountMode) result.append(node("p", sensitiveDraftAllowed() ? "未提交作答在本标签页保留最多 30 分钟。" :
     "未提交作答仅保留在当前页面会话。可在账号与隐私中启用刷新恢复。", "line-note"));
@@ -332,7 +332,7 @@ function courseExercise(course, task, saved = "", assist = "") {
       feedback.hidden = false;
       feedback.textContent = reply.verification_note || translate("请按题目要求填写答案。");
     } else {
-      writeSensitiveDraft(draftKey, null);
+      draftCache.write(draftKey, null);
       if (reply.evidence === "pending-judge") await checkCourseAnswer(course, scope, reply.attempt_id, answer, task.prompt);
       else courseFeedback(course, scope, reply, answer, task.prompt);
     }

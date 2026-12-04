@@ -260,3 +260,9 @@ def grade(items, answers, voided):
                       "reference": item["key"]["expected"], "rubric": item["rubric"], "objective": item["objective"]})
     return {"correct": sum(m["mark"] == "ok" for m in marks), "possible": sum(m["mark"] != "void" for m in marks),
             "items": marks}
+
+
+def effective_grade(items, answers, reviews):
+    voided = {review["item_id"] for review in reviews if review["action"] == "void"}
+    voided.update(item["id"] for item in items if retirement(item))
+    return grade(items, answers, voided), voided

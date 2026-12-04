@@ -31,6 +31,10 @@ def main(argv=None):
     check_set.add_argument("--expected-sha256")
     users = command.add_parser("user").add_subparsers(dest="operation", required=True)
     users.add_parser("list")
+    users.add_parser("deletion-requests")
+    approval = users.add_parser("approve-deletion")
+    approval.add_argument("username")
+    approval.add_argument("request_id")
     for operation in ("add", "reset-password", "disable", "enable", "revoke-sessions",
                       "set-quota", "repair", "issue-activation"):
         item = users.add_parser(operation)
@@ -71,6 +75,10 @@ def main(argv=None):
             print(json.dumps(backup_set(store, registry, args.destination)))
         elif args.operation == "list":
             print(json.dumps(admin.list(), ensure_ascii=False))
+        elif args.operation == "deletion-requests":
+            print(json.dumps(admin.deletion_requests(), ensure_ascii=False))
+        elif args.operation == "approve-deletion":
+            admin.approve_deletion(args.username, args.request_id)
         elif args.operation == "add":
             admin.add(args.username, prompt_password())
         else:

@@ -8,7 +8,6 @@ import re
 from secrets import token_hex, token_urlsafe
 from threading import BoundedSemaphore
 from time import time
-from uuid import uuid4
 
 from errors import ToolError
 from .auth_store import USERS
@@ -28,7 +27,7 @@ def password_minimum():
         minimum = 0
     if not 8 <= minimum <= 128:
         raise ValueError("STUDY_AUTH_MIN_PASSWORD_LENGTH must be between 8 and 128")
-    return minimum
+    return max(MIN_PASSWORD_LENGTH, minimum)
 
 
 WEAK = frozenset("""
@@ -73,8 +72,16 @@ def _password_bytes(password):
 def _strong(password, key):
     _password_bytes(password)
     value = password.strip().casefold()
-    return (len(password) >= password_minimum() and bool(value) and value not in WEAK
-            and value != key and not (key * 43).startswith(value))
+    word = re.sub(r"[\W_\d]+", "", value)
+    account = re.sub(r"[\W_]+", "", key)
+    if not value or value in WEAK or word and word in WEAK:
+        return False
+    if len(set(value)) <= 2 or re.fullmatch(r"([^\n]{1,8})\1{2,}", value):
+        return False
+    if value.isdecimal() and any(value in (series * 14) for series in ("0123456789", "9876543210")):
+        return False
+    return (len(password) >= password_minimum() and value != key and not (key * 43).startswith(value)
+            and not (account and word == account))
 
 
 def new_password(password, key):

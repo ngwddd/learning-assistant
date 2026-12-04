@@ -108,11 +108,12 @@ class AccountTests(TestCase):
                 code, policy, _ = Client(origin).call("/v1/auth/policy")
                 self.assertEqual((code, policy["minimum_length"]), (200, 15))
         with patch.dict(os.environ, {"STUDY_AUTH_MIN_PASSWORD_LENGTH": "8"}):
-            self.assertTrue(new_password("zQh4da7L", "original").startswith("pbkdf2_sha256$"))
+            with self.assertRaisesRegex(ValueError, "15"):
+                new_password("zQh4da7L", "original")
 
     def test_existing_short_password_can_sign_in_only_to_change(self):
-        with patch.dict(os.environ, {"STUDY_AUTH_MIN_PASSWORD_LENGTH": "8"}):
-            self.admin.add("Earlier", "Fable-24")
+        self.registry.provision("Earlier")
+        migrate_legacy(self.db, self.registry, {"Earlier": old_hash("Fable-24")}, {}, frozenset(), apply=True)
         first = AuthService(self.db)
         with account_server(self.registry, first) as origin:
             client = Client(origin)
@@ -124,6 +125,45 @@ class AccountTests(TestCase):
             })
             self.assertEqual(status, 200)
             self.assertFalse(session["must_change_password"])
+
+    def test_approval_matches_current_request_and_revokes_access(self):
+        with account_server(self.registry, self.auth) as origin:
+            owner = Client(origin)
+            owner.login("Original")
+            self.assertEqual(owner.call("/v1/privacy/delete-request",
+                                        {"confirmation": "DELETE", "current_password": OLD_PASSWORD})[0], 200)
+            request = self.admin.deletion_requests()[0]
+            self.assertFalse(request["approved"])
+            with self.assertRaisesRegex(ValueError, "changed"):
+                self.admin.approve_deletion("Original", "different-request")
+            self.admin.approve_deletion("Original", request["request_id"])
+            self.admin.approve_deletion("Original", request["request_id"])
+            self.assertTrue(self.admin.deletion_requests()[0]["approved"])
+            self.assertEqual(owner.call("/v1/auth/session")[0], 401)
+            self.assertEqual(owner.login("Original")[0], 401)
+            with self.assertRaisesRegex(ValueError, "frozen"):
+                self.admin.manage("Original", "enable")
+            self.assertTrue((self.registry.path("Original") / "data" / "study.db").is_file())
+
+    def test_account_requests_do_not_run_privileged_workspace_migrations(self):
+        from errors import ToolError
+        from storage.security_gateway import connect
+        path = self.registry.path("Original") / "data" / "study.db"
+        with self.registry.application("Original", "unlimited").store() as store:
+            self.assertTrue(store.prepared())
+        db = connect(path)
+        try:
+            with db:
+                db.execute("DELETE FROM meta WHERE key=?", ("runtime_schema_1",))
+        finally:
+            db.close()
+        with patch("store.migrate_main", side_effect=AssertionError("runtime tried migration")):
+            with self.assertRaisesRegex(ToolError, "维护检查"):
+                with self.registry.application("Original", "unlimited").store():
+                    self.fail("unprepared workspace unexpectedly opened")
+        self.registry.prepare_existing(["Original"])
+        with self.registry.application("Original", "unlimited").store() as store:
+            self.assertTrue(store.prepared())
 
     def test_profile_revisions_session_revocation_and_export_stay_owner_scoped(self):
         self.admin.add("Another", NEW_PASSWORD)

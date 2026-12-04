@@ -22,6 +22,21 @@ ACTIONS = {
     "memory_candidates": "propose_cards", "memory_recall_review": "review_recall",
 }
 
+_EGRESS_FIELDS = {
+    "intent": frozenset({"question"}),
+    "knowledge_answer": frozenset({"question", "relation", "parent", "learner_materials",
+                                   "learner_material_versions", "memory"}),
+    "memory_candidates": frozenset({"material", "count"}),
+    "memory_recall_review": frozenset({"question", "reference", "answer"}),
+    "reasoning_check": frozenset({"prompt", "reference", "checks"}),
+}
+
+
+def validate_outbound(task, context):
+    fields = _EGRESS_FIELDS.get(task)
+    if fields is not None and (not isinstance(context, dict) or not context.keys() <= fields):
+        raise ToolError("E_MODEL_CONFIG", "此任务含有未授权的模型上下文字段")
+
 
 @lru_cache(maxsize=1)
 def master():

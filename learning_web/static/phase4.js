@@ -35,7 +35,7 @@ function cardLines(text, defaultKind = "front_back") {
 
 async function memoryDesk(seed = "", anchor = {}, batch) {
   let current = batch;
-  const items = await api("memory/items", current ? {batch: current} : {});
+  const items = await api("memory/items", {});
   show("记忆工作台");
   const panel = section("导入记忆项");
   const title = input("记忆主题", panel, field => {field.value = seed ? seed.split("\n")[0].slice(0, 80) : "主动回忆";});
@@ -78,6 +78,10 @@ async function memoryDesk(seed = "", anchor = {}, batch) {
   deck.addEventListener("change", () => {current = deck.value || undefined;});
   const maxCards = input("本轮项目上限", recall, field => {field.type = "number"; field.min = "1"; field.max = "200"; field.value = "50";});
   const start = (mode, label) => button(label, async () => {
+    if (!maxCards.value || !maxCards.checkValidity()) {
+      maxCards.focus();
+      throw new Error(translate("回忆题量须为 1 到 200 的整数。"));
+    }
     const query = {...(current && {batch: current}), mode};
     const reply = await api("memory/round", query);
     await recallCard(reply.queue.slice(0, Number(maxCards.value)), mode, current);
@@ -141,8 +145,11 @@ async function memoryResults(batch, round) {
   const data = await api("memory/stats", batch ? {batch} : {});
   show("回忆结果");
   if (round) {
-    const score = round.results.filter(verdict => verdict === "correct").length;
-    result.append(node("h3", "本轮回忆"), node("p", score + " / " + round.results.length),
+    const scored = round.results.filter(verdict => ["correct", "miss"].includes(verdict));
+    const pending = round.results.filter(verdict => verdict === "pending").length;
+    result.append(node("h3", "本轮回忆"), node("p", scored.length ? scored.filter(verdict => verdict === "correct").length +
+      " / " + scored.length : "暂未判分"),
+      ...(pending ? [node("p", translate("等待复核") + " · " + pending, "line-note")] : []),
       node("p", translate("已处理") + " · " + round.results.length + " / " + round.total, "line-note"),
       node("h3", "累计回忆统计"));
   }
@@ -202,7 +209,7 @@ function savedRound() {
     sessionStorage.removeItem(key);
     return null;
   }
-  return {...stored, answer: readSensitiveDraft(key + ":answer") || ""};
+  return {...stored, answer: draftCache.read(key + ":answer") || ""};
 }
 function persistRound(round) {
   const key = recallStorageKey();
@@ -210,7 +217,7 @@ function persistRound(round) {
   const {id, queue, mode, batch, total, results, answer} = round;
   sessionStorage.setItem(key, JSON.stringify({id, mode, batch, total, results, expires: Date.now() + draftLifetime,
     queue: queue.map(card => ({id: card.key || card.id, direction: card.direction}))}));
-  writeSensitiveDraft(key + ":answer", answer || null);
+  draftCache.write(key + ":answer", answer || null);
 }
 function resumeRecall() {
   const round = savedRound();
@@ -222,7 +229,7 @@ async function recallCard(queue, mode, batch, saved) {
     const key = recallStorageKey();
     if (key) {
       sessionStorage.removeItem(key);
-      writeSensitiveDraft(key + ":answer", null);
+      draftCache.write(key + ":answer", null);
     }
     rememberActivity({type: "home"});
     return memoryResults(batch, round);
@@ -249,6 +256,10 @@ async function recallCard(queue, mode, batch, saved) {
   const explanation = {correct: "独立答对", miss: "本次未通过", assisted: "已记录使用提示或查看答案",
     skipped: "已跳过", pending: "等待复核"};
   async function submit(action) {
+    if (action === "submit" && !answer.value.trim()) {
+      answer.focus();
+      throw new Error(translate("请填写回忆答案，或明确选择跳过"));
+    }
     const data = await api("memory/recall", {...event, action, answer: answer.value}, undefined, key + "-" + action);
     round.results.push(data.verdict);
     round.queue = remaining;
@@ -282,6 +293,7 @@ function planEditor(host, send, options = [], context, initialFields) {
   const clear = initialFields ? practiceDraft("new", {...initialFields, goal, firstDay, lines, minutes, rest}) : () => {};
   const preview = node("section");
   let basis;
+  let adopted;
   const signature = () => JSON.stringify([goal.value.trim(), context?.().domain.trim()]);
   const stale = () => {
     if (basis && basis !== signature()) {
@@ -307,6 +319,7 @@ function planEditor(host, send, options = [], context, initialFields) {
     actions(preview, button("采用候选待办", () => {
       if (stale()) return;
       lines.value = draft.tasks.map(translate).join("\n");
+      adopted = {basis, text: lines.value.trim()};
       lines.dispatchEvent(new Event("input", {bubbles:true}));
       preview.replaceChildren();
       lines.focus();
@@ -315,6 +328,8 @@ function planEditor(host, send, options = [], context, initialFields) {
   host.append(preview);
   const replacement = options.map(task => [task, input("替换「" + task.title + "」", host, field => {field.type = "checkbox";})]);
   actions(host, button("保存计划", async () => {
+    if (adopted && adopted.basis !== signature() && adopted.text === lines.value.trim() &&
+        !confirm(translate("目标已变更。仍要保留之前采用的候选待办？"))) return;
     if (!goal.value.trim()) { goal.focus(); throw new Error("请填写周期目标"); }
     if (!Number.isInteger(Number(minutes.value)) || Number(minutes.value) < 1) {
       minutes.focus();
@@ -337,15 +352,15 @@ function planEditor(host, send, options = [], context, initialFields) {
 function practiceDraft(scope, fields) {
   const key = state.sessionKey && state.sessionKey + ":practice:" + scope;
   if (!key) return () => {};
-  const stored = readSensitiveDraft(key) || {};
+  const stored = draftCache.read(key) || {};
   for (const [name, field] of Object.entries(fields)) {
     field.value = stored[name] ?? field.value;
     field.addEventListener("input", () => {
       const values = Object.fromEntries(Object.entries(fields).map(([name, field]) => [name, field.value]));
-      writeSensitiveDraft(key, Object.values(values).some(Boolean) ? values : null);
+      draftCache.write(key, Object.values(values).some(Boolean) ? values : null);
     });
   }
-  return () => writeSensitiveDraft(key, null);
+  return () => draftCache.write(key, null);
 }
 
 async function practiceDesk(anchor = {}, focus = "") {
@@ -392,6 +407,7 @@ async function practiceDesk(anchor = {}, focus = "") {
           detail.append(node("p", (log.outcome === "completed" ? "已完成" : "未完成") + " · " +
             (log.origin === "external_observation" ? "外部资料" : "用户自报") +
             (log.actual_minutes == null ? "" : " · " + log.actual_minutes + " 分钟")));
+          if (log.fatigue != null) detail.append(node("p", translate("主观疲劳") + " · " + log.fatigue + "/10"));
           for (const value of [log.activity, log.recovery, log.performance || "实际表现未知", log.conditions, log.reference]) {
             if (value) detail.append(node("p", value));
           }

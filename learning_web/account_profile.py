@@ -84,7 +84,7 @@ def _validate_profile(args):
         ZoneInfo(timezone)
     except (ValueError, ZoneInfoNotFoundError):
         if timezone != "UTC":
-            raise ValueError("Unsupported time zone") from None
+            raise AuthError(400, "E_TIMEZONE", "Unsupported time zone") from None
 
 
 def export_study(registry, session):
@@ -94,10 +94,15 @@ def export_study(registry, session):
         "attempts": "SELECT id,task_id,answer,created_at FROM attempt ORDER BY rowid DESC LIMIT 101",
         "notes": "SELECT id,question,answer,created_at FROM knowledge_note ORDER BY rowid DESC LIMIT 101",
         "materials": "SELECT material_id AS id,revision,title,content FROM learner_material_content ORDER BY rowid DESC LIMIT 101",
+        "recall": "SELECT id,item_id,revision,answer,verdict,submitted_at FROM recall_event ORDER BY rowid DESC LIMIT 101",
+        "practice": "SELECT * FROM practice_observation ORDER BY rowid DESC LIMIT 101",
+        "assessments": "SELECT id,session_id,track,ended_at,answers,independent FROM exam_paper "
+                       "WHERE status='scored' ORDER BY rowid DESC LIMIT 101",
     }
     exported, remaining = {}, 768_000
     with closing(connect(workspace / "data" / "study.db", mode="ro")) as db:
         query_deadline(db, 5)
+        db.execute("BEGIN")
         if db.execute("SELECT 1 FROM exam_paper WHERE status='active' LIMIT 1").fetchone():
             raise AuthError(409, "E_CONFLICT", "Finish the active exam to export learning data")
         for name, query in queries.items():

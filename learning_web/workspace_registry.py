@@ -43,6 +43,14 @@ class WorkspaceRegistry:
         if not self.ready([key]):
             raise ValueError("The learning databases could not be opened")
 
+    def prepare_existing(self, keys):
+        for key in keys:
+            path = self.path(key)
+            if not all(file.is_file() for file in databases(path)):
+                raise ValueError("The assigned learning databases are missing")
+            with WorkspaceRepository(path, create=False).open():
+                pass
+
     def ready(self, keys):
         try:
             return ready(self.path(key) for key in keys)
@@ -60,7 +68,7 @@ class WorkspaceRegistry:
             if cache_key not in self.cache:
                 repo = self.repositories.get(key)
                 if repo is None:
-                    repo = self.repositories[key] = WorkspaceRepository(path, create=False)
+                    repo = self.repositories[key] = WorkspaceRepository(path, create=False, prepared_only=True)
                 unlimited = quota == "unlimited"
                 self.cache[cache_key] = Application(
                     path, provider, call_limit=None if unlimited else self.call_limit,

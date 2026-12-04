@@ -23,7 +23,24 @@ const labelsEN = {
   "未提交作答仅保留在当前页面会话。可在账号与隐私中启用刷新恢复。":"Unsubmitted answers stay in this page session. Enable same-tab recovery in Account and privacy.",
   "此版本保存的是前 3000 字摘录。":"This version contains only the first 3,000 characters.",
   "此版本资料仅来自 PDF 前 12 页以内。":"This version contains text from up to the first 12 PDF pages.",
-  "在本标签页保留粘贴摘录（包括重新登录）":"Keep pasted notes in this tab, including after signing back in",
+  "允许同一标签页恢复粘贴摘录，最长 30 分钟":"Restore pasted excerpts in this tab for up to 30 minutes",
+  "请输入有效的时区，例如 Asia/Kuala_Lumpur。":"Enter an IANA time zone such as Asia/Kuala_Lumpur.",
+  "快速导出包含账号资料及有限的学习记录，每类最多 100 条。":"Quick export includes profile data and a limited study snapshot, up to 100 entries per category.",
+  "部分 Word 公式无法完整提取，请对照原文件。":"Some Word equations could not be fully extracted. Check the original file.",
+  "继续未交试卷":"Resume unfinished exam","核对已到期试卷":"Review expired exam","试卷截止":"Exam deadline",
+  "题目或评分争议的具体原因":"Reason for disputing the question or score","提交复核申请":"Request a review",
+  "不限时":"Untimed","10 分钟":"10 minutes","20 分钟":"20 minutes","作答时限":"Time limit",
+  "你的选择":"Your choice","正确选项":"Correct choice","返回首页":"Back to home",
+  "进行中":"In progress","暂未判分":"No graded answers yet","回忆题量须为 1 到 200 的整数。":"Choose a whole number from 1 to 200.",
+  "请填写回忆答案，或明确选择跳过":"Enter an answer or explicitly skip this item.",
+  "目标已变更。仍要保留之前采用的候选待办？":"The goal has changed. Keep the previously suggested tasks?",
+  "主观疲劳":"Reported fatigue","上一页":"Previous page","带此版本追问":"Use this revision in a follow-up",
+  "该资料版本当前不可用于追问。":"This revision is currently unavailable for follow-up.",
+  "资料有未保存的修改，仍要离开？":"This resource has unsaved changes. Leave anyway?",
+  "归档这份资料？可以从归档列表恢复。":"Archive this resource? You can restore it from the archive list.",
+  "听写由浏览器的语音服务处理。请勿口述敏感资料。":"Dictation is handled by your browser’s speech service. Avoid speaking sensitive information.",
+  "剩余一分钟。":"One minute remaining.","剩余五分钟。":"Five minutes remaining.",
+  "时间已到。请检查服务器保存的答案后交卷。":"Time is up. Check the answers saved on the server before submitting.",
   "默认只在当前页面使用摘录。刷新后需要重新选择附件。":"Pasted notes stay in this page by default. Select attachments again after refreshing.",
   "刷新后需要重新选择附件":"Select attachments again after refreshing",
   "上次的摘录未缓存。请重新粘贴，或明确不再使用。":"Paste the missing notes again or choose to continue without them.",
@@ -241,6 +258,7 @@ function studyPage(page) {
   $("#learning-points").hidden = true;
   document.body.dataset.studyPage = page;
   $("#composer").hidden = page !== "home";
+  $("#exam-resume").hidden = true;
   $(".sidebar").hidden = page !== "history";
   if (page !== "lesson") $("#result").hidden = true;
   window.scrollTo({top: 0, behavior: "instant"});
@@ -306,6 +324,39 @@ function shortInquiryTitle(question) {
   return topic.length > limit ? topic.slice(0, limit).trimEnd() + "…" : topic;
 }
 
+function markdownCells(row) {
+  const cells = [""];
+  let inCode = false, pipes = 0;
+  row = row.trim();
+  for (let i = 0; i < row.length; i++) {
+    const character = row[i];
+    if (character === "\\" && (row[i + 1] === "|" || row[i + 1] === "\\")) {
+      cells[cells.length - 1] += row[++i];
+    } else if (character === "|" && !inCode) {
+      pipes++;
+      cells.push("");
+    } else {
+      if (character === "\x60") inCode = !inCode;
+      cells[cells.length - 1] += character;
+    }
+  }
+  if (!pipes) return null;
+  if (!cells[0]) cells.shift();
+  if (!cells.at(-1)) cells.pop();
+  return cells.map(value => value.trim());
+}
+
+function compactNumberedSteps(line) {
+  const start = line.match(/^\s*(\d{1,2})[）)]\s*\D/u);
+  if (!start) return line;
+  let next = Number(start[1]) + 1;
+  return line.replace(/[ \t]+(\d{1,2})([）)])\s*(?=\D)/gu, (text, number, mark) => {
+    if (Number(number) !== next) return text;
+    next++;
+    return "\n" + number + mark;
+  });
+}
+
 function inquiryText(response, className = "answer") {
   const content = node("div", "", className);
   function inline(el, text) {
@@ -324,16 +375,14 @@ function inquiryText(response, className = "answer") {
     }
     let list;
     const continuousMath = part.replace(/([=+×÷−])[^\S\r\n]*\r?\n[^\S\r\n]*(?=[\d(（])/gu, "$1 ");
-    const lines = continuousMath.replace(/([ \t]+|(?<=[。；：！？]))(?=(?:\d{1,2}[）、]|[①-⑳]))/gu,"\n");
-    const rows = lines.split(/\r?\n/);
-    const cells = row => row.trim().replace(/^\||\|$/g, "").split("|").map(value => value.trim());
+    const rows = continuousMath.split(/\r?\n/).flatMap(line => compactNumberedSteps(line).split("\n"));
     for (let i = 0; i < rows.length; i += 1) {
       const raw = rows[i];
       const line = raw.trim();
       if (!line) { list = null; continue; }
       if (line.includes("|") && rows[i + 1]?.includes("|")) {
-        const headers = cells(line), separator = cells(rows[i + 1]);
-        if (headers.length === separator.length && separator.every(cell => /^:?-{3,}:?$/.test(cell))) {
+        const headers = markdownCells(line), separator = markdownCells(rows[i + 1]);
+        if (headers?.length && headers.length === separator?.length && separator.every(cell => /^:?-{3,}:?$/.test(cell))) {
           list = null;
           const wrapper = node("div", "", "table-scroll"), table = node("table");
           const head = node("thead"), body = node("tbody");
@@ -346,16 +395,19 @@ function inquiryText(response, className = "answer") {
           headers.forEach(value => { const th = node("th"); th.scope = "col"; inline(th, value); header.append(th); });
           head.append(header);
           i += 1;
-          while (rows[i + 1]?.includes("|") && cells(rows[i + 1]).length === headers.length) {
-            body.append(row(cells(rows[++i])));
+          const malformed = [];
+          for (let values; rows[i + 1] && (values = markdownCells(rows[i + 1])); i++) {
+            if (values.length === headers.length) body.append(row(values));
+            else malformed.push(rows[i + 1]);
           }
           table.append(head, body);
           wrapper.append(table);
           content.append(wrapper);
+          malformed.forEach(text => { const p = node("p"); inline(p, text); content.append(p); });
           continue;
         }
       }
-      const item = line.match(/^(?:(\d{1,2})[）)、]|\d{1,2}\.\s+|[①-⑳]|([-*•])\s+)\s*(.+)$/u);
+      const item = line.match(/^(?:(\d{1,2})[）)、](?!\s*\d)|\d{1,2}\.\s+|[①-⑳]|([-*•])\s+)\s*(.+)$/u);
       if (item) {
         const tag = item[2] ? "ul" : "ol";
         if (list?.localName !== tag) { list = node(tag); content.append(list); }
@@ -441,7 +493,7 @@ async function openLessonQuiz(sid, nodeCode, title) {
   await openQuiz(prepared.id, title, prepared, () => openCourse(sid));
 }
 
-async function openQuiz(id, title, initial, back = () => showHome(), {omitExplanation = false, count = 3, scenario} = {}) {
+async function openQuiz(id, title, initial, back, {omitExplanation = false, count = 3, scenario} = {}) {
   let data = initial || await api("quiz/state", {id});
   if (!data.items.length) data = await api("quiz/prepare", {id, ...(count === 1 && {count}), ...(scenario && {scenario}),
     ...(omitExplanation && {omit_explanation: true})});
@@ -499,7 +551,18 @@ async function openQuiz(id, title, initial, back = () => showHome(), {omitExplan
           }
         });
         optionButton.disabled = selected != null || Boolean(item.retired);
-        if (selected != null && item.correct === choice) optionButton.classList.add("correct-option");
+        if (selected != null) {
+          const states = [];
+          if (item.correct === choice) {
+            optionButton.classList.add("correct-option");
+            states.push(translate("正确选项"));
+          }
+          if (selected === choice) {
+            optionButton.classList.add("selected-option");
+            states.push(translate("你的选择"));
+          }
+          if (states.length) optionButton.append(node("span", " · " + states.join(" · ")));
+        }
         list.append(optionButton);
       });
       panel.append(list);
@@ -526,7 +589,8 @@ async function openQuiz(id, title, initial, back = () => showHome(), {omitExplan
         const label = retestDate(old.created_at);
         const kind = translate(old.kind === "variant" ? "变式复测" : "原题复测");
         const row = node("li");
-        row.append(button(label + " · " + kind + " · " + old.correct + " / " + old.total,
+        const score = old.answered < old.total ? translate("进行中") + " · " + old.answered + " / " + old.total : old.correct + " / " + old.total;
+        row.append(button(label + " · " + kind + " · " + score,
           () => openRetestHistory(id, old.id, title, () => openQuiz(id, title, data, back))));
         list.append(row);
       }
@@ -540,9 +604,9 @@ async function openQuiz(id, title, initial, back = () => showHome(), {omitExplan
       }));
       panel.append(records);
     }
-    actions(panel, button("返回记录", () => {
+    actions(panel, button(back ? "返回记录" : "返回首页", () => {
       if (state.sessionKey) sessionStorage.removeItem(state.sessionKey + ":quiz");
-      return back();
+      return back ? back() : showHome();
     }));
     if (focus) {
       const target = panel.querySelector("h3, .exercise-prompt");

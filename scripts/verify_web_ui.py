@@ -81,6 +81,7 @@ def verify(browser, width):
         unit:{name:'Tables', practice:'Read a row'}}, {id:'example', prompt:'1）定义 2）举例'})""")
     assert page.locator("#result ol li").count() == 2
     voice = page.locator("#result .dictation")
+    page.on("dialog", lambda dialog: dialog.accept())
     voice.click()
     assert page.evaluate("capture.continuous === true")
     page.evaluate("capture.onend()")
@@ -355,6 +356,22 @@ def verify_account_ui(browser):
             page.wait_for_url("**/app")
             page.locator("#question").wait_for()
             page.locator("#recent li").first.wait_for(state="attached")
+            content = page.evaluate("""() => {
+              const answer = inquiryText('修订版 3），请计算：16、24。\\n1. 正常条目\\n| Name | Value |\\n| --- | --- |\\n| A \\\\| B | literal |\\n| bad | too | many |\\n| C | valid |');
+              return [answer.textContent, [...answer.querySelectorAll('td')].map(cell => cell.textContent)];
+            }""")
+            assert "修订版 3），请计算：16、24。" in content[0]
+            assert content[1] == ["A | B", "literal", "C", "valid"]
+            page.locator("#question").fill("Private draft in page memory")
+            assert page.evaluate("!Object.values(sessionStorage).some(value => value.includes('Private draft in page memory'))")
+            assert page.locator("#cache-excerpt").is_disabled()
+            page.locator("#settings-menu summary").click()
+            page.locator("#privacy-center").click()
+            page.get_by_label("Sensitive drafts").select_option("same_tab_explicit")
+            with page.expect_response(lambda response: response.url.endswith("/profile/update") and response.ok):
+                page.get_by_role("button", name="Save settings", exact=True).click()
+            page.locator("#home").click()
+            expect(page.locator("#question")).to_have_value("Private draft in page memory")
             page.locator("#question").fill("Synthetic home draft")
             page.locator("#material-row").evaluate("(details) => {details.open = true;}")
             page.locator("#cache-excerpt").check()

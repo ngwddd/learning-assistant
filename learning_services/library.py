@@ -75,9 +75,8 @@ def node_exam_results(db, path_id):
         paper = exam_records.paper(db, ident)
         if not all(i.get("node_bound") for i in paper["items"]):
             continue
-        void = {r["item_id"] for r in paper["reviews"] if r["action"] == "void"}
-        void.update(i["id"] for i in paper["items"] if exam_bank.retirement(i))
-        score = exam_bank.grade(paper["items"], paper["answers"], void)
+        score, _ = exam_bank.effective_grade(paper["items"], paper["answers"], paper["reviews"])
         evidence[code] = {"paper_id": ident, "correct": score["correct"],
-                                        "possible": score["possible"], "self_reported_independent": bool(paper["independent"])}
+                                        "possible": score["possible"], "self_reported_independent": (
+                                            None if paper["independent"] is None else bool(paper["independent"]))}
     return evidence

@@ -58,9 +58,9 @@ study-path-http --root ./workspaces
 
 [打开本地工作台 / Open the local workspace](http://127.0.0.1:8770/)
 
-安全与维护内容见 [V0.4.3 版本说明](docs/0.4.3.md)。
+维护候选版见 [V0.4.4 RC1 版本说明](docs/0.4.4-rc1.md)。
 
-See the [V0.4.3 security and maintenance notes](docs/0.4.3.md).
+See the [V0.4.4 RC1 maintenance notes](docs/0.4.4-rc1.md).
 
 网页和 MCP 共用学习服务，每个工作区通过 SQLite 保存课程、作答和进度。独立托管可用 Railway 或 Render。 [部署手册](docs/DEPLOYMENT.md) · [代码结构](docs/COUPLING.md)
 
@@ -76,6 +76,6 @@ Run the acceptance suites from the source checkout to verify MCP, the learning w
 python -X utf8 verify_mvp.py
 ```
 
-私有 HTTPS 站点使用独立工作区登录。桌面与移动布局按可用宽度切换，浏览器听写受设备支持和权限影响。公开发布记录包含各版本的变更、制品和已知限制。 [V0.4.3](https://github.com/ngwddd/learning-assistant/releases/tag/v0.4.3) · [全部版本](https://github.com/ngwddd/learning-assistant/releases)
+私有 HTTPS 站点使用独立工作区登录。桌面与移动布局按可用宽度切换，浏览器听写受设备支持和权限影响。公开发布记录包含各版本的变更、制品和已知限制。 [V0.4.4 RC1](https://github.com/ngwddd/learning-assistant/releases/tag/v0.4.4-rc1) · [全部版本](https://github.com/ngwddd/learning-assistant/releases)
 
-The private HTTPS site uses workspace sign-in. The layout adapts to available width, and dictation depends on browser support and microphone permission. Release pages list version-specific changes, artifacts, and known limitations. [V0.4.3](https://github.com/ngwddd/learning-assistant/releases/tag/v0.4.3) · [Release history](https://github.com/ngwddd/learning-assistant/releases)
+The private HTTPS site uses workspace sign-in. The layout adapts to available width, and dictation depends on browser support and microphone permission. Release pages list version-specific changes, artifacts, and known limitations. [V0.4.4 RC1](https://github.com/ngwddd/learning-assistant/releases/tag/v0.4.4-rc1) · [Release history](https://github.com/ngwddd/learning-assistant/releases)

@@ -7,6 +7,7 @@
 <link rel="stylesheet" href="/app.css">
 <script defer src="/requests.js"></script>
 <script defer src="/account-ui.js"></script>
+<script defer src="/draft-cache.js"></script>
 <script defer src="/intake.js"></script>
 <script defer src="/studio.js"></script>
 <script defer src="/study-ui.js"></script>
@@ -74,7 +75,7 @@
         <summary>学习资料</summary>
         <p class="line-note" data-study-label="临时资料只用于本题。">临时资料只用于本题。</p>
         <label for="materials">粘贴摘录</label><textarea id="materials" rows="2" maxlength="3000" placeholder="输入相关的知识、例题或笔记"></textarea>
-        <label><input id="cache-excerpt" type="checkbox"><span>在本标签页保留粘贴摘录（包括重新登录）</span></label>
+        <label><input id="cache-excerpt" type="checkbox"><span>允许同一标签页恢复粘贴摘录，最长 30 分钟</span></label>
         <p class="line-note">默认只在当前页面使用摘录。刷新后需要重新选择附件。</p>
         <div id="missing-attachments" role="status"></div>
         <div id="material-drop" class="material-drop">
@@ -88,21 +89,24 @@
       </details>
     </form>
     </div>
+    <div id="exam-resume" hidden></div>
     <p id="status" class="status" role="status" aria-live="polite"></p>
     <section id="result" aria-label="学习内容" class="result" tabindex="-1" hidden></section>
   </section>
   <aside class="sidebar" aria-label="学习记录">
+    <div class="study-links" aria-label="常用工具">
+      <button id="agenda" class="quiet" type="button">今日学习</button>
+      <button id="material-library" class="quiet" type="button">学习资料库</button>
+      <button id="ability-profile" class="quiet" type="button">能力档案</button>
+    </div>
     <section>
       <div class="section-heading"><h1>学习记录</h1><button id="refresh" type="button" class="quiet">刷新</button></div>
       <ul id="recent" class="plain-list"></ul>
     </section>
     <details class="workspace-tools"><summary>更多工具</summary>
       <div class="study-links">
-        <button id="agenda" class="quiet" type="button">今日学习</button>
         <button id="memory-desk" class="quiet" type="button">旧记忆工具</button>
         <button id="knowledge-network" class="quiet" type="button">知识网络</button>
-        <button id="material-library" class="quiet" type="button">学习资料库</button>
-        <button id="ability-profile" class="quiet" type="button">能力档案</button>
         <button id="practice-desk" class="quiet" type="button">周期实践</button>
       </div>
       <div class="section-heading"><h2>模型用量</h2><button id="usage" type="button" class="quiet">查看</button></div>

@@ -1,0 +1,7 @@
+[extend]
+useDefault = true
+
+[[rules]]
+id = "study-provider-api-key"
+description = "Hexadecimal API key used by the default model provider"
+regex = '''\bsk-[0-9a-fA-F]{32}\b'''

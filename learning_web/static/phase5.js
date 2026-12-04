@@ -5,7 +5,7 @@ $("#ability-profile").addEventListener("click", () => perform(() => abilityProfi
 
 const relationLabels = {followup: "追问", explanation: "解释", prerequisite: "先修", counterexample: "反例", application: "应用"};
 
-async function knowledgeNetwork(parentId, beforeId, archived = false, query = "", scroll = 0) {
+async function knowledgeNetwork(parentId, beforeId, archived = false, query = "", scroll = 0, previous = []) {
   const data = await api("network/list", {...(parentId && {parent_id: parentId}),
     ...(beforeId && {before_id: beforeId}), include_archived: archived, ...(query && {query})});
   show(parentId ? "探索分支" : "知识网络");
@@ -22,10 +22,13 @@ async function knowledgeNetwork(parentId, beforeId, archived = false, query = ""
   for (const entry of data.nodes) {
     actions(result, button((relationLabels[entry.relation] ? relationLabels[entry.relation] + " · " : "") + entry.question + (entry.archived ? " · 已归档" : ""), () => {
       const position = window.scrollY;
-      return knowledgeDetail(entry.id, () => knowledgeNetwork(parentId, beforeId, archived, query, position));
+      return knowledgeDetail(entry.id, () => knowledgeNetwork(parentId, beforeId, archived, query, position, previous));
     }));
   }
-  if (data.next) actions(result, button("下一页", () => knowledgeNetwork(parentId, data.next, archived, query)));
+  if (previous.length) actions(result, button("上一页", () =>
+    knowledgeNetwork(parentId, previous.at(-1), archived, query, 0, previous.slice(0, -1))));
+  if (data.next) actions(result, button("下一页", () =>
+    knowledgeNetwork(parentId, data.next, archived, query, 0, [...previous, beforeId])));
   if (parentId) actions(result, button("返回父知识", () => knowledgeDetail(parentId)));
   actions(result, button(archived ? "隐藏归档" : "含归档记录", () => knowledgeNetwork(parentId, undefined, !archived, query)));
   if (scroll) window.scrollTo(0, scroll);
@@ -34,6 +37,7 @@ async function knowledgeNetwork(parentId, beforeId, archived = false, query = ""
 async function knowledgeDetail(id, back = () => knowledgeNetwork()) {
   const data = await api("network/open", {id});
   const note = data.note;
+  if (note.generation?.quiz_only) return openQuiz(id, inquiryTitle(note.question), undefined, back);
   drawInquiry(note.question, data.localized_answer || note.answer, note.id, note.generation?.followups || [],
     {mode: note.generation?.mode || "answer", parent_id: note.parent_id}, note.generation || {});
   const links = section("知识关联");
@@ -45,14 +49,14 @@ async function knowledgeDetail(id, back = () => knowledgeNetwork()) {
   } else if (note.memory_id) {
     links.append(node("p", "旧记录未保存卡片版本", "line-note"));
   }
-  if (note.generation) links.append(node("p", "生成模型 · " + note.generation.model, "line-note"));
+  if (note.generation?.model) links.append(node("p", "生成模型 · " + note.generation.model, "line-note"));
   actions(links, button("查看探索分支", () => knowledgeNetwork(note.id)),
     button("返回知识网络", back));
   for (const course of data.courses) actions(links, button("课程 · " + course.title, () => openCourse(course.id)));
   for (const card of data.memory) actions(links, button("记忆 · " + card.front, () => memoryDesk("", {}, card.batch)));
   actions(links, button(note.archived ? "恢复知识记录" : "归档知识记录", async () => {
     await api("network/archive", {id, archive: !note.archived});
-    await knowledgeNetwork();
+    await back();
   }));
   result.append(links);
 }
@@ -119,7 +123,8 @@ async function abilityProfile(beforeId) {
       if (ability.latest_node_exam) {
         const exam = ability.latest_node_exam;
         row.append(node("p", "最近节点测评 " + exam.correct + "/" + exam.possible +
-          (exam.self_reported_independent ? " · 自报独立" : " · 使用过帮助"), "line-note"));
+          " · " + translate(exam.self_reported_independent === true ? "自报独立" :
+            exam.self_reported_independent === false ? "使用过帮助" : "未声明独立完成"), "line-note"));
       }
       list.append(row);
     }
@@ -183,29 +188,35 @@ function materialEditor(item) {
   if (item?.extraction?.truncated) result.append(node("p", "此版本保存的是前 3000 字摘录。", "line-note"));
   if (item?.extraction?.page_limit) result.append(node("p", "此版本资料仅来自 PDF 前 12 页以内。", "line-note"));
   const historical = item && item.revision !== item.current_revision;
+  let allowLeave = () => true;
   if (item?.archived || historical) {
     result.append(node("p", item.content, "answer"));
   } else {
     const title = input("资料名称", result, field => {field.value = item?.title || ""; field.maxLength = 120;});
     const content = input("资料正文", result, field => {field.value = item?.content || ""; field.maxLength = 3000;}, "textarea");
+    allowLeave = () => title.value === (item?.title || "") && content.value === (item?.content || "") ||
+      confirm(translate("资料有未保存的修改，仍要离开？"));
     actions(result, button("保存资料", async () => {
       await api("library/save", {title: title.value.trim(), content: content.value,
         ...(item && {id: item.id, base_revision: item.revision})});
       await materialLibrary();
     }));
   }
-  if (item) actions(result, button("从此版本制卡", () => memoryDesk(item.content,
+  if (item) actions(result, button("从此版本制卡", () => allowLeave() && memoryDesk(item.content,
     {material_id: item.id, material_revision: item.revision})),
-    button("查看资料版本", () => materialVersions(item.id)));
+    button("查看资料版本", () => allowLeave() && materialVersions(item.id)));
   if (item && !item.archived) actions(result, button("用此版本提问", () => {
+    if (!allowLeave()) return;
     showHome([pinnedMaterial(item)]);
     $("#material-row").open = true;
     saveHomeDraft();
     $("#question").focus();
   }));
+  let comparison;
   if (historical && !item.archived) actions(result, button("与当前版本比较", async () => {
     const current = await api("library/detail", {id: item.id});
-    const comparison = section("比较资料版本");
+    comparison?.remove();
+    comparison = section("比较资料版本");
     result.append(comparison);
     for (const version of [current, item]) {
       const view = section(translate("版本") + " " + version.revision + " · " + (version.title || ""));
@@ -220,10 +231,11 @@ function materialEditor(item) {
     comparison.scrollIntoView({block: "nearest"});
   }));
   if (item && !historical) actions(result, button(item.archived ? "恢复资料" : "归档资料", async () => {
+    if (!allowLeave() || !item.archived && !confirm(translate("归档这份资料？可以从归档列表恢复。"))) return;
     await api("library/archive", {id: item.id, archive: !item.archived});
     await materialLibrary();
   }));
-  actions(result, button("返回资料库", () => materialLibrary()));
+  actions(result, button("返回资料库", () => allowLeave() && materialLibrary()));
 }
 
 async function materialVersions(id) {

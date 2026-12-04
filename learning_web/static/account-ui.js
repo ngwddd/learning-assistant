@@ -32,41 +32,23 @@ async function accountRequest(route, data, csrf, signal) {
 
 const accountChannel = typeof BroadcastChannel === "function" ? new BroadcastChannel("study-account") : null;
 
-const tabDrafts = new Map();
-const draftLifetime = 30 * 60_000;
-
-function sensitiveDraftAllowed() {
-  return !accountMode || state.profile?.draft_policy === "same_tab_explicit";
+function enforceDraftPolicy() {
+  draftCache.sweep({all: !sensitiveDraftAllowed(), persistedOnly: true});
+  $("#cache-excerpt").disabled = !sensitiveDraftAllowed();
+  if (!sensitiveDraftAllowed()) $("#cache-excerpt").checked = false;
 }
 
-function readSensitiveDraft(key) {
-  if (!key) return null;
-  let entry = tabDrafts.get(key);
-  if (!entry) {
-    try { entry = JSON.parse(sessionStorage.getItem(key) || "null"); }
-    catch { sessionStorage.removeItem(key); }
+function formatAccountTime(value) {
+  let time = value;
+  if (typeof time === "string" && /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.test(time)) {
+    // The legacy server database recorded local Malaysia time without an offset.
+    time = time.replace(" ", "T") + "+08:00";
   }
-  if (entry?.expires > Date.now()) return entry.value;
-  tabDrafts.delete(key);
-  sessionStorage.removeItem(key);
-  return null;
-}
-
-function writeSensitiveDraft(key, value) {
-  if (!key) return;
-  tabDrafts.delete(key);
-  sessionStorage.removeItem(key);
-  if (value == null) return;
-  const entry = {value, expires: Date.now() + draftLifetime};
-  tabDrafts.set(key, entry);
-  if (sensitiveDraftAllowed()) sessionStorage.setItem(key, JSON.stringify(entry));
-}
-
-function clearSensitiveDrafts() {
-  tabDrafts.clear();
-  for (const key of Object.keys(sessionStorage)) {
-    if (key.startsWith("study-web:") && /:(?:answer:|practice:|recall(?::answer)?$|course(?::content)?$|home$)/.test(key)) sessionStorage.removeItem(key);
-  }
+  const date = new Date(time);
+  if (!Number.isFinite(date.getTime())) return "—";
+  return date.toLocaleString(studyLocale === "en" ? "en" : "zh", {
+    ...(state.profile?.timezone && {timeZone: state.profile.timezone}), timeZoneName: "short"
+  });
 }
 
 async function identityRequest(path, data) {
@@ -80,7 +62,8 @@ async function identityRequest(path, data) {
     leaveAccount(true);
     throw new DOMException("Session expired", "AbortError");
   }
-  if (!response.ok) throw new Error(translate(response.status === 409 ? "设置已更新，请重新打开" : "无法完成账号操作"));
+  if (!response.ok) throw new Error(translate(value.code === "E_TIMEZONE" ? "请输入有效的时区，例如 Asia/Kuala_Lumpur。" :
+    response.status === 409 ? "设置已更新，请重新打开" : "无法完成账号操作"));
   return value;
 }
 
@@ -93,23 +76,37 @@ async function privacyCenter() {
   const name = input("昵称", settings, field => {field.value = profile.display_name; field.maxLength = 64;});
   const locale = selection("语言", settings, [["zh", "中文"], ["en", "English"]]);
   locale.value = profile.revision ? profile.locale : studyLocale;
-  const timezone = input("时区（IANA）", settings, field => {field.value = profile.timezone; field.maxLength = 80;});
+  const timezoneHelp = node("p", "请输入有效的时区，例如 Asia/Kuala_Lumpur。", "line-note");
+  timezoneHelp.id = "account-timezone-help";
+  const timezone = input("时区（IANA）", settings, field => {
+    field.value = profile.timezone;
+    field.maxLength = 80;
+    field.setAttribute("aria-describedby", timezoneHelp.id);
+  });
+  settings.append(timezoneHelp);
   const draft = selection("敏感草稿", settings,
     [["off", "仅在当前页面会话中使用"], ["same_tab_explicit", "允许同标签恢复，最长 30 分钟"]]);
   draft.value = profile.draft_policy;
   settings.append(node("p", "模型服务会收到当前问题及你选择使用的资料。昵称和登录信息不用于生成。", "line-note"));
   actions(settings, button("保存设置", async () => {
-    const updated = await identityRequest("profile/update", {display_name: name.value, locale: locale.value,
-      timezone: timezone.value, draft_policy: draft.value, revision: profile.revision});
-    if (updated.draft_policy === "off") {
-      clearSensitiveDrafts();
-      $("#cache-excerpt").checked = false;
+    let updated;
+    try {
+      updated = await identityRequest("profile/update", {display_name: name.value, locale: locale.value,
+        timezone: timezone.value.trim(), draft_policy: draft.value, revision: profile.revision});
+    } catch (error) {
+      if (error.message === timezoneHelp.textContent) timezone.focus();
+      throw error;
     }
     state.profile = updated;
-    accountChannel?.postMessage("privacy");
-    studyLocale = updated.locale;
-    localStorage.setItem("study-locale", studyLocale);
-    applyStudyLanguage();
+    if (updated.draft_policy !== profile.draft_policy) {
+      enforceDraftPolicy();
+      accountChannel?.postMessage("privacy");
+    }
+    if (updated.locale !== profile.locale || locale.value !== (profile.revision ? profile.locale : studyLocale)) {
+      studyLocale = updated.locale;
+      localStorage.setItem("study-locale", studyLocale);
+      applyStudyLanguage();
+    }
     return privacyCenter();
   }, true));
   result.append(settings);
@@ -123,30 +120,31 @@ async function privacyCenter() {
     return identityRequest(route, {...fields, current_password});
   };
   for (const session of sessions) {
-    security.append(node("p", new Date(session.last_seen_at * 1000).toLocaleString(studyLocale === "en" ? "en" : "zh", {
-      timeZone: profile.timezone
-    }) + (session.current ? " · " + translate("当前会话") : "")));
+    security.append(node("p", formatAccountTime(session.last_seen_at * 1000) +
+      (session.current ? " · " + translate("当前会话") : "")));
     if (!session.current) actions(security, button("撤销这个会话", async () => {
       await withPassword("auth/session/revoke", {session_id: session.id});
       await privacyCenter();
     }));
   }
+  security.append(node("p", "快速导出包含账号资料及有限的学习记录，每类最多 100 条。", "line-note"));
   const output = node("pre");
+  let downloadUrl;
   actions(security, button("查看账号数据导出", async () => {
     const data = await withPassword("privacy/export");
     const text = JSON.stringify(data, null, 2);
-    const url = URL.createObjectURL(new Blob([text], {type: "application/json"}));
+    if (downloadUrl) URL.revokeObjectURL(downloadUrl);
+    const url = downloadUrl = URL.createObjectURL(new Blob([text], {type: "application/json"}));
     const download = node("a", "下载账号资料");
     download.href = url;
     download.download = "learning-assistant-data.json";
-    download.addEventListener("click", () => setTimeout(() => URL.revokeObjectURL(url), 1000), {once: true});
     state.view.signal.addEventListener("abort", () => URL.revokeObjectURL(url), {once: true});
     output.replaceChildren(download);
   }), button(profile.deletion_request ? "撤回删除请求" : "提交账号删除请求", async () => {
     if (!profile.deletion_request && !confirm(translate("提交人工处理的账号删除请求？"))) return;
     await withPassword(profile.deletion_request ? "privacy/cancel-delete" : "privacy/delete-request",
       profile.deletion_request ? {} : {confirmation: "DELETE"});
-    clearSensitiveDrafts();
+    draftCache.sweep({all: true});
     await privacyCenter();
   }));
   if (profile.deletion_request) security.append(node("p", "删除请求待维护者处理，可以撤回。", "line-note"));

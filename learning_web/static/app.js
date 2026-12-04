@@ -4,6 +4,11 @@ const $ = selector => document.querySelector(selector);
 const accountMode = window.location.pathname === "/app";
 const state = {mode: "auto", session: null, token: accountMode ? "" : sessionStorage.getItem("study-access") || "", account: null,
   workspace: new AbortController(), view: new AbortController(), sessionKey: null};
+const sensitiveDraftAllowed = () => !accountMode || state.profile?.draft_policy === "same_tab_explicit";
+const draftCache = createDraftCache(sessionStorage, sensitiveDraftAllowed, {legacyHome: !accountMode});
+document.addEventListener("visibilitychange", () => { if (!document.hidden) draftCache.sweep(); });
+window.addEventListener("pageshow", () => draftCache.sweep());
+setInterval(() => draftCache.sweep(), 60_000);
 const courseMaterials = new Map();
 const result = $("#result");
 const status = $("#status");
@@ -166,7 +171,7 @@ async function recent(before) {
     const open = button(title, () => {
       resetView();
       return entry.kind === "course" ? openCourse(entry.id) :
-        entry.mode === "memory" ? openQuiz(entry.id, title) : openInquiry(entry.id, title);
+        entry.mode === "memory" ? openQuiz(entry.id, title, undefined, () => studyPage("history")) : openInquiry(entry.id, title);
     });
     const kind = entry.kind === "course" ? (entry.pending ? "课程草案" : "已开始课程") :
       ({memory: "自测", explore: "探索"}[entry.mode] || "单次回答");
@@ -223,7 +228,7 @@ async function answer(question, context = {}, materials = []) {
   await recent();
 }
 
-function drawInquiry(question, response, knowledgeId, followups = [], context = {}, reading = {}, materials = []) {
+function drawInquiry(question, response, knowledgeId, followups = [], context = {}, reading = {}, materials = [], followupDraft) {
   const title = reading.title?.trim() || shortInquiryTitle(question);
   show(title);
   rememberActivity({type: "inquiry", id: knowledgeId});
@@ -251,7 +256,7 @@ function drawInquiry(question, response, knowledgeId, followups = [], context = 
   notes.append(node("summary", "继续追问"));
   const next = {parent_id: knowledgeId, mode: isExplore ? "explore" : "answer"};
   const revisit = () => drawInquiry(question, response, knowledgeId, followups, context,
-    {...reading, omit_parent_answer: next.omit_parent_answer}, materials);
+    {...reading, omit_parent_answer: next.omit_parent_answer}, materials, {value: follow.value, open: notes.open});
   const omittedSource = reading.used_materials && !materials.length;
   if (omittedSource || reading.omit_parent_answer) next.omit_parent_answer = true;
   const branches = isExplore && followups.length ? section("继续探索") : null;
@@ -265,10 +270,24 @@ function drawInquiry(question, response, knowledgeId, followups = [], context = 
     if (branches) branches.hidden = Boolean(next.omit_parent_answer);
     if (next.omit_parent_answer) sources.append(node("p", "追问将沿用原问题，略去上一条回答。", "line-note"));
     if (materials.length) actions(sources, button("带上资料开始新问题", () => showHome(materials)));
+    const pinned = (reading.material_versions || []).filter(source => !materials.some(item =>
+      item.reference?.id === source.id && item.reference?.revision === source.revision));
+    for (const source of pinned) actions(sources, button(translate("带此版本追问") + " · v" + source.revision, async () => {
+      const item = await api("library/detail", {id: source.id, revision: source.revision});
+      if (item.archived) throw new Error(translate("该资料版本当前不可用于追问。"));
+      materials = [...materials, pinnedMaterial(item)];
+      refreshSources();
+      notes.open = true;
+      follow.focus();
+    }));
   };
   refreshSources();
   result.append(sources);
   const follow = input("你在哪一步卡住了？", notes, field => {field.rows = 2;}, "textarea");
+  if (followupDraft) {
+    notes.open = followupDraft.open;
+    follow.value = followupDraft.value;
+  }
   actions(notes, button("提交追问", () => answer(follow.value.trim(), {...next, returnTo: revisit}, materials), true));
   if (context.returnTo || context.parent_id) actions(result, button("返回上一级问题",
     context.returnTo || (() => openInquiry(context.parent_id))));
@@ -426,14 +445,14 @@ async function prepareCourse(sid, job, storage) {
 }
 
 function saveCourseJob(storage, job) {
-  writeSensitiveDraft(storage + ":content", job);
+  draftCache.write(storage + ":content", job);
   const {id, sessionId, revision, materialRefs, hadTemporary, configure, started, knowledgeId} = job;
   sessionStorage.setItem(storage, JSON.stringify({id, sessionId, revision, materialRefs, hadTemporary,
     configure, started, knowledgeId, expires: Date.now() + draftLifetime}));
 }
 
 function readCourseJob(storage) {
-  const full = readSensitiveDraft(storage + ":content");
+  const full = draftCache.read(storage + ":content");
   if (full) return full;
   const job = JSON.parse(sessionStorage.getItem(storage) || "null");
   if (!job) return null;
@@ -462,7 +481,7 @@ function clearCourseJob(storage, sid) {
   const current = readCourseJob(storage);
   if (current && current.sessionId === sid) {
     courseMaterials.delete(current.id);
-    writeSensitiveDraft(storage + ":content", null);
+    draftCache.write(storage + ":content", null);
     sessionStorage.removeItem(storage);
   }
 }
@@ -589,42 +608,31 @@ function saveHomeDraft() {
   const key = homeDraftKey();
   if (!key) return;
   const question = $("#question").value, materials = $("#materials").value;
-  const cacheExcerpt = $("#cache-excerpt").checked;
+  const cacheExcerpt = $("#cache-excerpt").checked && sensitiveDraftAllowed();
   const references = stagedMaterials.filter(item => item.reference).map(item => item.reference);
   const attachmentCount = stagedMaterials.filter(item => !item.reference).length + missingAttachmentCount;
   if (question.trim() || materials.trim() || state.mode !== "auto" || attachmentCount || missingExcerpt || references.length) {
-    sessionStorage.setItem(key, JSON.stringify({question, ...(cacheExcerpt && {materials}), cacheExcerpt,
-      needsExcerpt: missingExcerpt || !cacheExcerpt && Boolean(materials.trim()), attachmentCount, references, mode: state.mode,
-      expires: Date.now() + 30 * 60_000}));
-  } else sessionStorage.removeItem(key);
+    const draft = {question, materials, cacheExcerpt, needsExcerpt: missingExcerpt,
+      attachmentCount, references, mode: state.mode};
+    const stored = {...draft, materials: cacheExcerpt ? materials : "",
+      needsExcerpt: missingExcerpt || !cacheExcerpt && Boolean(materials.trim())};
+    draftCache.write(key, draft, {persistentValue: stored});
+  } else draftCache.write(key, null);
 }
 
 function readHomeDraft() {
-  const key = homeDraftKey();
-  const raw = key && sessionStorage.getItem(key);
-  if (!raw) return null;
-  const draft = JSON.parse(raw);
-  if (draft.expires && draft.expires <= Date.now()) {
-    sessionStorage.removeItem(key);
-    return null;
-  }
-  if (draft.cacheExcerpt !== true && Object.hasOwn(draft, "materials")) {
-    draft.needsExcerpt = Boolean(draft.needsExcerpt || draft.materials?.trim());
-    delete draft.materials;
-    sessionStorage.setItem(key, JSON.stringify(draft));
-  }
-  return draft;
+  return draftCache.read(homeDraftKey());
 }
 
 async function restoreHomeDraft() {
   const draft = readHomeDraft();
   if (!draft) return false;
   const {question, materials, cacheExcerpt, needsExcerpt, attachmentCount, mode, references = []} = draft;
-  $("#cache-excerpt").checked = cacheExcerpt === true;
+  $("#cache-excerpt").checked = cacheExcerpt === true && sensitiveDraftAllowed();
   $("#question").value = question || "";
-  clearIntake(cacheExcerpt && materials ? [{content: materials}] : []);
+  clearIntake(materials ? [{content: materials}] : []);
   missingAttachmentCount = attachmentCount || 0;
-  missingExcerpt = Boolean(needsExcerpt || !cacheExcerpt && materials);
+  missingExcerpt = Boolean(needsExcerpt);
   showMissingAttachments();
   $("#material-row").open = Boolean(materials || missingExcerpt || missingAttachmentCount || references.length);
   setEntryMode(mode || "auto");
@@ -651,7 +659,7 @@ $("#cache-excerpt").addEventListener("change", saveHomeDraft);
 
 async function runEntry(mode, content, materials = currentMaterials(), count = 3, scenario) {
   const key = homeDraftKey();
-  const original = key && sessionStorage.getItem(key);
+  const original = readHomeDraft();
   if (mode === "learn") {
     await newCourse(content, undefined, materials);
   } else if (mode === "memory") {
@@ -659,8 +667,8 @@ async function runEntry(mode, content, materials = currentMaterials(), count = 3
   } else {
     await answer(content, {mode}, materials);
   }
-  if (key && original === sessionStorage.getItem(key)) {
-    sessionStorage.removeItem(key);
+  if (key && original === readHomeDraft()) {
+    draftCache.write(key, null);
     if (document.body.dataset.studyPage !== "home") {
       $("#question").value = "";
       clearIntake();
@@ -727,7 +735,7 @@ $("#entry").addEventListener("submit", event => {
 $("#connect").addEventListener("click", () => $("#access-dialog").showModal());
 $("#cancel-access").addEventListener("click", () => $("#access-dialog").close());
 function resetWorkspace(token) {
-  tabDrafts.clear();
+  draftCache.clearMemory();
   state.workspace.abort();
   state.workspace = new AbortController();
   state.token = token;
@@ -766,7 +774,10 @@ function showHome(materials = []) {
   clearIntake(materials);
   studyPage("home");
   rememberActivity({type: "home"});
-  if (!materials.length) return perform(restoreHomeDraft);
+  return perform(async () => {
+    if (!materials.length) await restoreHomeDraft();
+    if (state.sessionKey) await showExamResume();
+  });
 }
 $("#home").addEventListener("click", () => showHome());
 $("#history-page").addEventListener("click", () => {
@@ -788,6 +799,7 @@ async function restoreWorkspace() {
   const job = readCourseJob(storage);
   sessionStorage.removeItem(await workspaceKey("material-intake"));
   const assessment = await api("exam/state", {});
+  renderExamResume(assessment);
   if (["prepared", "active"].includes(assessment.paper?.status)) {
     state.session = assessment.paper.session_id;
     sessionStorage.setItem(state.sessionKey, state.session);
@@ -833,19 +845,9 @@ async function connectOnLoad() {
     resetWorkspace("account:" + active.workspace_namespace);
     state.account = active;
     state.profile = await identityRequest("profile/me");
-    for (const key of Object.keys(sessionStorage)) {
-      if (!key.startsWith("study-web:account:" + active.workspace_namespace + ":")) continue;
-      if (/:(?:answer:|practice:|recall:answer$)/.test(key)) {
-        if (sensitiveDraftAllowed()) readSensitiveDraft(key);
-        else sessionStorage.removeItem(key);
-      }
-      if (key.endsWith(":recall")) {
-        try {
-          if (!JSON.parse(sessionStorage.getItem(key))?.expires) sessionStorage.removeItem(key);
-        } catch { sessionStorage.removeItem(key); }
-      }
-    }
     clearOldBrowserState("study-web:" + state.token);
+    enforceDraftPolicy();
+    draftCache.sweep();
     $("#account-name").textContent = active.user.username;
     for (const id of ["#account-name", "#logout", "#logout-all", "#change-password", "#privacy-center"]) $(id).hidden = false;
     $("#connect").hidden = true;
@@ -878,7 +880,7 @@ function clearOldBrowserState(keep = "") {
 
 function leaveAccount(expired) {
   document.body.hidden = true;
-  clearSensitiveDrafts();
+  draftCache.sweep({all: true});
   if (!expired) clearOldBrowserState();
   resetWorkspace("");
   state.account = null;
@@ -918,7 +920,7 @@ if (accountMode) {
     if (event.data === "logout") clearOldBrowserState();
     if (event.data === "privacy" && state.account) identityRequest("profile/me").then(profile => {
       state.profile = profile;
-      if (!sensitiveDraftAllowed()) clearSensitiveDrafts();
+      enforceDraftPolicy();
     }).catch(() => {});
     checkAccount();
   });

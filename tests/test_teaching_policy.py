@@ -48,7 +48,7 @@ def scenario(topic, case):
     if probe == "wrong_shape": value["followups"] = "continue"
     if group == "independent":
         return "independent_" + probe, "", prompts.KNOWLEDGE_SCHEMA, context, value
-    return "knowledge_answer", prompts.EXPLORE if group == "explore" else prompts.DIRECT_ANSWER, prompts.KNOWLEDGE_SCHEMA, context, value
+    return "knowledge_answer", prompts.EXPLORE if group == "explore" else prompts.DIRECT_ANSWER, prompts.KNOWLEDGE_SCHEMA, {"question": question}, value
 
 
 class Replay:
@@ -62,6 +62,11 @@ class Replay:
 
 
 class TeachingPolicyTests(TestCase):
+    def test_outbound_profiles_reject_unneeded_identity_fields(self):
+        policy.validate_outbound("knowledge_answer", {"question": "Example", "learner_materials": ["Synthetic text"]})
+        with self.assertRaisesRegex(ToolError, "未授权"):
+            policy.validate_outbound("knowledge_answer", {"question": "Example", "account_id": "synthetic"})
+
     def test_invalid_generated_key_gets_one_retry_and_unit_answers_are_scoped(self):
         invalid = {"answer_type": "numeric", "expected": "4 A", "unit": "A",
                    "criteria": [{"kind": "result", "text": "电流等于 4 A"}]}

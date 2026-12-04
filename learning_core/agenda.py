@@ -135,6 +135,6 @@ def change(db, args):
             raise ToolError("E_SCHEMA", "延后时间应晚于现在")
         until = retention.stamp(date)
     db.execute("INSERT INTO study_agenda VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET "
-               "disposition=excluded.disposition,until=excluded.until,priority=excluded.priority",
-               (args["task"], action, until, args.get("priority", 0)))
+               "disposition=excluded.disposition,until=excluded.until,priority=COALESCE(?,study_agenda.priority)",
+               (args["task"], action, until, args.get("priority", 0), args.get("priority")))
     return {"disposition": action, "until": until}

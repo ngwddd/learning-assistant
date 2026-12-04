@@ -12,7 +12,7 @@ from learning_contracts.validation import input_schema
 from learning_contracts.review_quiz import SCHEMA, TEXT, check_exact_arithmetic, item_key, validate_quiz
 from storage import knowledge
 from storage import quiz_fingerprints
-from storage.common import nid, now
+from storage.common import nid
 from learning_core.teaching import get_lesson
 from .quiz_corrections import corrections
 

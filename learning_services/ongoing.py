@@ -102,7 +102,8 @@ def prepare_model(app, route, args):
         result, usage = app._model("memory_candidates",
                                    "从用户资料提取可逐项回忆的候选卡。每项一个事实。保留资料语言和词义，勿编造。"
                                    "遵循数量上限。tag 为分组，hint 可为空。用户确认后才入库。",
-                                   args, schema, max(1200, args["count"] * 110))
+                                   {key: args[key] for key in ("material", "count")}, schema,
+                                   max(1200, args["count"] * 110))
         return lambda store: {"cards": result["cards"][:args["count"]], "usage": usage}
     ident = args["event_id"]
     with app.store() as store:

@@ -52,32 +52,35 @@ def _normalized(value):
 def matches(given, expected, kind):
     if kind == "strict":
         return given.strip() == expected.strip()
+    observed, reference = _quantity(given), _quantity(expected)
+    if observed is not None or reference is not None:
+        return observed == reference
     if _normalized(given) == _normalized(expected):
         return True
-    def count(text):
-        value = _normalized(text)
-        if value == "零个":
-            return 0
-        return _number(value.removesuffix("个"))
-    value = count(expected)
-    if value is not None and count(given) == value:
-        return True
-    value = _quantity(expected)
-    return value is not None and _quantity(given) == value
+    value = _count(expected)
+    return value is not None and _count(given) == value
 
 
-_QUANTITY_PATTERN = re.compile(r"(.+?)\s*(千克|公斤|毫克|克|千米|厘米|毫米|欧姆|伏特|安培|kg|mg|km|cm|mm|Ω|ω|mA|mV|[gmVA])")
+def _count(text):
+    original = unicodedata.normalize("NFC", text).strip()
+    count = original.removesuffix("个").strip()
+    if re.fullmatch(r"[零〇一二两三四五六七八九]", count):
+        return "零一二三四五六七八九".index(count.translate(str.maketrans("〇两", "零二")))
+    return _number(count)
+
+
 _UNITS = {unit: (base, Decimal(factor)) for base, entries in (
     ("g", (("g", "1"), ("克", "1"), ("kg", "1000"), ("千克", "1000"), ("公斤", "1000"), ("mg", ".001"), ("毫克", ".001"))),
     ("m", (("m", "1"), ("km", "1000"), ("千米", "1000"), ("cm", ".01"), ("厘米", ".01"), ("mm", ".001"), ("毫米", ".001"))),
-    ("V", (("V", "1"), ("伏特", "1"), ("mV", ".001"))),
-    ("A", (("A", "1"), ("安培", "1"), ("mA", ".001"))),
+    ("V", (("V", "1"), ("伏特", "1"), ("mV", ".001"), ("MV", "1000000"), ("kV", "1000"))),
+    ("A", (("A", "1"), ("安培", "1"), ("mA", ".001"), ("MA", "1000000"), ("µA", ".000001"), ("μA", ".000001"))),
     ("Ω", (("Ω", "1"), ("ω", "1"), ("欧姆", "1"))),
 ) for unit, factor in entries}
+_QUANTITY_PATTERN = re.compile(r"(.+?)\s*(" + "|".join(map(re.escape, sorted(_UNITS, key=len, reverse=True))) + ")")
 
 
 def _quantity(text):
-    text = unicodedata.normalize("NFKC", text).strip()
+    text = unicodedata.normalize("NFC", text).strip().replace("（", "(").replace("）", ")")
     main, marker, alias = text.partition("(")
     def parse(value):
         parts = _QUANTITY_PATTERN.fullmatch(value.strip())
@@ -436,7 +439,10 @@ def evidence(db, ident, action, args):
                    ("reveal" if event["assistance"] == "reveal" else action, stamp(now()), ident))
         return {"hint": item["hint"]} if action == "hint" else {"answer": correct}
     answer = args.get("answer", "").strip()
-    if action == "skip" or not answer:
+    if action != "skip" and not answer:
+        raise ToolError("E_SCHEMA", "请填写回忆答案，或明确选择跳过")
+    if action == "skip":
+        answer = ""
         verdict = "skipped"
     elif event["assistance"] != "none":
         verdict = "assisted"

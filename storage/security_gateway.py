@@ -3,6 +3,7 @@
 from pathlib import Path
 import sqlite3 as sql
 from time import monotonic
+from unicodedata import normalize
 
 
 def connect(path, *, mode="rw", timeout=5):
@@ -13,6 +14,9 @@ def connect(path, *, mode="rw", timeout=5):
     db = sql.connect(path.as_uri() + "?mode=" + mode, uri=True, timeout=timeout)
     try:
         db.row_factory = sql.Row
+        db.create_function("study_casefold", 1,
+                           lambda value: normalize("NFC", value.casefold()) if isinstance(value, str) else None,
+                           deterministic=True)
         db.execute("PRAGMA foreign_keys=ON")
         # JSON expression indexes require SQLite 3.45+ to run with trusted_schema disabled.
         if sql.sqlite_version_info >= (3, 45):

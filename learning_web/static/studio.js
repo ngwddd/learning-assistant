@@ -1,5 +1,24 @@
 "use strict";
 
+function renderExamResume(data) {
+  const entry = $("#exam-resume");
+  const paper = data?.paper;
+  entry.replaceChildren();
+  entry.hidden = document.body.dataset.studyPage !== "home" || !["prepared", "active"].includes(paper?.status);
+  if (entry.hidden) return;
+  actions(entry, button(paper.expired ? "核对已到期试卷" : "继续未交试卷", async () => {
+    const current = await api("exam/state", {paper_id: paper.id});
+    return examDesk(paper.session_id, paper.node_code, current);
+  }, true));
+  if (paper.deadline) entry.append(node("p", translate("试卷截止") + " · " + formatAccountTime(paper.deadline), "line-note"));
+}
+
+async function showExamResume() {
+  const view = state.view;
+  const data = await api("exam/state", {});
+  if (view === state.view && !view.signal.aborted) renderExamResume(data);
+}
+
 async function examDesk(sid, code, initial) {
   const active = initial?.paper && ["prepared", "active"].includes(initial.paper.status);
   const data = active ? initial :
@@ -20,14 +39,22 @@ async function examDesk(sid, code, initial) {
       if (p.original_score) {
         result.append(node("p", "作废前按原判分规则计 " + p.original_score.correct + " / " + p.original_score.possible));
       }
-      for (const item of score.items) {
+      for (const [index, item] of score.items.entries()) {
         const box = section(item.prompt);
-        box.append(node("p", "你的答案：" + (item.answer || "未答") + " · 参考：" + item.reference),
-          node("p", item.mark + " · " + item.rubric));
+        const marks = {correct: "正确", partial: "部分正确", wrong: "错误", fail: "错误", ok: "正确",
+          blank: "未答", unanswered: "未答", void: "已作废", pending: "等待复核", undecidable: "证据不足"};
+        box.append(node("p", translate("你的答案") + "：" + (item.answer || translate("未答")) + " · " +
+          translate("参考答案") + "：" + item.reference), node("p", translate(marks[item.mark] || "等待复核") + " · " + item.rubric));
         const reason = node("input");
-        reason.placeholder = "题目或评分争议的具体原因";
+        const question = studyLocale === "en" ? "Question " + (index + 1) : "第 " + (index + 1) + " 题";
+        reason.placeholder = translate("题目或评分争议的具体原因");
+        reason.setAttribute("aria-label", question + " · " + reason.placeholder);
+        box.querySelector("h3").id = "exam-review-question-" + index;
+        reason.setAttribute("aria-describedby", "exam-review-question-" + index);
         box.append(reason);
-        actions(box, button("提交复核申请", () => change("appeal", {paper_id: p.id, item_id: item.id, reason: reason.value})));
+        const appeal = button("提交复核申请", () => change("appeal", {paper_id: p.id, item_id: item.id, reason: reason.value}));
+        appeal.setAttribute("aria-label", question + " · " + translate("提交复核申请"));
+        actions(box, appeal);
         result.append(box);
       }
       for (const review of p.reviews) {
@@ -59,7 +86,7 @@ async function examHistory(sid, code, before) {
     actions(result, button(translate(item.subject) + " · " + translate(item.purpose === "node" ? "当前知识点" : "专项") +
       " · " + item.correct + "/" + item.possible,
     async () => examDesk(item.session_id, item.node_code, await api("exam/state", {paper_id: item.id}))));
-    result.append(node("p", item.title + " · " + new Date(item.ended_at).toLocaleString(), "line-note"));
+    result.append(node("p", item.title + " · " + formatAccountTime(item.ended_at), "line-note"));
   }
   if (!history.papers.length) result.append(node("p", "还没有已交卷记录。"));
   if (history.next) actions(result, button("下一页", () => examHistory(sid, code, history.next)));
@@ -69,7 +96,7 @@ async function examHistory(sid, code, before) {
 function examChoices(sid, code, data, change) {
   const clock = node("select");
   for (const [label, value] of [["不限时", "0"], ["10 分钟", "10"], ["20 分钟", "20"]]) {
-    clock.add(new Option(label, value));
+    clock.add(new Option(translate(label), value));
   }
   const clockLabel = node("label", "作答时限");
   clockLabel.append(clock);
@@ -79,7 +106,7 @@ function examChoices(sid, code, data, change) {
     const options = [];
     for (const [purpose, title] of [["node", "当前知识点"], ["specialty", "专项"]]) {
       for (const size of choices[purpose]) {
-        options.push(button(title + " · " + label + " · " + size + " 题",
+        options.push(button(translate(title) + " · " + translate(label) + " · " + size + (studyLocale === "en" ? " questions" : " 题"),
           () => change("prepare", {session_id: sid, node_code: code, track, purpose, size,
             duration_minutes: Number(clock.value)}), purpose === "node"));
       }
@@ -93,9 +120,11 @@ function activeExam(sid, code, data, change, abort) {
   const p = data.paper;
   const workspace = state.workspace;
   const clock = node("p");
+  const announcement = node("p", "", "line-note");
+  announcement.setAttribute("role", "status");
   const feedback = node("p", "已加载服务器草稿", "line-note");
   feedback.setAttribute("role", "status");
-  result.append(clock);
+  result.append(clock, announcement);
   const inputs = p.items.map((item, index) => {
     const prompt = inquiryText(item.prompt, "exercise-prompt");
     prompt.id = "exam-question-" + index;
@@ -175,12 +204,15 @@ function activeExam(sid, code, data, change, abort) {
     const seconds = Math.ceil(remaining() / 1000);
     if (seconds <= 0 || expired) {
       expired = true;
-      clock.textContent = "时间已到。请检查服务器保存的答案后交卷。";
+      labelText(clock, "时间已到。请检查服务器保存的答案后交卷。");
+      labelText(announcement, "时间已到。请检查服务器保存的答案后交卷。");
       lockFields();
     } else {
       clock.textContent = Number.isFinite(seconds) ?
         "剩余 " + Math.floor(seconds / 60) + " 分 " + seconds % 60 + " 秒" :
-        "开始时间 " + new Date(p.started_at).toLocaleString();
+        "开始时间 " + formatAccountTime(p.started_at);
+      const threshold = seconds <= 60 ? "剩余一分钟。" : seconds <= 300 ? "剩余五分钟。" : "";
+      if (threshold && announcement.dataset.studyLabel !== threshold) labelText(announcement, threshold);
       if (p.deadline) setTimeout(tick, 250);
     }
   };

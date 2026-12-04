@@ -3,6 +3,7 @@
 import os
 from pathlib import Path
 
+from errors import ToolError
 from local_inputs import _local_path, input_path
 from storage.schema import MAIN_DDL, TPL_DDL, apply_schema, import_legacy_cards, migrate_main, migrate_tpl, migrate_web_ledger
 from storage.sessions import SessionRecords
@@ -26,13 +27,15 @@ web_quiz web_quiz_retest quiz_prompt_fingerprint quiz_erratum quiz_erratum_histo
 memory_item memory_content recall_event memory_schedule practice_plan practice_cycle
 practice_slot practice_observation practice_cycle_change study_agenda study_preferences exam_paper
 """.split())
+RUNTIME_SCHEMA = "runtime_schema_1"
 
 
 class Store(SessionRecords, PlanRecords, PracticeRecords, AssessmentRecords, EvidenceRecords, TemplateRecords,
             BackupRecords, LessonRecords):
-    def __init__(self, root, *, input_roots=(), schema_cache=None, runtime=False, create=True):
+    def __init__(self, root, *, input_roots=(), schema_cache=None, runtime=False, create=True, prepared_only=False):
         self._schema_cache = schema_cache
         self._runtime = runtime
+        self._prepared_only = prepared_only
         self._mode = "rwc" if create else "rw"
         self.root = Path(root).resolve()
         configured = [part for part in os.environ.get("STUDY_PATH_INPUT_ROOTS", "").split(os.pathsep) if part]
@@ -43,8 +46,9 @@ class Store(SessionRecords, PlanRecords, PracticeRecords, AssessmentRecords, Evi
             self.input_roots.update({requested: canonical, canonical: canonical})
         self.data_dir = self.root / "data"
         self.backup_dir = self.data_dir / "backups"
-        self.data_dir.mkdir(parents=True, exist_ok=True)
-        self.backup_dir.mkdir(parents=True, exist_ok=True)
+        if not prepared_only:
+            self.data_dir.mkdir(parents=True, exist_ok=True)
+            self.backup_dir.mkdir(parents=True, exist_ok=True)
         self.main_path = self.data_dir / "study.db"
         self.tpl_path = self.data_dir / "templates.db"
         self.input_exclusions = (self.backup_dir, self.main_path, self.tpl_path, self.data_dir / "web",
@@ -65,6 +69,19 @@ class Store(SessionRecords, PlanRecords, PracticeRecords, AssessmentRecords, Evi
         return input_path(value, self.input_roots, self.input_exclusions)
 
     def open(self):
+        if self._prepared_only:
+            self.main = connect(self.main_path, mode="rw")
+            self.tpl = connect(self.tpl_path, mode="rw")
+            self._restrict_runtime()
+            if not self.prepared():
+                raise ToolError("E_STORAGE", "工作区需要维护检查才能继续")
+            return self
+        self._maintain_schema()
+        if self._runtime:
+            self._restrict_runtime()
+        return self
+
+    def _maintain_schema(self):
         self.main = connect(self.main_path, mode=self._mode)
         if self._known_schema(self.main_path, self.main):
             import_legacy_cards(self.main)
@@ -83,12 +100,21 @@ class Store(SessionRecords, PlanRecords, PracticeRecords, AssessmentRecords, Evi
             apply_schema(self.tpl, TPL_DDL)
             self._migrate_tpl()
             self._remember_schema(self.tpl_path, self.tpl)
-        if self._runtime:
-            restrict(self.main, STUDY_TABLES)
-            restrict(self.tpl, frozenset({"template", "tpl_review"}))
-            for db in (self.main, self.tpl):
-                query_deadline(db, 15)
-        return self
+        signatures = ":".join(str(db.execute("PRAGMA schema_version").fetchone()[0]) for db in (self.main, self.tpl))
+        with self.main:
+            self.main.execute("INSERT INTO meta VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value "
+                              "WHERE meta.value<>excluded.value", (RUNTIME_SCHEMA, signatures))
+
+    def prepared(self):
+        marker = self.main.execute("SELECT value FROM meta WHERE key=?", (RUNTIME_SCHEMA,)).fetchone()
+        signatures = ":".join(str(db.execute("PRAGMA schema_version").fetchone()[0]) for db in (self.main, self.tpl))
+        return bool(marker and marker[0] == signatures)
+
+    def _restrict_runtime(self):
+        restrict(self.main, STUDY_TABLES)
+        restrict(self.tpl, frozenset({"template", "tpl_review"}))
+        for db in (self.main, self.tpl):
+            query_deadline(db, 15)
 
     @staticmethod
     def _schema_identity(path, connection):

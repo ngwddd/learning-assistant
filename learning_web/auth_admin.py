@@ -139,6 +139,33 @@ class AccountAdmin:
         with self.store.connect() as db:
             return [{key: row[key] for key in PUBLIC_FIELDS.split()} for row in db.execute(USERS + " ORDER BY username_key")]
 
+    def deletion_requests(self):
+        with self.store.connect() as db:
+            return [dict(row) for row in db.execute(
+                "SELECT u.username,d.request_id,d.requested_at,(s.key IS NOT NULL) AS approved "
+                "FROM data_requests d JOIN users u ON u.id=d.user_id "
+                "LEFT JOIN auth_settings s ON s.key='deletion_hold:'||u.id "
+                "ORDER BY d.requested_at,d.request_id")]
+
+    def approve_deletion(self, username, request_id):
+        """Freeze an account after a matching owner request, pending retention review."""
+        key = username_key(username)
+        with self.store.connect(write=True) as db:
+            record = db.execute(
+                "SELECT u.id,d.request_id FROM users u JOIN data_requests d ON d.user_id=u.id WHERE u.username_key=?",
+                (key,)).fetchone()
+            if not record or record["request_id"] != request_id:
+                raise ValueError("Deletion request changed or does not exist")
+            ident = record["id"]
+            held = db.execute("INSERT OR IGNORE INTO auth_settings VALUES (?,?)",
+                              ("deletion_hold:" + ident, request_id)).rowcount
+            if held:
+                db.execute("UPDATE users SET status='disabled',auth_version=auth_version+1,updated_at=? WHERE id=?",
+                           (int(time()), ident))
+                db.execute("DELETE FROM auth_sessions WHERE user_id=?", (ident,))
+                db.execute("DELETE FROM auth_activation WHERE user_id=?", (ident,))
+                self.store.record(db, ident, "delete_approved")
+
     def manage(self, username, action, value=None):
         key = username_key(username)
         encoded = new_password(value, key) if action == "reset-password" else None
@@ -153,10 +180,14 @@ class AccountAdmin:
             if user["status"] != "provisioning":
                 raise ValueError("Only interrupted provisioning can be repaired")
             self.registry.repair(user["workspace_key"])
+        if action == "enable":
+            self.registry.prepare_existing([user["workspace_key"]])
         with self.store.connect(write=True) as db:
             current = db.execute("SELECT * FROM users WHERE id=?", (ident,)).fetchone()
             if current["auth_version"] != user["auth_version"] or current["status"] != user["status"]:
                 raise ValueError("Account changed during the operation")
+            if db.execute("SELECT 1 FROM auth_settings WHERE key=?", ("deletion_hold:" + ident,)).fetchone():
+                raise ValueError("Account is frozen pending privacy retention review")
             status = current["status"]
             if action == "issue-activation":
                 if status != "pending_activation":

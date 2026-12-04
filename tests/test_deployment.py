@@ -59,6 +59,27 @@ class DeploymentTest(TestCase):
         args = {"filename": "grades.csv", "data": b64encode(text.encode("gb18030")).decode("ascii")}
         self.assertEqual(extract(args)["content"], text)
 
+    def test_word_equations_and_layout_are_preserved_or_flagged(self):
+        from learning_services.intake import extract
+
+        document = BytesIO()
+        with ZipFile(document, "w") as archive:
+            archive.writestr("word/document.xml",
+                             '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+                             'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">'
+                             '<w:p><w:r><w:t>Voltage</w:t><w:br/><w:t>Current</w:t><w:tab/></w:r>'
+                             '<m:oMath><m:f><m:num><m:r><m:t>V</m:t></m:r></m:num>'
+                             '<m:den><m:r><m:t>R</m:t></m:r></m:den></m:f></m:oMath>'
+                             '<m:oMath><m:m /></m:oMath></w:p>'
+                             '<w:tbl><w:tr><w:tc><w:tcPr><w:vMerge w:val="restart"/></w:tcPr>'
+                             '<w:p><w:r><w:t>Group A</w:t></w:r></w:p></w:tc></w:tr>'
+                             '<w:tr><w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p/></w:tc></w:tr></w:tbl></w:document>')
+        args = {"filename": "equations.docx", "data": b64encode(document.getvalue()).decode("ascii")}
+        result = extract(args)
+        self.assertIn("Voltage\nCurrent\t(V)/(R)", result["content"])
+        self.assertIn("（同上：Group A）", result["content"])
+        self.assertEqual(result["warnings"], ["word_formula_partial"])
+
     @skipUnless(shutil.which("pdftotext"), "requires the deployed Poppler extractor")
     def test_pdf_text_and_empty_page(self):
         def pdf(text):

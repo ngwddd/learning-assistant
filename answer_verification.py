@@ -9,10 +9,18 @@ from errors import ToolError
 
 _NUMBER = re.compile(r"[+-]?(?:[0-9]{1,30}(?:\.[0-9]{1,20})?|\.[0-9]{1,20})(?:[eE]([+-]?[0-9]{1,3}))?\Z")
 _SCI_NOTATION = re.compile(r"([+-]?[0-9.]+)\s*[×·]\s*10\s*\^\s*([+-]?[0-9]+)\Z")
+_SUPERSCRIPT = str.maketrans("⁺⁻⁰¹²³⁴⁵⁶⁷⁸⁹", "+-0123456789")
+
+
+def _numeric_text(text):
+    # NFKC alone would turn 10³ into 103 and lose the exponent boundary.
+    text = re.sub(r"([×·]\s*10)([⁺⁻]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+)(?![⁰¹²³⁴⁵⁶⁷⁸⁹\d])",
+                  lambda match: match[1] + "^" + match[2].translate(_SUPERSCRIPT), text)
+    return normalize("NFKC", text).strip().replace("−", "-")
 
 
 def _number(text):
-    text = normalize("NFKC", text).strip().replace("−", "-")
+    text = _numeric_text(text)
     if notation := _SCI_NOTATION.fullmatch(text):
         text = notation[1] + "e" + notation[2]
     match = _NUMBER.fullmatch(text)
@@ -38,7 +46,7 @@ def check_answer(rule, answer):
         return "undecidable", "缺少原始作答，无法使用预设答案键核对"
     if rule["type"] == "numeric":
         unit = rule.get("unit")
-        numeric = normalize("NFKC", answer).strip()
+        numeric = _numeric_text(answer)
         if unit:
             normalized_unit = normalize("NFKC", unit).replace("·", "*")
             entered = numeric.replace("·", "*")

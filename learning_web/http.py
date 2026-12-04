@@ -115,6 +115,7 @@ _ASSETS = {"/": ("index.html", "text/html"), "/app.css": ("app.css", "text/css")
            "/course-flow.js": ("course-flow.js", "text/javascript"),
            "/course-tools.js": ("course-tools.js", "text/javascript"),
            "/studio.js": ("studio.js", "text/javascript"), "/study-ui.js": ("study-ui.js", "text/javascript"), "/app.js": ("app.js", "text/javascript"), "/requests.js": ("requests.js", "text/javascript"),
+           "/draft-cache.js": ("draft-cache.js", "text/javascript"),
            "/phase4.js": ("phase4.js", "text/javascript"), "/phase5.js": ("phase5.js", "text/javascript")}
 
 
@@ -595,6 +596,7 @@ def main(argv=None):
             open_deployed_auth(database, registry, migrate=os.environ.get("STUDY_AUTH_IMPORT_LEGACY") == "1")
             auth = AuthService(database, idle=int(os.environ.get("STUDY_AUTH_IDLE_SECONDS", 7200)),
                                lifetime=int(os.environ.get("STUDY_AUTH_MAX_AGE_SECONDS", 43200)))
+            registry.prepare_existing(auth.workspaces())
         clients = {} if auth else json.loads(os.environ.get("STUDY_WEB_CLIENTS", "{}"))
         password_hashes = {} if auth else json.loads(os.environ.get("STUDY_WEB_PASSWORDS", "{}"))
         adapter = DeepSeekResponses if args.provider == "deepseek" else OpenAIResponses

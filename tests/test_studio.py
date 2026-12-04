@@ -223,3 +223,20 @@ class StudioTest(TestCase):
             after = expect(call, "exam/state", identity)["paper"]
             self.assertEqual(after["score"]["possible"], 0)
             self.assertEqual({r["approved_by"] for r in after["reviews"]}, {"fixture"})
+
+    def test_history_applies_retirement_before_paper_is_reopened(self):
+        with TemporaryDirectory() as root, running(root, WebModel()) as call:
+            scope, _ = create(call)
+            prepared = expect(call, "exam/prepare", {**scope, "node_code": "n01", "track": "math"})["paper"]
+            identity = {"paper_id": prepared["id"]}
+            active = expect(call, "exam/start", identity)["paper"]
+            expect(call, "exam/submit", {**identity, "revision": active["revision"],
+                                         "answers": [], "confirm_blank": True})
+            with closing(Store(Path(root) / "alpha")) as st, st.operation():
+                item = exam_records.paper(st.main, prepared["id"])["items"][0]
+            key = item["fingerprint"], item["revision"]
+            decision = {"fingerprint": key[0], "revision": key[1], "approved_by": "fixture",
+                        "policy_version": "test.2", "effective_at": "2025-01-01T00:00:00+00:00", "reason": "退役"}
+            with patch("learning_services.exam_bank.retirement_log", return_value={key: decision}):
+                self.assertEqual(expect(call, "exam/history", {})["papers"][0]["possible"], 2)
+                self.assertEqual(expect(call, "exam/state", identity)["paper"]["score"]["possible"], 2)
