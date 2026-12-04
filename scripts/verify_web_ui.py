@@ -168,7 +168,8 @@ def verify_draft_flow(browser):
                                                    {"alpha": "a" * 40}, provider=model) as server:
         thread = Thread(target=server.serve_forever, kwargs={"poll_interval": .02})
         thread.start()
-        page = browser.new_page()
+        context = browser.new_context()
+        page = context.new_page()
         try:
             page.add_init_script("sessionStorage.setItem('study-access', 'a'.repeat(40))")
             page.goto(f"http://127.0.0.1:{server.server_port}/")
@@ -225,7 +226,22 @@ def verify_draft_flow(browser):
             page.locator("#recent .history-row").filter(has_text="导线的磁力").locator("button").first.click()
             page.get_by_text("复习与资料", exact=True).click()
             page.get_by_role("button", name="开始 3 题自测").click()
-            for i in range(3):
+            expect(page.locator(".quiz-options button")).to_have_count(4)
+            first = page.context.new_page()
+            try:
+                first.add_init_script("sessionStorage.setItem('study-access', 'a'.repeat(40))")
+                first.goto(f"http://127.0.0.1:{server.server_port}/")
+                first.wait_for_function("Boolean(state.sessionKey)")
+                ident = page.evaluate("tabStorage.getItem(state.sessionKey + ':quiz')")
+                first.evaluate("(id) => api('quiz/submit', {id, index: 0, option: 0})", ident)
+                other_choice = page.locator(".quiz-options button").nth(1).inner_text()
+                page.locator(".quiz-options button").nth(1).press("Enter")
+                expect(page.get_by_text("其他页面已提交。你的这次选择未记录 · " + other_choice, exact=True)).to_be_visible()
+                expect(page.get_by_text("服务器已记录的选项", exact=False)).to_be_visible()
+                page.get_by_role("button", name="下一题", exact=True).click()
+            finally:
+                first.close()
+            for i in range(1, 3):
                 page.locator(".quiz-options button").first.press("Enter")
                 expect(page.locator(".quiz-page h3")).to_be_focused()
                 page.get_by_role("button", name="下一题" if i < 2 else "查看结果").click()
@@ -296,7 +312,7 @@ def verify_draft_flow(browser):
 
 
         finally:
-            page.close()
+            context.close()
             server.shutdown()
             thread.join()
     print("Browser draft retry, resume, cancel and publication passed.", flush=True)
@@ -439,7 +455,9 @@ def verify_account_ui(browser):
               return [answer.textContent, [...answer.querySelectorAll('td')].map(cell => cell.textContent)];
             }""")
             assert "修订版 3），请计算：16、24。" in content[0]
-            assert content[1] == ["A | B", "literal", "C", "valid"]
+            assert content[1][:2] == ["A | B", "literal"]
+            assert "bad | too | many" in content[1][2]
+            assert content[1][3:] == ["C", "valid"]
             timetables = page.evaluate("""() => {
               const profile = state.profile;
               try {

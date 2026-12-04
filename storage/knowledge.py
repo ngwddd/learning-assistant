@@ -117,6 +117,8 @@ def save_material(db, args):
     ident = args.get("id")
     digest = content_digest(args["content"])
     extraction = args.get("extraction")
+    if extraction is not None and "warnings" in extraction:
+        extraction = {**extraction, "warnings": sorted(set(extraction["warnings"]))}
     if ident:
         row = db.execute("SELECT m.revision,m.archived,m.title,c.content FROM learner_material m "
                          "JOIN learner_material_content c ON c.material_id=m.id AND c.revision=m.revision "
@@ -128,6 +130,10 @@ def save_material(db, args):
         old_scope = read_material_scope(db, ident, row["revision"])
         if extraction is None:
             extraction = old_scope
+        elif old_scope:
+            warnings = sorted(set(old_scope.get("warnings", [])) | set(extraction.get("warnings", [])))
+            extraction = {**old_scope, **extraction, "truncated": extraction["truncated"] or old_scope["truncated"],
+                          **({"warnings": warnings} if warnings else {})}
         if (row["title"], row["content"]) == (args["title"], args["content"]) and extraction == old_scope:
             return {"id": ident, "revision": row["revision"], "digest": digest}
         revision = row["revision"] + 1
@@ -140,6 +146,8 @@ def save_material(db, args):
     if extraction is not None:
         db.execute("INSERT INTO learner_material_scope VALUES (?,?,?,?)",
                    (ident, revision, int(extraction["truncated"]), extraction.get("page_limit")))
+        db.executemany("INSERT INTO learner_material_warning VALUES (?,?,?)",
+                       ((ident, revision, warning) for warning in extraction.get("warnings", ())))
     return {"id": ident, "revision": revision, "digest": digest}
 
 def library(db, include_archived=False, before_id=None):
@@ -171,7 +179,11 @@ def read_material_scope(db, ident, revision):
     row = db.execute("SELECT truncated,page_limit FROM learner_material_scope WHERE material_id=? AND revision=?",
                      (ident, revision)).fetchone()
     if row:
-        return {"truncated": bool(row[0]), **({"page_limit": row[1]} if row[1] else {})}
+        warnings = [entry[0] for entry in db.execute(
+            "SELECT warning FROM learner_material_warning WHERE material_id=? AND revision=? ORDER BY warning",
+            (ident, revision))]
+        return {"truncated": bool(row[0]), **({"page_limit": row[1]} if row[1] else {}),
+                **({"warnings": warnings} if warnings else {})}
 
 def material_versions(db, ident):
     read_material(db, ident)

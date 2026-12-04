@@ -434,7 +434,7 @@ def _pending_answer(store, sid, tid, attempt_id):
 
 def error_response(error):
     code = (error.code if isinstance(error, ToolError) else "E_SCHEMA")
-    status = {"E_NOTFOUND": 404, "E_CONFLICT": 409, "E_MODEL_BUSY": 409, "E_EXERCISE_ALIGNMENT": 422, "E_LEGACY_RECEIPT": 409, "E_MODEL_RATE": 429, "E_MODEL_BUDGET": 429,
+    status = {"E_NOTFOUND": 404, "E_CONFLICT": 409, "E_RECALL_UNAVAILABLE": 409, "E_MODEL_BUSY": 409, "E_EXERCISE_ALIGNMENT": 422, "E_LEGACY_RECEIPT": 409, "E_MODEL_RATE": 429, "E_MODEL_BUDGET": 429,
               "E_MODEL_TIMEOUT": 504, "E_MODEL_CONFIG": 503, "E_MODEL_AUTH": 503, "E_MODEL_QUOTA": 503,
               "E_MODEL_OUTPUT": 502, "E_MODEL_UPSTREAM": 502}.get(code, 400)
     return status, {"ok": False, "code": code, "message": error.message if isinstance(error, ToolError) else str(error),

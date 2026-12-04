@@ -58,16 +58,24 @@ def _word_run(element, warnings, depth=0):
     if element.tag == _WORD + "sym":
         warnings.add("word_symbol_omitted")
         return "〔符号见 Word 原件〕"
+    if element.tag in (_WORD + "fldSimple", _WORD + "instrText"):
+        field = element.get(_WORD + "instr", "") if element.tag.endswith("fldSimple") else element.text or ""
+        if "HYPERLINK" in field.upper():
+            warnings.add("word_links_omitted")
+            label = "".join(_word_run(child, warnings, depth + 1) for child in element)
+            return label + "〔链接见 Word 原件〕"
+    if element.tag == _WORD + "txbxContent":
+        warnings.add("word_text_box")
+        parts = (_word_run(part, warnings, depth + 1).strip() for part in element if part.tag == _WORD + "p")
+        return "\n〔Word 文本框〕 " + " / ".join(filter(None, parts)) + "\n"
     if element.tag == _WORD + "hyperlink" and element.attrib:
         warnings.add("word_links_omitted")
         return "".join(_word_run(child, warnings, depth + 1) for child in element) + "〔链接见 Word 原件〕"
     if element.tag == _WORD + "r":
         properties = element.find(_WORD + "rPr")
         if properties is not None:
-            strike = properties.find(_WORD + "strike")
-            if strike is None:
-                strike = properties.find(_WORD + "dstrike")
-            if strike is not None and strike.get(_WORD + "val") not in ("0", "false", "off"):
+            formats = _run_properties(properties)
+            if _on(formats, "strike") or _on(formats, "dstrike"):
                 value = "".join(_word_run(child, warnings, depth + 1) for child in element if child is not properties)
                 return "〔划掉：" + value + "〕" if value else ""
         vertical = element.find(_WORD + "rPr/" + _WORD + "vertAlign")
@@ -164,36 +172,85 @@ def _word_blocks(parent, warnings, table_depth=0, *, row=0, column=0, wrapper_de
                                         wrapper_depth=wrapper_depth + 1)
 
 
-def _hidden_word_styles(styles):
+_WORD_RUN_PROPERTIES = tuple(_WORD + name for name in ("vanish", "strike", "dstrike", "vertAlign"))
+_OFF = {"0", "false", "off"}
+
+
+def _run_properties(element):
+    if element is None:
+        return {}
+    return {child.tag: child.get(_WORD + "val") for child in element if child.tag in _WORD_RUN_PROPERTIES}
+
+
+def _on(properties, name):
+    tag = _WORD + name
+    return tag in properties and properties[tag] not in _OFF
+
+
+def _style_reference(properties, name):
+    style = properties.find(_WORD + name) if properties is not None else None
+    return style.get(_WORD + "val") if style is not None else None
+
+
+def _style_properties(styles, warnings):
     if styles is None:
-        return set()
-    hidden = {entry.get(_WORD + "styleId") for entry in styles.findall(_WORD + "style")
-              if any(flag.get(_WORD + "val") not in ("0", "false", "off")
-                     for flag in entry.iter(_WORD + "vanish"))}
-    remaining = {entry.get(_WORD + "styleId"): base.get(_WORD + "val")
-                 for entry in styles.findall(_WORD + "style")
-                 if (base := entry.find(_WORD + "basedOn")) is not None}
-    while inherited := {name for name, base in remaining.items() if base in hidden and name not in hidden}:
-        hidden.update(inherited)
-    if any(flag.get(_WORD + "val") not in ("0", "false", "off")
-           for default in styles.findall(_WORD + "docDefaults") for flag in default.iter(_WORD + "vanish")):
-        raise ValueError("Word document hides text by default")
-    hidden.discard(None)
-    return hidden
+        return {}, {}, {}
+    default = styles.find(_WORD + "docDefaults/" + _WORD + "rPrDefault/" + _WORD + "rPr")
+    entries = {entry.get(_WORD + "styleId"): entry for entry in styles.findall(_WORD + "style")}
+    defaults = {entry.get(_WORD + "type"): ident for ident, entry in entries.items()
+                if entry.get(_WORD + "default") in ("1", "true", "on")}
+    resolved = {}
+    for ident in entries:
+        chain, visited, current = [], set(), ident
+        while current in entries and current not in resolved:
+            if current in visited or len(chain) >= 48:
+                raise ValueError("Word style inheritance exceeds extraction limit")
+            visited.add(current)
+            entry = entries[current]
+            conditional = entry.findall(_WORD + "tblStylePr")
+            if any(_on(_run_properties(item.find(_WORD + "rPr")), "vanish") for item in conditional):
+                raise ValueError("Word table uses conditional hidden text")
+            if any(_run_properties(item.find(_WORD + "rPr")) for item in conditional):
+                warnings.add("word_style_partial")
+            chain.append((current, _run_properties(entry.find(_WORD + "rPr"))))
+            current = _style_reference(entry, "basedOn")
+        inherited = resolved.get(current, {})
+        for key, properties in reversed(chain):
+            inherited = {**inherited, **properties}
+            resolved[key] = inherited
+    return _run_properties(default), defaults, resolved
 
 
-def _remove_hidden_word_runs(body, styles, warnings):
-    for parent in body.iter():
+def _materialize_word_styles(body, styles, warnings):
+    base, defaults, indexed = _style_properties(styles, warnings)
+    stack = [(body, base)]
+    while stack:
+        parent, inherited = stack.pop()
         for child in list(parent):
-            styles_in_use = [style.get(_WORD + "val") for name in ("pPr/pStyle", "rPr/rStyle", "tblPr/tblStyle")
-                             if (style := child.find("/".join(_WORD + part for part in name.split("/")))) is not None]
-            flags = [flag for path in ("rPr", "pPr/rPr")
-                     if (properties := child.find("/".join(_WORD + part for part in path.split("/")))) is not None
-                     for flag in properties.findall(_WORD + "vanish")]
-            if any(style in styles for style in styles_in_use) or any(
-                    flag.get(_WORD + "val") not in ("0", "false", "off") for flag in flags):
-                parent.remove(child)
-                warnings.add("word_hidden_omitted")
+            if child.tag == _WORD + "r":
+                properties = child.find(_WORD + "rPr")
+                style = _style_reference(properties, "rStyle") or defaults.get("character")
+                effective = {**inherited, **indexed.get(style, {}), **_run_properties(properties)}
+                if _on(effective, "vanish"):
+                    parent.remove(child)
+                    warnings.add("word_hidden_omitted")
+                    continue
+                if effective:
+                    if properties is None:
+                        properties = ElementTree.SubElement(child, _WORD + "rPr")
+                    for tag, value in effective.items():
+                        existing = properties.find(tag)
+                        if existing is None:
+                            existing = ElementTree.SubElement(properties, tag)
+                        if value is not None:
+                            existing.set(_WORD + "val", value)
+            elif child.tag in (_WORD + "p", _WORD + "tbl"):
+                role, name = ("paragraph", "p") if child.tag == _WORD + "p" else ("table", "tbl")
+                properties = child.find(_WORD + name + "Pr")
+                style = _style_reference(properties, name + "Style") or defaults.get(role)
+                stack.append((child, {**inherited, **indexed.get(style, {})}))
+            else:
+                stack.append((child, inherited))
 
 
 def _word_xml(raw):
@@ -219,7 +276,7 @@ def _word_text(data):
     if body is None:
         body = root
     warnings = {"word_header_footer"} if headers_present else set()
-    _remove_hidden_word_runs(body, _hidden_word_styles(styles), warnings)
+    _materialize_word_styles(body, styles, warnings)
     lines = list(_word_blocks(body, warnings))
     return "\n".join(lines), sorted(warnings)
 

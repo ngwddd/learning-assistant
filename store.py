@@ -22,13 +22,13 @@ from storage.security_gateway import connect, query_deadline, restrict
 STUDY_TABLES = frozenset("""
 meta session goal term note node edge path gate task attempt review eval
 dig artifact research manual_pass manual_pass_by_path knowledge_note memory_contact knowledge_course
-learner_preference learner_material learner_material_content learner_material_scope course_diagnostic
+learner_preference learner_material learner_material_content learner_material_scope learner_material_warning course_diagnostic
 web_receipt web_draft web_memory web_inquiry_languages web_hidden_course
 web_quiz web_quiz_retest quiz_prompt_fingerprint quiz_erratum quiz_erratum_history web_model_run
 memory_item memory_content recall_event memory_schedule practice_plan practice_cycle
 practice_slot practice_observation practice_cycle_change study_agenda study_preferences exam_paper
 """.split())
-RUNTIME_SCHEMA = "runtime_schema_1"
+RUNTIME_SCHEMA = "runtime_schema_2"
 
 
 class Store(SessionRecords, PlanRecords, PracticeRecords, AssessmentRecords, EvidenceRecords, TemplateRecords,

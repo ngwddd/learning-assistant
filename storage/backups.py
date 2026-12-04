@@ -9,6 +9,7 @@ import uuid
 from contextlib import closing
 from tempfile import TemporaryDirectory
 from storage.archive_validation import EVIDENCE_EVENTS, check_exam_records, check_learning_event, check_model_ledger, check_review_quizzes, check_task_objectives
+from learning_contracts.library import EXTRACTION_WARNINGS
 from storage.common import content_digest
 from storage.schema import MAIN_DDL, TPL_DDL, WEB_MIGRATION, migrate_main, migrate_tpl
 from pathlib import Path
@@ -158,7 +159,7 @@ def validate_workspace_snapshot(conn, scope):
         if scope == "main":
             required -= {"web_hidden_course", "web_quiz", "web_quiz_retest", "quiz_erratum",
                          "quiz_erratum_history", "web_inquiry_languages", "learner_material_scope",
-                         "quiz_prompt_fingerprint"} - _tables(conn)
+                         "quiz_prompt_fingerprint", "learner_material_warning"} - _tables(conn)
         _check_database(conn, required, reference)
 
 def _has_material_revision(conn, ident, revision, digest):
@@ -167,6 +168,10 @@ def _has_material_revision(conn, ident, revision, digest):
 
 
 def _check_knowledge_references(conn):
+    if "learner_material_warning" in _tables(conn):
+        for (warning,) in conn.execute("SELECT DISTINCT warning FROM learner_material_warning"):
+            if warning not in EXTRACTION_WARNINGS:
+                raise ValueError("快照中的资料包含无法识别的提取提示")
     for ident, revision, content, digest in conn.execute(
             "SELECT material_id,revision,content,digest FROM learner_material_content"):
         if digest != content_digest(content):

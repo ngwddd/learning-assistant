@@ -52,10 +52,10 @@ function cardLines(text, defaultKind = "front_back") {
     if (!front || !back || columns.length > 5) {
       throw new Error(translate("第 {N} 行需要用 Tab 分隔问题和答案。").replace("{N}", index + 1));
     }
-    const names = {"常规": "front_back", "双向": "bidirectional", "开放回忆": "open",
-      "严格": "strict", front_back: "front_back", bidirectional: "bidirectional", open: "open", strict: "strict"};
+    const names = {"常规": "front_back", "双向": "bidirectional", "开放回忆": "open", "填空": "cloze",
+      "严格": "strict", front_back: "front_back", bidirectional: "bidirectional", open: "open", cloze: "cloze", strict: "strict"};
     if (kind && !Object.hasOwn(names, kind)) {
-      throw new Error(translate("第 {N} 行的类型须为常规、双向、开放回忆或严格。").replace("{N}", index + 1));
+      throw new Error(translate("第 {N} 行的类型须为常规、填空、双向、开放回忆或严格。").replace("{N}", index + 1));
     }
     return [{front, back, kind: kind ? names[kind] : defaultKind, tag, hint}];
   });
@@ -73,6 +73,11 @@ async function memoryDesk(seed = "", anchor = {}, batch) {
     field.dataset.studyPlaceholder = "每行：问题 [Tab] 答案 [Tab] 类型 [Tab] 分组 [Tab] 提示";
     field.placeholder = translate(field.dataset.studyPlaceholder);}, "textarea");
   const matching = selection("默认答案匹配", panel, [["front_back", "常规"], ["strict", "区分大小写和符号（标识符、公式）"]]);
+  const anchorId = [anchor.session_id, anchor.node_code, anchor.material_id, anchor.material_revision].filter(Boolean).join(":");
+  const clearImport = !seed || anchorId
+    ? practiceDraft("card-import:" + anchorId, {title, material, count, confirmation, matching})
+    : () => {};
+  panel.append(node("p", "录入草稿随当前标签页的隐私设置保留。", "line-note"));
   const candidates = node("section");
   panel.append(candidates);
   actions(panel, button("从资料提取候选卡", async () => {
@@ -82,6 +87,7 @@ async function memoryDesk(seed = "", anchor = {}, batch) {
     candidates.replaceChildren(node("h3", "候选记忆卡"), inquiryText(lines));
     const apply = append => {
       confirmation.value = append ? [confirmation.value, lines].filter(Boolean).join("\n") : lines;
+      confirmation.dispatchEvent(new Event("input", {bubbles: true}));
       candidates.replaceChildren();
     };
     actions(candidates, button("追加候选", () => apply(true)), button("替换现有编辑", () => {
@@ -96,6 +102,7 @@ async function memoryDesk(seed = "", anchor = {}, batch) {
           "\n" + translate("等值卡片序号") + " · " + links)) return;
     }
     const pack = await api("memory/import", {...anchor, material_label: title.value.trim(), title: title.value.trim(), cards});
+    clearImport();
     await memoryDesk("", anchor, pack.batch);
     labelText(status, translate("有效记忆卡") + " · " + pack.imported + "/" + cards.length);
   }, true));
@@ -103,7 +110,7 @@ async function memoryDesk(seed = "", anchor = {}, batch) {
   const recall = section("主动回忆");
   if (savedRound()) actions(recall, button("继续本轮回忆", resumeRecall));
   const deck = selection("学习范围", recall, [["", "全部记忆项"],
-    ...Array.from(new Map(items.items.map(card => [card.batch, card.title])))]);
+    ...Array.from(new Map(items.items.map(card => [card.batch, card.title + " · " + card.batch.slice(-6)])))]);
   deck.value = current || "";
   deck.addEventListener("change", () => {current = deck.value || undefined;});
   const maxCards = input("本轮项目上限", recall, field => {field.type = "number"; field.min = "1"; field.max = "200"; field.value = "50";});
@@ -133,7 +140,8 @@ async function memoryDesk(seed = "", anchor = {}, batch) {
       list.append(entry);
       continue;
     }
-    if (card.source.session_id) actions(entry, button("返回来源学习节点", () => openCourse(card.source.session_id)));
+    if (card.source.session_id) actions(entry, button("返回来源学习节点", () => card.source.node_code ? nodeActivity(card.source.session_id, card.source.node_code, card.source.path_id)
+      : openCourse(card.source.session_id)));
     if (card.source.knowledge_id) actions(entry, button("查看原始知识", () => knowledgeDetail(card.source.knowledge_id)));
     if (card.source.material_id) actions(entry, button("查看原始资料", async () => materialEditor(
       await api("library/open", {id: card.source.material_id, revision: card.source.material_revision}))));
@@ -296,7 +304,7 @@ async function recallCard(queue, mode, batch, saved) {
     started = await api("memory/start", {id: card.key || card.id, direction: card.direction,
       mode, timezone_offset: offset()}, undefined, key + "-start");
   } catch (error) {
-    if (error.code === "E_CONFLICT" || error.code === "E_NOTFOUND") return skipUnavailable();
+    if (error.code === "E_RECALL_UNAVAILABLE") return skipUnavailable();
     throw error;
   }
   if (started.status === "pending_review") return skipUnavailable();
@@ -323,7 +331,7 @@ async function recallCard(queue, mode, batch, saved) {
     try {
       data = await api("memory/recall", {...event, action, answer: answer.value}, undefined, key + "-" + action);
     } catch (error) {
-      if (error.code === "E_CONFLICT" || error.code === "E_NOTFOUND") return skipUnavailable();
+      if (error.code === "E_RECALL_UNAVAILABLE") return skipUnavailable();
       throw error;
     }
     round.results.push(data.verdict);
@@ -332,7 +340,7 @@ async function recallCard(queue, mode, batch, saved) {
     round.answer = "";
     persistRound(round);
     answer.readOnly = true;
-    feedback.textContent = translate(explanation[data.verdict]) + (data.answer ? " · " + translate("参考答案") + " " + data.answer : "");
+    feedback.textContent = translate(data.recent_answer_exposure ? "近期已查看答案，本次不计独立回忆" : explanation[data.verdict]) + (data.answer ? " · " + translate("参考答案") + " " + data.answer : "");
     toolbar.replaceChildren();
     actions(toolbar, button("继续", next, true), button("结束本轮", finish));
     const source = data.supplemental_learning;
@@ -354,7 +362,7 @@ function planEditor(host, send, options = [], context, scopeId, initialFields = 
   const goal = input("周期目标或调整说明", host);
   const firstDay = input("首个任务日期", host, field => {field.type = "date";});
   const lines = input("每天的实践任务（每行一项）", host, field => {field.rows = 4;}, "textarea");
-  const minutes = input("每项预计分钟", host, field => {field.type = "number"; field.min = "1"; field.value = "15";});
+  const minutes = input("每项预计分钟", host, field => {field.type = "number"; field.min = "1"; field.max = "1440"; field.value = "15";});
   const rest = input("休息与停止条件", host, field => {field.value = translate("根据实际状态安排休息，必要时取消");});
   const addedFrom = document.createElement("input");
   addedFrom.type = "hidden";
@@ -383,14 +391,21 @@ function planEditor(host, send, options = [], context, scopeId, initialFields = 
     const list = node("ol");
     for (const title of draft.tasks) list.append(node("li", translate(title)));
     preview.append(list);
-    actions(preview, button("采用候选待办", () => {
+    if (draft.origin === "observation_template") {
+      preview.append(node("p", "这些是通用观察建议。采用前请核对是否符合你的目标。", "line-note"));
+    }
+    const apply = append => {
       if (stale()) return;
-      lines.value = draft.tasks.map(translate).join("\n");
+      const generated = draft.tasks.map(translate).join("\n");
+      if (!append && lines.value.trim() && !confirm(translate("用候选待办替换当前手写内容？"))) return;
+      lines.value = append ? [lines.value.trimEnd(), generated].filter(Boolean).join("\n") : generated;
       addedFrom.value = basis;
       lines.dispatchEvent(new Event("input", {bubbles:true}));
       preview.replaceChildren();
       lines.focus();
-    }), button("取消", () => preview.replaceChildren()));
+    };
+    actions(preview, button("追加候选待办", () => apply(true)), button("采用候选待办", () => apply(false)),
+      button("取消", () => preview.replaceChildren()));
   }));
   host.append(preview);
   const replacement = options.map(task => [task, input("替换「" + task.title + "」", host, field => {field.type = "checkbox";})]);
@@ -398,9 +413,9 @@ function planEditor(host, send, options = [], context, scopeId, initialFields = 
     if (addedFrom.value && addedFrom.value !== signature() &&
         !confirm(translate("目标已变更。仍要保留之前采用的候选待办？"))) return;
     if (!goal.value.trim()) { goal.focus(); throw new Error("请填写周期目标"); }
-    if (!Number.isInteger(Number(minutes.value)) || Number(minutes.value) < 1) {
+    if (!minutes.value || !minutes.checkValidity()) {
       minutes.focus();
-      throw new Error(translate("每项预计时间须为至少 1 分钟的整数。"));
+      throw new Error(translate("每项预计时间须为 1 到 1440 分钟的整数。"));
     }
     if (!lines.value.trim()) { lines.focus(); throw new Error("请填写至少一项实践任务"); }
     if (!firstDay.value) throw new Error("请选择首个任务日期");
@@ -487,10 +502,17 @@ async function practiceDesk(anchor = {}, focus = "") {
           const conditions = input("当天条件", detail);
           const output = input("实际表现（没有量测可留空）", detail);
           const fatigue = input("主观疲劳 0–10", detail, field => {field.type = "number"; field.min = "0"; field.max = "10";});
-          const clearDraft = practiceDraft(task.id, {activity, time, recovery, conditions, output, fatigue});
+          const day = input("实际日期（留空则记录现在）", detail, field => {field.type = "date";});
+          const clock = input("实际时间", detail, field => {field.type = "time"; field.value = "12:00";});
+          const clearDraft = practiceDraft(task.id, {activity, time, recovery, conditions, output, fatigue, day, clock});
           for (const [outcome, label] of [["completed", "记录实际完成"], ["missed", "记录未完成"]]) {
             actions(detail, button(label, async () => {
+              if (outcome === "missed" && Date.parse(task.due_at) > Date.now()) {
+                throw new Error(translate("计划时间未到，不能记为未完成。"));
+              }
+              if (outcome === "missed" && !confirm(translate("将这项实践记为未完成？"))) return;
               const entry = {task_id: task.id, outcome};
+              if (day.value) entry.occurred_at = accountWallTime(day.value, clock.value, 0, true).toISOString();
               for (const [key, field] of [["activity", activity], ["recovery", recovery], ["performance", output], ["conditions", conditions]]) {
                 if (field.value.trim()) entry[key] = field.value.trim();
               }
@@ -548,7 +570,7 @@ async function todayDesk() {
     if (!minutes.value || !cards.value || !minutes.checkValidity() || !cards.checkValidity()) {
       throw new Error(translate("请在标示范围内填写整数预算。"));
     }
-    await api("agenda/preferences", {minutes: Number(minutes.value), new_cards: Number(cards.value)});
+    await api("agenda/preferences", {minutes: Number(minutes.value), new_cards: Number(cards.value), today_only: true, ...zone()});
     await todayDesk();
   }));
   controls.append(node("p", "已用约 " + data.spent_minutes + " 分钟 · 未来 7 天预计到期记忆项 " + data.memory_due_within_7_days,

@@ -8,7 +8,7 @@ import unicodedata
 from uuid import uuid4
 
 from storage.memory import (_read, aligned_recall_rows, complete_course_deck, due_candidates, item_revisions,
-                            pending_review, pending_recall, record_course_contact, schedule, supersede, supersede_open_recall)
+                            pending_review, pending_recall, recent_reveal, record_course_contact, schedule, supersede, supersede_open_recall)
 from problem_identity import objective_digest
 from teaching_policy import term_key
 from learning_contracts.vocabulary import KINDS
@@ -22,6 +22,7 @@ from .disposition import is_blocked
 
 INTERVAL_DAYS = (1, 3, 7, 14, 30, 60)
 ALGORITHM = "interval-v1"
+RECENT_REVEAL_WINDOW = timedelta(minutes=15)
 
 
 def now():
@@ -384,7 +385,7 @@ def due(db, current, *, include_disposition=False):
 def start(db, ident, direction, mode, timezone_offset):
     item = _read(db, ident)
     if item["state"] not in ("quick", "active") or direction not in directions(item):
-        raise ToolError("E_CONFLICT", "当前记忆项不可回忆")
+        raise ToolError("E_RECALL_UNAVAILABLE", "当前记忆项不可回忆")
     current = now()
     slug = (ident, item["revision"], direction)
     pending = db.execute("SELECT id FROM recall_event WHERE item_id=? AND revision=? AND direction=? "
@@ -398,7 +399,7 @@ def start(db, ident, direction, mode, timezone_offset):
         if (item["state"] != "active" or (item["hold_until"] and item["hold_until"] <= stamp(current))
                 or (item["snooze_until"] and item["snooze_until"] > stamp(current))
                 or (timing and timing["due_at"] > stamp(current))):
-            raise ToolError("E_CONFLICT", "记忆项还未到期或已停止")
+            raise ToolError("E_RECALL_UNAVAILABLE", "记忆项还未到期或已停止")
         introduced = int(timing is None)
     previous = db.execute("SELECT id,assistance,mode FROM recall_event WHERE item_id=? AND revision=? AND direction=? "
                           "AND status='open' ORDER BY rowid LIMIT 1", slug).fetchone()
@@ -424,13 +425,20 @@ def require_available(db, item, direction, current):
         raise ToolError("E_CONFLICT", "这项回忆已暂停或延后")
 
 
+def lately_revealed(db, item):
+    current = now()
+    return recent_reveal(db, item, stamp(current - RECENT_REVEAL_WINDOW), stamp(current))
+
+
 def evidence(db, ident, action, args):
     event = db.execute("SELECT * FROM recall_event WHERE id=?", (ident,)).fetchone()
     if not event:
         raise ToolError("E_NOTFOUND", "回忆记录不存在")
     item = _read(db, event["item_id"])
-    if event["status"] != "open" or item["revision"] != event["revision"] or item["state"] not in ("quick", "active"):
-        raise ToolError("E_CONFLICT", "回忆已经提交或记忆项已更新")
+    if item["revision"] != event["revision"] or item["state"] not in ("quick", "active"):
+        raise ToolError("E_RECALL_UNAVAILABLE", "记忆项已更新或不可回忆")
+    if event["status"] != "open":
+        raise ToolError("E_CONFLICT", "回忆已经提交或轮次已有更新")
     require_available(db, item, event["direction"], now())
     if db.execute("SELECT 1 FROM recall_event WHERE item_id=? AND revision=? AND direction=? AND verdict='pending'",
                   (item["id"], item["revision"], event["direction"])).fetchone():
@@ -445,17 +453,19 @@ def evidence(db, ident, action, args):
     answer = args.get("answer", "").strip()
     if action != "skip" and not answer:
         raise ToolError("E_SCHEMA", "请填写回忆答案，或明确选择跳过")
+    prior_reveal = action != "skip" and event["assistance"] == "none" and lately_revealed(db, item)
     if action == "skip":
         answer = ""
         verdict = "skipped"
-    elif event["assistance"] != "none":
+    elif event["assistance"] != "none" or prior_reveal:
         verdict = "assisted"
     elif item["kind"] == "open":
         verdict = "pending"
     else:
         verdict = "correct" if matches(answer, correct, item["kind"]) else "miss"
-    return _finish(db, event, verdict, answer, "exact" if verdict in ("correct", "miss") else "recorded",
-                   reveal=correct if verdict not in ("pending", "skipped") else None)
+    result = _finish(db, event, verdict, answer, "exact" if verdict in ("correct", "miss") else "recorded",
+                     reveal=correct if verdict not in ("pending", "skipped") else None)
+    return {**result, "recent_answer_exposure": True} if prior_reveal else result
 
 
 def review_details(db, ident):

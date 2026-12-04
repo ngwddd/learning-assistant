@@ -207,6 +207,10 @@ class ReviewFlowTest(TestCase):
             answered = expect(call, "quiz/submit", {"id": ident, "index": 0, "option": option})
             self.assertEqual(answered["items"][0]["correct"], option)
             self.assertEqual(answered["items"][0]["options_zh"][option], "结构化数据集合")
+            choice = {"id": ident, "index": 0, "option": option}
+            self.assertEqual(expect(call, "quiz/submit", choice), answered)
+            conflict = expect(call, "quiz/submit", {**choice, "option": (option + 1) % 4}, 409)
+            self.assertEqual(conflict["code"], "E_CONFLICT")
             self.assertEqual(expect(call, "quiz/state", {"id": ident}), answered)
             self.assertNotIn("correct", answered["items"][1])
             expect(call, "quiz/state", {"id": ident}, 404, token="beta")

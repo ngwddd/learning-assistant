@@ -9,7 +9,7 @@ from errors import ToolError
 
 
 _NUMBER = re.compile(r"[+-]?(?:[0-9]{1,30}(?:\.[0-9]{1,20})?|\.[0-9]{1,20})(?:[eE]([+-]?[0-9]{1,3}))?\Z")
-_SCI_NOTATION = re.compile(r"([+-]?[0-9.]+)\s*[×·]\s*10\s*\^\s*([+-]?[0-9]+)\Z")
+_SCI_NOTATION = re.compile(r"([+-]?[0-9.]+)\s*[×·*]\s*10\s*\^\s*([+-]?[0-9]+)\Z")
 _SUPERSCRIPT = str.maketrans("⁺⁻⁰¹²³⁴⁵⁶⁷⁸⁹", "+-0123456789")
 _SUPER_DIGITS = "⁰¹²³⁴⁵⁶⁷⁸⁹"
 _WIDTH = {code: code - 0xFEE0 for code in range(0xFF01, 0xFF5F)}
@@ -26,7 +26,7 @@ def width_fold(text):
 def _numeric_text(text):
     text = width_fold(text).strip().replace("−", "-")
     exponent = rf"([⁺⁻]?[{_SUPER_DIGITS}]+)"
-    if match := re.fullmatch(r"([+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+))\s*[×·]\s*10" + exponent, text):
+    if match := re.fullmatch(r"([+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+))\s*[×·*]\s*10" + exponent, text):
         return match[1] + "e" + match[2].translate(_SUPERSCRIPT)
     if match := re.fullmatch(r"([+-]?)10" + exponent, text):
         return match[1] + "1e" + match[2].translate(_SUPERSCRIPT)
@@ -45,21 +45,25 @@ def _number(text):
 
 
 def _scalar(text):
-    if vulgar := _VULGAR_FRACTIONS.get(text.lstrip("+-")):
-        if len(text) <= 2:
-            return Fraction(*vulgar) * (-1 if text.startswith("-") else 1)
+    if text and (vulgar := _VULGAR_FRACTIONS.get(text[-1])):
+        whole = text[:-1]
+        if re.fullmatch(r"[+-]?[0-9]{0,12}", whole):
+            return (int(whole.lstrip("+-") or "0") + Fraction(*vulgar)) * (-1 if whole.startswith("-") else 1)
     if notation := _SCI_NOTATION.fullmatch(text):
         text = notation[1] + "e" + notation[2]
     if fraction := re.fullmatch(r"([+-]?[0-9]{1,30})\s*/\s*([+-]?[0-9]{1,30})", text):
         if int(fraction[2]):
             return Fraction(int(fraction[1]), int(fraction[2]))
         return None
-    if power := re.fullmatch(r"([+-]?[0-9]{1,4}(?:\.[0-9]{1,8})?)(?:\^([+-]?[0-9]{1,3})|([⁺⁻]?[⁰¹²³⁴⁵⁶⁷⁸⁹]{1,3}))", text):
-        base = Decimal(power[1])
+    power = re.fullmatch(
+        r"(?P<base>[+-]?[0-9]{1,4}(?:\.[0-9]{1,8})?|\([+-]?[0-9]{1,4}(?:\.[0-9]{1,8})?\))"
+        r"(?:\^([+-]?[0-9]{1,3})|([⁺⁻]?[⁰¹²³⁴⁵⁶⁷⁸⁹]{1,3}))", text)
+    if power:
+        source = power["base"]
+        base = Fraction(source.strip("()"))
         exponent = int(power[2] or power[3].translate(_SUPERSCRIPT))
         if abs(exponent) <= 100 and (base or exponent >= 0):
-            factor = Fraction(abs(base)) ** exponent
-            return -factor if base < 0 else factor
+            return base ** exponent if source.startswith("(") else (abs(base) ** exponent) * (-1 if base < 0 else 1)
         return None
     match = _NUMBER.fullmatch(text)
     if not match or abs(int(match.group(1) or 0)) > 100:
@@ -67,13 +71,14 @@ def _scalar(text):
     return Decimal(text)
 
 
-_UNITS = {alias: (dimension, Decimal(factor)) for dimension, entries in (
-    ("force", (("N", "1"), ("牛顿", "1"), ("mN", ".001"), ("毫牛顿", ".001"), ("kN", "1000"), ("千牛顿", "1000"))),
-    ("speed", (("m/s", "1"), ("米每秒", "1"))),
+_UNITS = {alias: (dimension, Fraction(factor)) for dimension, entries in (
+    ("force", (("N", "1"), ("牛顿", "1"), ("newton", "1"), ("newtons", "1"),
+               ("mN", ".001"), ("毫牛顿", ".001"), ("kN", "1000"), ("千牛顿", "1000"))),
+    ("speed", (("m/s", "1"), ("米每秒", "1"), ("km/h", "5/18"), ("千米每小时", "5/18"))),
     ("mass", (("g", "1"), ("克", "1"), ("kg", "1000"), ("千克", "1000"), ("公斤", "1000"), ("mg", ".001"), ("毫克", ".001"))),
     ("length", (("m", "1"), ("km", "1000"), ("千米", "1000"), ("cm", ".01"), ("厘米", ".01"), ("mm", ".001"), ("毫米", ".001"))),
     ("voltage", (("V", "1"), ("伏特", "1"), ("mV", ".001"), ("毫伏", ".001"), ("MV", "1000000"), ("kV", "1000"))),
-    ("current", (("A", "1"), ("安培", "1"), ("mA", ".001"), ("毫安", ".001"), ("MA", "1000000"),
+    ("current", (("A", "1"), ("安培", "1"), ("ampere", "1"), ("amperes", "1"), ("mA", ".001"), ("毫安", ".001"), ("MA", "1000000"),
                  ("µA", ".000001"), ("μA", ".000001"), ("微安", ".000001"))),
     ("resistance", (("Ω", "1"), ("ω", "1"), ("欧姆", "1"), ("kΩ", "1000"), ("千欧", "1000"), ("MΩ", "1000000"))),
 ) for alias, factor in entries}
@@ -84,7 +89,7 @@ def quantity(text):
     """Normalize a supported, case-sensitive quantity to a dimension and base value."""
     def parse(value):
         parts = _UNIT_VALUE.fullmatch(value.strip())
-        number = _number(parts[1]) if parts else None
+        number = _number(parts[1]) if parts and "%" not in parts[1] else None
         if number is None:
             return None
         dimension, factor = _UNITS[parts[2]]
@@ -128,7 +133,8 @@ def check_answer(rule, answer):
             else:
                 suffix = next((index for index in range(max(0, len(numeric) - 24), len(numeric))
                                if normalize("NFKC", numeric[index:]).replace("·", "*") == normalized_unit), None)
-                observed = _number(numeric[:suffix] if suffix is not None else numeric)
+                candidate = numeric[:suffix] if suffix is not None else numeric
+                observed = _number(candidate) if "%" not in candidate else None
         else:
             observed = _number(numeric)
         if observed is None:

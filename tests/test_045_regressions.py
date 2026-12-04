@@ -66,6 +66,134 @@ class ReleaseMaintenanceTests(TestCase):
         self.assertNotIn("Hidden answer", excerpt)
         self.assertIn("word_hidden_omitted", warnings)
 
+    def test_reveal_survives_mode_switch_and_reopen(self):
+        from datetime import timedelta
+        from unittest.mock import patch
+
+        start = datetime(2026, 12, 5, 10, tzinfo=timezone.utc)
+        with TemporaryDirectory() as root:
+            with closing(Store(root)) as st, patch("learning_core.retention.now", return_value=start):
+                batch = retention.import_cards(st.main, [{"front": "Term", "back": "Answer"}], "Deck", {})
+                ident = retention.items(st.main, batch)[0]["id"]
+                first = retention.start(st.main, ident, "forward", "quick", 0)["event_id"]
+                retention.evidence(st.main, first, "reveal", {})
+                st.main.commit()
+            with closing(Store(root)) as st:
+                for minutes, verdict in ((1, "assisted"), (16, "correct")):
+                    with patch("learning_core.retention.now", return_value=start + timedelta(minutes=minutes)):
+                        event = retention.start(st.main, ident, "forward", "test", 0)["event_id"]
+                        self.assertNotEqual(event, first)
+                        result = retention.evidence(st.main, event, "submit", {"answer": "Answer"})
+                        self.assertEqual(result["verdict"], verdict)
+                        if verdict == "assisted":
+                            self.assertEqual(retention.statistics(st.main, batch)["independent_coverage"], 0)
+
+    def test_future_missed_observation_preserves_planned_state(self):
+        from datetime import timedelta
+        from unittest.mock import patch
+        from errors import ToolError
+        from learning_core import cycles
+
+        current = datetime(2026, 12, 5, 10, tzinfo=timezone.utc)
+        deadline = current + timedelta(days=2)
+        with TemporaryDirectory() as root, closing(Store(root)) as st:
+            plan = cycles.create(st, {"title": "Music", "goal": "Record practice", "domain": "music",
+                                      "tasks": [{"title": "Chord", "due_at": deadline.isoformat(),
+                                                 "minutes": 15, "recovery": "Pause if needed"}]})
+            cycles.confirm(st.main, plan["cycle_id"])
+            slot = cycles.inspect(st.main)["plans"][0]["cycles"][0]["tasks"][0]
+            submission = {"task_id": slot["id"], "outcome": "missed"}
+            with patch("learning_core.cycles.now", return_value=current):
+                with self.assertRaisesRegex(ToolError, "计划时间未到"):
+                    cycles.record(st.main, submission)
+            after = cycles.inspect(st.main)["plans"][0]["cycles"][0]["tasks"][0]
+            self.assertEqual((after["state"], after["observation"]), ("planned", None))
+            with patch("learning_core.cycles.now", return_value=deadline):
+                self.assertEqual(cycles.record(st.main, submission)["outcome"], "missed")
+
+    def test_word_style_chain_and_direct_override(self):
+        ns = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+        source = BytesIO()
+        with ZipFile(source, "w") as archive:
+            archive.writestr("word/styles.xml", f"""<w:styles xmlns:w="{ns}">
+              <w:style w:styleId="base"><w:rPr><w:vertAlign w:val="superscript"/></w:rPr></w:style>
+              <w:style w:styleId="power"><w:basedOn w:val="base"/></w:style>
+              <w:style w:styleId="removed"><w:rPr><w:strike/></w:rPr></w:style>
+              <w:style w:styleId="hidden"><w:rPr><w:vanish/></w:rPr></w:style>
+            </w:styles>""")
+            archive.writestr("word/document.xml", f"""<w:document xmlns:w="{ns}"><w:body>
+              <w:p><w:r><w:t>3 m</w:t></w:r>
+                <w:r><w:rPr><w:rStyle w:val="power"/></w:rPr><w:t>2</w:t></w:r></w:p>
+              <w:p><w:r><w:rPr><w:rStyle w:val="removed"/></w:rPr><w:t>100</w:t></w:r>
+                <w:r><w:rPr><w:rStyle w:val="removed"/><w:strike w:val="off"/></w:rPr><w:t>25</w:t></w:r></w:p>
+              <w:p><w:r><w:rPr><w:rStyle w:val="hidden"/><w:vanish w:val="0"/></w:rPr>
+                <w:t>Visible override</w:t></w:r></w:p></w:body></w:document>""")
+        excerpt, _ = intake._word_text(source.getvalue())
+        self.assertEqual(excerpt.splitlines(), ["3 m²", "〔划掉：100〕25", "Visible override"])
+
+    def test_quantity_ratio_and_bounded_expressions(self):
+        for expected, value in (("4", "(-2)^2"), ("-4", "-2^2"), ("1.5", "1½"), ("1000", "1*10^3")):
+            self.assertEqual(check_answer({"type": "numeric", "expected": expected}, value)[0], "ok")
+        self.assertEqual(check_answer({"type": "numeric", "expected": "10", "unit": "m/s"}, "36 km/h")[0], "ok")
+        self.assertEqual(check_answer({"type": "numeric", "expected": "0.5", "unit": "N"}, "50% N")[0], "undecidable")
+
+    def test_agenda_usage_does_not_include_next_day_rows(self):
+        from unittest.mock import patch
+        from learning_core import cycles
+
+        current = datetime(2026, 12, 4, 18, tzinfo=timezone.utc)
+        with TemporaryDirectory() as root, closing(Store(root)) as st:
+            with patch("learning_core.cycles.now", return_value=datetime(2026, 12, 5, 18, tzinfo=timezone.utc)):
+                plan = cycles.create(st, {"title": "Music", "goal": "Observe", "domain": "music",
+                                          "tasks": [{"title": "Chord", "due_at": "2026-12-05T01:00:00Z",
+                                                     "minutes": 20, "recovery": "Pause"}]})
+                cycles.confirm(st.main, plan["cycle_id"])
+                task = cycles.inspect(st.main)["plans"][0]["cycles"][0]["tasks"][0]
+                cycles.record(st.main, {"task_id": task["id"], "outcome": "completed",
+                                        "actual_minutes": 20, "activity": "Practiced"})
+            with patch("learning_core.retention.now", return_value=current):
+                self.assertEqual(agenda.today(st, 0)["spent_minutes"], 0)
+
+    def test_quiz_identity_keeps_unit_case_and_superscripts(self):
+        from problem_identity import compare_questions, quiz_fingerprint
+
+        for left, right in (("把 2 mA 换成安培", "把 2 MA 换成安培"), ("计算10³", "计算103")):
+            self.assertEqual(compare_questions(left, right), "distinct")
+            self.assertNotEqual(quiz_fingerprint(left), quiz_fingerprint(right))
+        self.assertEqual(quiz_fingerprint("What is a table?"), quiz_fingerprint("what is a table?"))
+
+    def test_today_override_expires_at_local_midnight(self):
+        from datetime import timedelta
+        from unittest.mock import patch
+
+        current = datetime(2026, 12, 4, 14, tzinfo=timezone.utc)
+        with TemporaryDirectory() as root, closing(Store(root)) as st:
+            agenda.update(st.main, {"minutes": 35, "new_cards": 4})
+            with patch("learning_core.retention.now", return_value=current):
+                agenda.update(st.main, {"minutes": 12, "new_cards": 1, "today_only": True, "timezone_offset": 480})
+                self.assertEqual(agenda.today(st, 480)["minutes"], 12)
+            with patch("learning_core.retention.now", return_value=current + timedelta(hours=3)):
+                self.assertEqual(agenda.today(st, 480)["minutes"], 35)
+
+    def test_document_warnings_survive_edit_and_snapshot(self):
+        with TemporaryDirectory() as root, closing(Store(root)) as st:
+            initial = knowledge.save_material(st.main, {"title": "Extract", "content": "Body",
+                "extraction": {"truncated": True, "warnings": ["word_header_footer", "word_style_partial"]}})
+            latest = knowledge.save_material(st.main, {"id": initial["id"], "base_revision": initial["revision"],
+                "title": "Extract", "content": "Body with notes", "extraction": {"truncated": False}})
+            expected = {"truncated": True, "warnings": ["word_header_footer", "word_style_partial"]}
+            self.assertEqual(knowledge.read_material(st.main, initial["id"], latest["revision"])["extraction"], expected)
+            st.main.commit()
+            snapshot = st.snapshot()["snapshot"]
+            self.assertEqual(st.restore(snapshot)["scope"], "main")
+            self.assertEqual(knowledge.read_material(st.main, initial["id"])["extraction"], expected)
+
+    def test_original_quantities_compare_value_and_temperature_scale(self):
+        from learning_services.review_ui import _quantities
+        self.assertEqual(_quantities("0.50 V 和 20°C"), _quantities("0.5 伏 and 20 摄氏度"))
+        self.assertNotEqual(_quantities("20°C"), _quantities("30°C"))
+        self.assertNotEqual(_quantities("1 mA"), _quantities("1 MA"))
+
     def test_exact_symbols_and_numeric_notation(self):
         for expected, answer in (("103", "10³"), ("x2", "x²"), ("H2O", "H₂O")):
             self.assertEqual(check_answer({"type": "exact", "expected": expected}, answer)[0], "fail")

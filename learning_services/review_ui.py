@@ -5,6 +5,7 @@ from secrets import SystemRandom
 from datetime import timezone
 from itertools import chain
 
+from answer_verification import _number, quantity, width_fold
 from errors import ToolError
 import learning_clock
 from problem_identity import same_problem, topic_label
@@ -163,7 +164,10 @@ def execute(store, route, args):
             raise ToolError("E_NOTFOUND", "题目不存在")
         if item_key(current[index]) in corrections(db, [current[index]]):
             raise ToolError("E_CONFLICT", "该题已纠正，请略过旧题并在复测使用替换题")
-        if str(index) not in entries:
+        recorded = entries.get(str(index))
+        if recorded is not None and recorded != args["option"]:
+            raise ToolError("E_CONFLICT", "这题已有其他页面提交的选项，当前选择未记录。")
+        if recorded is None:
             entries[str(index)] = args["option"]
             if repeated:
                 db.execute("UPDATE web_quiz_retest SET answers=? WHERE id=?", (json.dumps(entries), repeated))
@@ -211,18 +215,27 @@ def _validate_generated(items, count, *, legacy=False):
 
 _QUANTITY = re.compile(
     r"(?<![0-9A-Za-z_.])([+-]?\d+(?:\.\d+)?)\s*(mol/l|mol|毫升|摩尔|分钟|千克|公斤|伏特|伏|欧姆|"
-    r"安培|厘米|千米|ohms?|grams?|minutes?|seconds?|Ω|m/s|kg|km|cm|ml|秒|克|升|[gvlaw])(?![A-Za-z])", re.I)
+    r"安培|厘米|千米|ohms?|grams?|minutes?|seconds?|摄氏度|华氏度|°[CF]|[℃℉]|Ω|km/h|m/s|(?-i:mA|MA|mV|MV)|kg|km|cm|ml|秒|克|升|[gvlaw])(?![A-Za-z])", re.I)
 _UNIT_LABELS = {
     "ohm": "ω", "ohms": "ω", "欧姆": "ω", "伏特": "v", "伏": "v", "安培": "a",
     "摩尔": "mol", "升": "l", "毫升": "ml", "克": "g", "gram": "g", "grams": "g",
     "千克": "kg", "公斤": "kg", "厘米": "cm", "千米": "km", "分钟": "minute",
     "minutes": "minute", "seconds": "second", "秒": "second",
+    "℃": "°c", "摄氏度": "°c", "℉": "°f", "华氏度": "°f",
 }
 
 
 def _quantities(text):
-    return {(number.lstrip("+"), _UNIT_LABELS.get(unit.casefold(), unit.casefold()))
-            for number, unit in _QUANTITY.findall(text)}
+    result = set()
+    for number, unit in _QUANTITY.findall(width_fold(text)):
+        folded = unit.casefold()
+        canonical = {"伏": "V", "伏特": "V", "安培": "A", "欧姆": "Ω", "ohm": "Ω", "ohms": "Ω"}
+        exact = quantity(number + " " + canonical.get(folded, unit))
+        if exact is not None:
+            result.add(exact)
+        else:
+            result.add((_UNIT_LABELS.get(folded, folded), _number(number)))
+    return result
 
 
 def _record_lesson_contact(store, ident):

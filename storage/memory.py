@@ -35,6 +35,13 @@ def supersede(db, item):
                "AND (verdict='pending' OR status='open')", (item["id"], item["revision"]))
 
 
+def recent_reveal(db, item, since, until):
+    return db.execute(
+        "SELECT 1 FROM recall_event WHERE item_id=? AND revision=? AND assistance='reveal' "
+        "AND exposed_at BETWEEN ? AND ? LIMIT 1", (item["id"], item["revision"], since, until)
+    ).fetchone() is not None
+
+
 def supersede_open_recall(db, ident):
     db.execute("UPDATE recall_event SET status='finished',verdict='superseded' WHERE id=? AND status='open'", (ident,))
 
@@ -83,12 +90,12 @@ def recent_recall_seconds(db):
                           "WHERE (strftime('%s',submitted_at)-strftime('%s',started_at)) BETWEEN 1 AND 600").fetchone()[0]
 
 
-def recorded_recall(db, begin):
+def recorded_recall(db, begin, end):
     return db.execute("SELECT COALESCE(SUM(CASE WHEN elapsed BETWEEN 1 AND 600 THEN elapsed ELSE 0 END),0), "
                                  "SUM(CASE WHEN elapsed NOT BETWEEN 1 AND 600 THEN 1 ELSE 0 END) FROM "
                                  "(SELECT strftime('%s',submitted_at)-strftime('%s',started_at) elapsed FROM recall_event "
-                                 "WHERE mode='long' AND verdict NOT IN ('skipped','superseded') AND submitted_at>=?)",
-                                 (begin,)).fetchone()
+                                 "WHERE mode='long' AND verdict NOT IN ('skipped','superseded') AND submitted_at>=? AND submitted_at<?)",
+                                 (begin, end)).fetchone()
 
 
 def aligned_recall_rows(db, sid, path_id):

@@ -86,7 +86,7 @@ async function examDesk(sid, code, initial) {
   activeExam(sid, code, data, change, abort);
 }
 
-async function examHistory(sid, code, before) {
+async function examHistory(sid, code, before, previous = []) {
   const history = await api("exam/history", before ? {before_id: before} : {});
   show("已交卷记录");
   for (const item of history.papers) {
@@ -97,7 +97,9 @@ async function examHistory(sid, code, before) {
     result.append(node("p", item.title, "line-note"));
   }
   if (!history.papers.length) result.append(node("p", "还没有已交卷记录。"));
-  if (history.next) actions(result, button("下一页", () => examHistory(sid, code, history.next)));
+  if (previous.length) actions(result, button("上一页", () =>
+    examHistory(sid, code, previous.at(-1), previous.slice(0, -1))));
+  if (history.next) actions(result, button("下一页", () => examHistory(sid, code, history.next, [...previous, before])));
   actions(result, button("返回测评", () => examDesk(sid, code)));
 }
 
@@ -434,10 +436,13 @@ async function mediaDesk(sid, code, loaded, activityRevision) {
   const data = loaded || await api("media/list", target);
   show("视频与主动回忆");
   result.append(videoSearch());
-  result.append(node("p", "当前学习目标：" + data.objective),
-    node("p", "可跳过视频直接看讲解。打开外链会连接发布方网站。建议为回忆留出两分钟。"));
+  const resources = data.resources.filter(item => item.matches);
+  result.append(node("p", "当前学习目标：" + data.objective));
+  result.append(node("p", resources.length ?
+    "可跳过视频直接看讲解。打开外链会连接发布方网站。建议为回忆留出两分钟。" :
+    "本节点目前没有匹配的视频，可以继续文字学习。", "line-note"));
   actions(result, button("直接进入文字活动", () => nodeActivity(sid, code)));
-  for (const e of data.resources.filter(item => item.matches)) {
+  for (const e of resources) {
     const box = section(e.title);
     box.append(node("p", [e.publisher, e.language, e.objective, e.matches ? "匹配本节点" : "资源目录"].join(" · ")));
     const draftKey = state.sessionKey && state.sessionKey + ":answer:media:" + data.path_id + ":" + code + ":" + e.id;

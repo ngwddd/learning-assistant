@@ -111,7 +111,8 @@ async function abilityProfile(beforeId) {
             }));
           } else if (item.action === "explain" || item.action === "independent") {
             actions(details, button(item.action === "explain" ? "打开节点讲解" : "打开节点练习",
-              () => nodeActivity(course.session_id, ability.code)));
+              () => item.action === "explain" ? nodeActivity(course.session_id, ability.code)
+                : openCourse(course.session_id, undefined, {code: ability.code, goPractice: true})));
           } else {
             actions(details, button("查看课程复测", () => openCourse(course.session_id, ability.code, {retest: true})));
           }
@@ -183,19 +184,44 @@ async function materialLibrary(archived = false, beforeId, previous = []) {
 
 function pinnedMaterial(item) {
   return {id: item.id + "-v" + item.revision, filename: (item.title || translate("学习资料")) + " · v" + item.revision,
-    content: item.content, saved: true, reference: {id: item.id, revision: item.revision}};
+    content: item.content, ...item.extraction, saved: true, reference: {id: item.id, revision: item.revision}};
+}
+
+function materialDraftCopy(draft) {
+  const view = section("可复制的未保存修改");
+  input("你的未保存标题", view, field => { field.readOnly = true; field.value = draft.title; });
+  input("你的未保存草稿", view, field => {
+    field.readOnly = true;
+    field.rows = 5;
+    field.value = draft.content;
+  }, "textarea");
+  if (draft.base != null) view.append(node("p", translate("版本") + " " + draft.base, "line-note"));
+  return view;
 }
 
 function materialEditor(item, returnTo = materialLibrary) {
   show(item ? (item.title || "未保存历史标题") + " · v" + item.revision : "新增资料");
   if (item?.extraction?.truncated) result.append(node("p", "此版本保存的是前 3000 字摘录。", "line-note"));
   if (item?.extraction?.page_limit) result.append(node("p", "此版本资料仅来自 PDF 前 12 页以内。", "line-note"));
-  if (item?.content.includes("〔Word 公式未完整提取〕")) {
+  addExtractionNotices(result, item?.extraction || {});
+  if (!item?.extraction?.warnings?.includes("word_formula_partial") && item?.content.includes("〔Word 公式未完整提取〕")) {
     result.append(node("p", "部分 Word 公式无法完整提取，请对照原文件。", "line-note"));
   }
   const historical = item && item.revision !== item.current_revision;
+  const draftId = item?.id || "new";
+  const key = state.sessionKey && state.sessionKey + ":material-edit:" + draftId;
+  const draft = draftCache.read(key);
   if (item?.archived || historical) {
     result.append(node("p", item.content, "answer"));
+    if (item.archived && !historical && draft) {
+      result.append(materialDraftCopy(draft));
+      actions(result, button("放弃此冲突草稿", () => {
+        if (confirm(translate("放弃未保存的资料草稿？"))) {
+          draftCache.write(key, null);
+          materialEditor(item, returnTo);
+        }
+      }));
+    }
   } else {
     const title = input("资料名称", result, field => {field.value = item?.title || ""; field.maxLength = 120;});
     const content = input("资料正文", result, field => {
@@ -203,9 +229,6 @@ function materialEditor(item, returnTo = materialLibrary) {
       field.maxLength = 3000;
       field.classList.add("material-edit");
     }, "textarea");
-    const draftId = item?.id || "new";
-    const key = state.sessionKey && state.sessionKey + ":material-edit:" + draftId;
-    const draft = draftCache.read(key);
     const changed = () => title.value !== (item?.title || "") || content.value !== (item?.content || "");
     let unresolved = Boolean(draft && draft.base !== item?.revision);
     const storeDraft = () => draftCache.write(key, changed()
@@ -215,15 +238,13 @@ function materialEditor(item, returnTo = materialLibrary) {
     const updateCount = () => { count.textContent = content.value.length + " / 3000"; };
     const showConflict = copy => {
       conflict.replaceChildren(node("p", "资料已有新版本。当前版本和你的草稿分别保留。"));
-      const snapshot = input("你的未保存草稿", conflict, field => {
-        field.readOnly = true;
-        field.rows = 5;
-        field.value = copy.content;
-      }, "textarea");
+      conflict.append(materialDraftCopy(copy));
+      title.readOnly = content.readOnly = true;
       actions(conflict, button("把草稿载入编辑器", () => {
         if (changed() && !confirm(translate("用先前的草稿替换编辑器中的文字？"))) return;
         title.value = copy.title;
-        content.value = snapshot.value;
+        content.value = copy.content;
+        title.readOnly = content.readOnly = false;
         unresolved = false;
         conflict.replaceChildren();
         storeDraft();
@@ -231,6 +252,7 @@ function materialEditor(item, returnTo = materialLibrary) {
       }), button("放弃此冲突草稿", () => {
         if (!confirm(translate("放弃未保存的资料草稿？"))) return;
         draftCache.write(key, null);
+        title.readOnly = content.readOnly = false;
         unresolved = false;
         conflict.replaceChildren();
       }));

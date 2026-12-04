@@ -88,37 +88,47 @@ function renderStagedMaterials() {
     const preview = node("details");
     preview.append(node("summary", item.filename), node("p", item.content, "answer"));
     if (item.truncated) preview.append(node("p", "已截取前 3000 字。", "line-note"));
-    if (item.warnings?.includes("word_formula_partial")) {
-      preview.append(node("p", "部分 Word 公式无法完整提取，请对照原文件。", "line-note"));
-    }
-    if (item.warnings?.some(warning => ["word_notes_omitted", "word_table_partial"].includes(warning))) {
-      preview.append(node("p", "部分 Word 注释或多层表格未完整提取，请对照原文件。", "line-note"));
-    }
     if (item.page_limit) preview.append(node("p", "只读取 PDF 的前 12 页。", "line-note"));
     row.append(preview);
-    const notices = {
-      word_hidden_omitted: "已省略 Word 隐藏文字。",
-      word_symbol_omitted: "部分字体符号请对照 Word 原件。",
-      word_links_omitted: "Word 超链接地址请查原件。",
-      pdf_reading_order: "多栏 PDF 的摘录顺序可能不同，请对照原件。"
-    };
-    for (const warning of item.warnings || []) {
-      if (notices[warning]) row.append(node("p", notices[warning], "line-note"));
-    }
+    addExtractionNotices(row, item);
     const partial = item.truncated || item.page_limit || item.warnings?.length;
     if (partial) row.append(node("p", item.truncated ? "只保存前 3000 字的摘录。" :
       item.page_limit ? "只保存已读取的前 12 页以内内容。" : "提取内容不完整，原文件不会保存。", "line-note"));
     const save = button(item.saved ? "已保存" : partial ? "保存摘录到资料库" : "保存到资料库", async () => {
       const title = partial ? item.filename.slice(0, 90) + (item.truncated ? " · 前 3000 字摘录" :
         item.page_limit ? " · PDF 前 12 页以内" : " · Word 摘录") : item.filename;
-      const extraction = {truncated: Boolean(item.truncated), ...(item.page_limit && {page_limit: item.page_limit})};
-      await api("library/save", {title, content: item.content, extraction}, undefined, item.id + "-save");
+      const extraction = {truncated: Boolean(item.truncated), ...(item.page_limit && {page_limit: item.page_limit}),
+        ...(item.warnings?.length && {warnings: item.warnings})};
+      const saved = await api("library/save", {title, content: item.content, extraction}, undefined, item.id + "-save");
       item.saved = true;
-      if (stagedMaterials.includes(item)) renderStagedMaterials();
+      item.reference = {id: saved.id, revision: saved.revision};
+      if (stagedMaterials.includes(item)) {
+        renderStagedMaterials();
+        saveHomeDraft();
+      }
     });
     save.disabled = Boolean(item.saved);
     actions(row, save);
     list.append(row);
+  }
+}
+
+function addExtractionNotices(host, item) {
+  const notices = {
+      word_formula_partial: "部分 Word 公式无法完整提取，请对照原文件。",
+      word_header_footer: "Word 页眉和页脚需对照原件。",
+      word_notes_omitted: "Word 注释需对照原件。",
+      word_numbering: "Word 自动编号需对照原件。",
+      word_table_partial: "Word 深层表格需对照原件。",
+      word_hidden_omitted: "已省略 Word 隐藏文字。",
+      word_symbol_omitted: "部分字体符号请对照 Word 原件。",
+      word_links_omitted: "Word 超链接地址请查原件。",
+      word_style_partial: "部分 Word 条件样式需对照原件。",
+      word_text_box: "Word 文本框按独立段落显示，请核对原件位置。",
+      pdf_reading_order: "多栏 PDF 的摘录顺序可能不同，请对照原件。"
+    };
+  for (const warning of item.warnings || []) {
+    if (notices[warning]) host.append(node("p", notices[warning], "line-note"));
   }
 }
 
@@ -179,6 +189,7 @@ function setupVoice() {
   bindVoice(field, control, feedback, language);
   function attach() {
     for (const target of document.querySelectorAll("textarea:not([data-voice]), #result input:not([type]):not([data-voice]), #result input[type=text]:not([data-voice])")) {
+      if (target.readOnly) continue;
       target.dataset.voice = "true";
       if (target === field) continue;
       const button = node("button", "语音输入", "quiet dictation");

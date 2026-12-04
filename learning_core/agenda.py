@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from learning_core.coach import Coach
 from errors import ToolError
-from storage import memory
+from storage import memory, practice
 from . import cycles, retention
 
 
@@ -16,6 +16,11 @@ def preferences(db):
 
 
 def update(db, args):
+    if args.get("today_only"):
+        _, begin, end = day_window(retention.now(), args.get("timezone_offset", 0), args.get("timezone"))
+        override = {key: args[key] for key in ("minutes", "new_cards")}
+        practice.save_daily_budget(db, retention.stamp(begin), retention.stamp(end), override)
+        return override
     db.execute("INSERT INTO study_preferences VALUES (1,?,?) ON CONFLICT(id) DO UPDATE "
                "SET minutes=excluded.minutes,new_cards=excluded.new_cards", (args["minutes"], args["new_cards"]))
     return preferences(db)
@@ -95,7 +100,7 @@ def today(store, offset, zone=None):
             deferred.append({**item, "disposition": config["disposition"], "until": config["until"]})
             continue
         ready.append({**item, "priority": config["priority"] if config else 0})
-    prefs = preferences(db)
+    prefs = practice.daily_budget(db, retention.stamp(begin), retention.stamp(end)) or preferences(db)
     usage = db.execute(
         "SELECT COALESCE(SUM(COALESCE(e.introduced,NOT EXISTS(SELECT 1 FROM recall_event p "
          "WHERE p.item_id=e.item_id AND p.revision=e.revision AND p.direction=e.direction "
@@ -105,14 +110,11 @@ def today(store, offset, zone=None):
         "FROM recall_event e WHERE e.mode='long' AND (e.status='open' OR e.verdict NOT IN ('skipped','superseded')) "
         "AND e.started_at>=? AND e.started_at<=?",
         (retention.stamp(begin), retention.stamp(until_today))).fetchone()
-    practice_minutes = db.execute(
-        "SELECT COALESCE(SUM(json_extract(body,'$.actual_minutes')),0) FROM practice_observation WHERE occurred_at>=?",
-        (retention.stamp(begin),)).fetchone()[0]
-    course_minutes = db.execute(
-        "SELECT COALESCE(SUM(CASE WHEN a.elapsed_s>0 THEN (a.elapsed_s+59)/60 ELSE 5 END),0) "
-        "FROM attempt a JOIN task t ON t.id=a.task_id WHERE t.kind='review' AND a.created_at>=?",
-        (begin.astimezone().replace(tzinfo=None).isoformat(timespec="seconds"),)).fetchone()[0]
-    recorded_recall = memory.recorded_recall(db, retention.stamp(begin))
+    practice_minutes, course_minutes = practice.daily_minutes(
+        db, (retention.stamp(begin), retention.stamp(end)),
+        tuple(boundary.astimezone().replace(tzinfo=None).isoformat(timespec="seconds") for boundary in (begin, end)),
+    )
+    recorded_recall = memory.recorded_recall(db, retention.stamp(begin), retention.stamp(end))
     spent = int((recorded_recall[0]+59)//60) + (recorded_recall[1] or 0) * memory_minutes + practice_minutes + course_minutes
     limit, new_left = max(0, prefs["minutes"] - spent), max(0, prefs["new_cards"] - usage["introduced"])
     selected, remaining = [], []

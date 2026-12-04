@@ -279,9 +279,22 @@ const labelsEN = {
 };
 
 Object.assign(labelsEN, {
+  "近期已查看答案，本次不计独立回忆": "The answer was recently shown. This attempt does not count as independent recall.",
+  "实际日期（留空则记录现在）": "Actual date (leave empty to record now)",
+  "实际时间": "Actual time",
+  "将这项实践记为未完成？": "Mark this practice task as missed?",
+  "可复制的未保存修改": "Unsaved changes you can copy",
+  "你的未保存标题": "Your unsaved title",
+  "来源路径已变更": "The original path has changed",
+  "此节点暂不可练习": "Practice is not available for this topic yet",
+  "本节点目前没有匹配的视频，可以继续文字学习。": "There is no matching video for this topic. You can continue with the text lesson.",
+  "列数不匹配": "Column count mismatch",
+  "服务器已记录的选项": "Option already recorded by the server",
+  "其他页面已提交。你的这次选择未记录": "Another page submitted first. Your choice here was not saved",
+  "计划时间未到，不能记为未完成。": "The scheduled time has not arrived. You cannot mark this task missed yet.",
   "从记录隐藏": "Hide from study history",
   "只从学习记录隐藏此项。课程和能力证据仍会保留。继续？": "Hide this item from study history? The course and evidence will be retained.",
-  "第 {N} 行的类型须为常规、双向、开放回忆或严格。": "Line {N}: use front_back, bidirectional, open, or strict.",
+  "第 {N} 行的类型须为常规、填空、双向、开放回忆或严格。": "Line {N}: use front_back, cloze, bidirectional, open, or strict.",
   "当前范围没有可开始此模式的记忆项。": "There are no eligible memory items for this mode.",
   "保存草稿": "Save draft",
   "核对服务器草稿": "Review server draft",
@@ -492,15 +505,17 @@ function inquiryText(response, className = "answer", blocks = studyMarkdownBlock
           headers.forEach(value => { const th = node("th"); th.scope = "col"; inline(th, value); header.append(th); });
           head.append(header);
           i += 1;
-          const malformed = [];
           for (let values; rows[i + 1] && (values = markdownCells(rows[i + 1])); i++) {
             if (values.length === headers.length) body.append(row(values));
-            else malformed.push(rows[i + 1]);
+            else {
+              const malformed = row([translate("列数不匹配") + " · " + rows[i + 1]]);
+              malformed.firstElementChild.colSpan = headers.length;
+              body.append(malformed);
+            }
           }
           table.append(head, body);
           wrapper.append(table);
           content.append(wrapper);
-          malformed.forEach(text => { const p = node("p"); inline(p, text); content.append(p); });
           continue;
         }
       }
@@ -516,7 +531,9 @@ function inquiryText(response, className = "answer", blocks = studyMarkdownBlock
           (lists.at(-1)?.list.lastElementChild || content).append(list);
           lists.push({indent, list});
         }
-        const li = node("li"); inline(li,item[4]); lists.at(-1).list.append(li);
+        const li = node("li");
+        if (tag === "ol") li.value = item[1] ? Number(item[1]) : item[2].codePointAt(0) - 0x2460 + 1;
+        inline(li,item[4]); lists.at(-1).list.append(li);
         continue;
       }
       lists = [];
@@ -621,6 +638,7 @@ async function openQuiz(id, title, initial, back, {omitExplanation = false, coun
     return next < 0 ? items.length : next;
   }
   let index = position();
+  const conflictingChoices = new Map();
   show(title);
   const panel = node("div", "", "quiz-page");
   result.append(panel);
@@ -653,13 +671,25 @@ async function openQuiz(id, title, initial, back, {omitExplanation = false, coun
     } else {
       const item = items[index];
       const {selected} = item;
+      const conflict = conflictingChoices.get((retest ? data.retest.id : "first") + ":" + index);
       panel.append(node("p", (index + 1) + " / " + items.length, "line-note"), inquiryText(item[studyLocale], "exercise-prompt"));
       const list = node("div", "", "quiz-options");
       item["options_" + studyLocale].forEach((option, choice) => {
         const optionButton = button(option, async () => {
           list.querySelectorAll("button").forEach(control => { control.disabled = true; });
+          const requestedRound = retest ? data.retest.id : null;
+          const requestedIndex = index;
           try {
-            data = await api("quiz/submit", {id, index, option: choice, ...(retest && {retest_id: data.retest.id})});
+            data = await api("quiz/submit", {id, index: requestedIndex, option: choice,
+              ...(requestedRound && {retest_id: requestedRound})});
+          } catch (error) {
+            if (error.code !== "E_CONFLICT") throw error;
+            const current = await api("quiz/state", {id});
+            if (requestedRound && current.retest?.id !== requestedRound) throw error;
+            const saved = (requestedRound ? current.retest.items : current.items)[requestedIndex]?.selected;
+            if (saved == null || saved === choice) throw error;
+            data = current;
+            conflictingChoices.set((requestedRound || "first") + ":" + requestedIndex, choice);
           } finally {
             if (panel.isConnected) render(true);
           }
@@ -673,13 +703,19 @@ async function openQuiz(id, title, initial, back, {omitExplanation = false, coun
           }
           if (selected === choice) {
             optionButton.classList.add("selected-option");
-            states.push(translate("你的选择"));
+            states.push(translate(conflict == null ? "你的选择" : "服务器已记录的选项"));
           }
           if (states.length) optionButton.append(node("span", " · " + states.join(" · ")));
         }
         list.append(optionButton);
       });
       panel.append(list);
+      if (conflict != null) {
+        const warning = node("p", translate("其他页面已提交。你的这次选择未记录") + " · " +
+          item["options_" + studyLocale][conflict], "line-note");
+        warning.setAttribute("role", "status");
+        panel.append(warning);
+      }
       if (selected != null || item.retired) {
         const label = item.retired ? "旧题已纠正，原作答保留，该题不计分。" :
           selected === item.correct ? "正确" : "这题还没答对";

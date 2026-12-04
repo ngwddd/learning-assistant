@@ -114,6 +114,18 @@ async function openCourse(sid, focusReview, stage) {
     (data.pending_judgments || [])[0]?.node_code;
   const unit = data.path.spec.nodes.find(item => item.code === code);
   const course = {sid, data, title, code, unit, review: code != null && code === review};
+  if (stage?.expectedPath && data.path.path_id !== stage.expectedPath) {
+    show("来源路径已变更");
+    result.append(node("p", "这个来源属于旧路径。可以从课程目录查看历史版本。"));
+    actions(result, button("打开课程目录", () => openCourse(sid)));
+    return;
+  }
+  if (stage?.goPractice && (!unit || !practice.ready_nodes?.includes(code) && !practice.review_nodes?.includes(code))) {
+    show("此节点暂不可练习");
+    if (unit) actions(result, button("打开节点讲解", () => nodeActivity(sid, code)));
+    actions(result, button("返回能力档案", abilityProfile));
+    return;
+  }
   if (stage?.readOnly && unit) {
     course.lesson = (await api("learning/lesson", courseScope(course))).lesson;
     return courseBasics(course);
@@ -153,8 +165,8 @@ function courseScope(course) {
   return {session_id: course.sid, node_code: course.code};
 }
 
-function nodeActivity(sid, code) {
-  return openCourse(sid, undefined, {code, basics: true, readOnly: true});
+function nodeActivity(sid, code, expectedPath) {
+  return openCourse(sid, undefined, {code, basics: true, readOnly: true, expectedPath});
 }
 
 function courseBasics(course) {

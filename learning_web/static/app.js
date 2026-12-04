@@ -668,6 +668,9 @@ function saveHomeDraft() {
       void write.then(saved => {
         if (revision !== homeDraftRevision || key !== homeDraftKey()) return;
         labelText(notice, saved ? "可在本标签页恢复草稿。" : "草稿仅保留在当前页面，刷新前请复制需要的内容。");
+        if (saved && (stored.needsExcerpt || attachmentCount)) {
+          notice.append(" " + translate("未授权缓存的摘录和临时附件需重新选择。"));
+        }
       });
     }
   } else draftCache.write(key, null);
@@ -900,6 +903,10 @@ async function connectOnLoad() {
     resetWorkspace("account:" + active.workspace_namespace);
     state.account = active;
     state.profile = await identityRequest("profile/me");
+    if (!deviceStorage.getItem("study-locale") && state.profile.revision && ["zh", "en"].includes(state.profile.locale)) {
+      studyLocale = state.profile.locale;
+      applyStudyLanguage();
+    }
     state.draftPolicyKnown = true;
     clearOldBrowserState("study-web:" + state.token);
     enforceDraftPolicy();

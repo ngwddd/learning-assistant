@@ -225,6 +225,10 @@ CREATE TABLE IF NOT EXISTS web_quiz_retest (
  kind TEXT NOT NULL DEFAULT 'repeat' CHECK(kind IN ('repeat','variant'))
 );
 CREATE INDEX IF NOT EXISTS idx_web_quiz_retest_note ON web_quiz_retest(note_id);
+CREATE TABLE IF NOT EXISTS learner_material_warning (
+ material_id TEXT NOT NULL, revision INTEGER NOT NULL, warning TEXT NOT NULL,
+ PRIMARY KEY(material_id,revision,warning),
+ FOREIGN KEY(material_id,revision) REFERENCES learner_material_content(material_id,revision));
 CREATE TABLE IF NOT EXISTS quiz_prompt_fingerprint (
  note_id TEXT NOT NULL REFERENCES knowledge_note(id), digest TEXT NOT NULL CHECK(length(digest)=64),
  PRIMARY KEY(note_id,digest));

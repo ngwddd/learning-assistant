@@ -90,11 +90,14 @@ def record(db, args):
     plan = _row(db, "practice_plan", cycle["plan_id"])
     if (slot["state"] != "planned" or cycle["state"] != "active" or plan["state"] != "active"):
         raise ToolError("E_CONFLICT", "任务尚未确认，或已经处理")
-    if args["outcome"] == "completed" and is_blocked(db, f"practice:{slot['id']}", stamp(now())):
+    current = now()
+    if args["outcome"] == "completed" and is_blocked(db, f"practice:{slot['id']}", stamp(current)):
         raise ToolError("E_CONFLICT", "这项实践已暂停或延后")
-    occurred = parse_time(args["occurred_at"]) if "occurred_at" in args else now()
-    if occurred > now():
+    occurred = parse_time(args["occurred_at"]) if "occurred_at" in args else current
+    if occurred > current:
         raise ToolError("E_SCHEMA", "实际观察日期不能在未来")
+    if args["outcome"] == "missed" and occurred < parse_time(slot["due_at"]):
+        raise ToolError("E_CONFLICT", "计划时间未到，不能记为未完成。")
     if args["outcome"] == "completed" and (args.get("actual_minutes", 0) < 1 or not args.get("activity", "").strip()):
         raise ToolError("E_SCHEMA", "完成后请记录实际活动与时长")
     origin = args.get("origin", "user_report")

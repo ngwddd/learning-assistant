@@ -54,7 +54,8 @@ ROUTES = {
     "practice/adjust": ({"cycle_id": ID, "goal": TEXT, "tasks": TASKS, "replace":
                          {"type": "array", "maxItems": 90, "items": ID}}, ["cycle_id", "goal", "tasks"]),
     "agenda/today": (DAY_ZONE, []),
-    "agenda/preferences": ({"minutes": MINS, "new_cards": {"type": "integer", "minimum": 0, "maximum": 200}},
+    "agenda/preferences": ({**DAY_ZONE, "today_only": {"type": "boolean"}, "minutes": MINS,
+                            "new_cards": {"type": "integer", "minimum": 0, "maximum": 200}},
                            ["minutes", "new_cards"]),
     "agenda/change": ({"task": {"type": "string", "maxLength": 300}, "action": {"enum": ["skip", "defer", "pause", "resume"]},
                        "until": ID, **DAY_ZONE, "priority": {"type": "integer", "minimum": 0, "maximum": 9}},

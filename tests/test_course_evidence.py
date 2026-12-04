@@ -51,6 +51,8 @@ class CourseRecallTest(TestCase):
             debit, category = cards["支出"], cards["类别"]
             self.assertEqual(recall(debit, definitions["支出"], assisted=True), "assisted")
             self.assertEqual(project()["evidence_details"]["R"]["sample_count"], 0)
+            # Measure later independent mastery only after the recent answer exposure expires.
+            clock.return_value += timedelta(minutes=16)
             self.assertEqual(recall(debit, "不确定"), "miss")
             clock.return_value += timedelta(minutes=1)
             self.assertEqual(recall(category, definitions["类别"]), "correct")

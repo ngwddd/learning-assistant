@@ -9,6 +9,7 @@ import json
 import re
 from unicodedata import normalize
 
+from answer_verification import bare_unit, width_fold
 from errors import ToolError
 from learning_policy import has_observation
 
@@ -78,7 +79,22 @@ def fingerprint(prompt):
     return question_identity(prompt).digest
 
 
+def _math_markers(text):
+    text = width_fold(text)
+    number_units = re.findall(r"([+-]?\d+(?:\.\d+)?)\s*([A-Za-zµμΩ]+(?:/[A-Za-z]+)?)", text)
+    measurements = tuple((number, unit) for number, unit in number_units if bare_unit(unit))
+    scripts = tuple(re.findall(r"\w*[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻₀-₉]+\w*", text))
+    return measurements, scripts
+
+
+def quiz_fingerprint(prompt):
+    parts = (fingerprint(prompt), _math_markers(prompt))
+    return sha256(json.dumps(parts, ensure_ascii=False).encode()).hexdigest()
+
+
 def compare_questions(left, right):
+    if _math_markers(left) != _math_markers(right):
+        return "distinct"
     return _compare(question_identity(left), question_identity(right))
 
 

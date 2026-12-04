@@ -66,7 +66,7 @@ def check_exact_arithmetic(items):
     """Verify only explicit single-operation questions with plain numeric choices."""
     for item in items:
         for lang in ("zh", "en"):
-            prompt = normalize("NFKC", item[lang]).strip().replace("−", "-")
+            prompt = width_fold(item[lang]).strip().replace("−", "-")
             match = ARITHMETIC.fullmatch(prompt)
             if not match:
                 continue
@@ -114,8 +114,9 @@ def validate_quiz(items, answers, *, legacy=True, sizes=(1, 3, 4)):
         if not legacy:
             for option in options:
                 left, right = (quantity(option[lang]) or _number(option[lang]) for lang in ("zh", "en"))
-                if left is not None and right is not None and left != right:
-                    raise ValueError("复习题中英文数值选项不一致")
+                if left != right and (isinstance(left, tuple) or isinstance(right, tuple) or
+                                      left is not None and right is not None):
+                    raise ValueError("复习题中英文数值选项不一致或单位未能核对")
     if any(index not in {str(n) for n in range(len(items))} or type(choice) is not int or choice not in range(4)
            for index, choice in answers.items()):
         raise ValueError("复习题作答索引无效")

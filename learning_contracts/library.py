@@ -8,6 +8,9 @@ LIMIT = {"type": "integer", "minimum": 1, "maximum": 50}
 STYLE = {"type": "string", "enum": ["balanced", "examples", "practice", "theory"]}
 TITLE = {"type": "string", "maxLength": 120, "pattern": r"\S"}
 REVISION = {"type": "integer", "minimum": 1}
+EXTRACTION_WARNINGS = ("pdf_reading_order", "word_formula_partial", "word_header_footer", "word_hidden_omitted",
+                       "word_links_omitted", "word_notes_omitted", "word_numbering", "word_style_partial",
+                       "word_symbol_omitted", "word_table_partial", "word_text_box")
 ROUTES = {
     "workspace/recent": ({"before_id": ID}, []),
     "workspace/discard_draft": ({"id": ID}, ["id"]),
@@ -34,7 +37,9 @@ ROUTES = {
     "library/open": ({"id": ID, "revision": REVISION}, ["id"]),
     "library/versions": ({"id": ID}, ["id"]),
     "library/save": ({"id": ID, "base_revision": REVISION, "title": TITLE,
-                       "extraction": {"type": "object", "properties": {"truncated": FLAG, "page_limit": {"enum": [12]}},
+                       "extraction": {"type": "object", "properties": {"truncated": FLAG, "page_limit": {"enum": [12]},
+                           "warnings": {"type": "array", "maxItems": len(EXTRACTION_WARNINGS),
+                                        "items": {"enum": list(EXTRACTION_WARNINGS)}}},
                                       "required": ["truncated"], "additionalProperties": False},
                        "content": {"type": "string", "maxLength": 3000, "pattern": r"\S"}}, ["title", "content"]),
     "library/archive": ({"id": ID, "archive": FLAG}, ["id", "archive"]),
