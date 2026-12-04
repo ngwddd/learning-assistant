@@ -2,6 +2,7 @@
 
 from collections import OrderedDict
 from pathlib import Path
+import sqlite3
 from threading import Lock
 from time import monotonic
 from weakref import WeakValueDictionary
@@ -26,25 +27,37 @@ class WorkspaceReadiness:
         self._lock = Lock()
         self._after = ""
         self._expires = 0
+        self._completed_sweep = False
         self._previous_failed = self._cycle_failed = False
+
+    def _is_ready(self):
+        return self._completed_sweep and not (self._previous_failed or self._cycle_failed)
 
     def check(self):
         with self._lock:
             now = self.clock()
             if now < self._expires:
-                return not (self._previous_failed or self._cycle_failed)
-            if not self.identity_ready():
+                return self._is_ready()
+            try:
+                if not self.identity_ready():
+                    self._completed_sweep = False
+                    self._after = ""
+                    return False
+                keys = self.next_batch(self._after, self.batch_size)
+                if keys:
+                    self._cycle_failed |= not self.batch_ready(keys)
+            except (sqlite3.Error, OSError, ValueError):
+                self._completed_sweep = False
+                self._after = ""
                 return False
-            keys = self.next_batch(self._after, self.batch_size)
-            if keys:
-                self._cycle_failed |= not self.batch_ready(keys)
             if len(keys) < self.batch_size:
                 self._after = ""
+                self._completed_sweep = True
                 self._previous_failed, self._cycle_failed = self._cycle_failed, False
             else:
                 self._after = keys[-1]
-            self._expires = now + 10
-            return not (self._previous_failed or self._cycle_failed)
+            self._expires = now + (10 if self._completed_sweep else 1)
+            return self._is_ready()
 
 
 class WorkspaceRegistry:

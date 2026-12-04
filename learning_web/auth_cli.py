@@ -8,7 +8,8 @@ import sqlite3
 import sys
 
 from errors import ToolError
-from .account_backup import backup_set, verify_backup, verify_backup_set
+from .account_backup import backup_set, recover_backup_set, verify_backup, verify_backup_set
+from .account_retention import initialize_ledger, purge_approved
 from .auth_admin import AccountAdmin, legacy_config, legacy_entries, migrate_legacy, prompt_password
 from .auth_store import AuthStore, auth_path
 from .workspace_registry import WorkspaceRegistry
@@ -29,12 +30,24 @@ def main(argv=None):
     check_set = command.add_parser("restore-check-set")
     check_set.add_argument("directory", type=Path)
     check_set.add_argument("--expected-sha256")
+    recover = command.add_parser("recover-set")
+    recover.add_argument("directory", type=Path)
+    recover.add_argument("destination", type=Path)
+    recover.add_argument("--expected-sha256", required=True)
+    recover.add_argument("--ledger", type=Path, required=True)
+    recover.add_argument("--ledger-id", required=True)
+    command.add_parser("init-deletion-ledger").add_argument("ledger", type=Path)
     users = command.add_parser("user").add_subparsers(dest="operation", required=True)
     users.add_parser("list")
     users.add_parser("deletion-requests")
     approval = users.add_parser("approve-deletion")
     approval.add_argument("username")
     approval.add_argument("request_id")
+    purge = users.add_parser("purge-approved")
+    purge.add_argument("username")
+    purge.add_argument("request_id")
+    purge.add_argument("--ledger", type=Path, required=True)
+    purge.add_argument("--ledger-id", required=True)
     for operation in ("add", "reset-password", "disable", "enable", "revoke-sessions",
                       "set-quota", "repair", "issue-activation"):
         item = users.add_parser(operation)
@@ -48,6 +61,10 @@ def main(argv=None):
             return 0
         if args.command == "restore-check-set":
             print(json.dumps(verify_backup_set(args.directory, args.expected_sha256)))
+            return 0
+        if args.command == "recover-set":
+            print(json.dumps(recover_backup_set(args.directory, args.destination, expected_digest=args.expected_sha256,
+                                                ledger=args.ledger, ledger_id=args.ledger_id)))
             return 0
         if not args.root:
             raise ValueError("Set STUDY_WEB_ROOT or pass --root")
@@ -73,12 +90,16 @@ def main(argv=None):
             print(json.dumps(verify_backup(args.destination)))
         elif args.command == "backup-set":
             print(json.dumps(backup_set(store, registry, args.destination)))
+        elif args.command == "init-deletion-ledger":
+            print(json.dumps({"ledger_id": initialize_ledger(args.ledger, registry.root, store.path.parent)}))
         elif args.operation == "list":
             print(json.dumps(admin.list(), ensure_ascii=False))
         elif args.operation == "deletion-requests":
             print(json.dumps(admin.deletion_requests(), ensure_ascii=False))
         elif args.operation == "approve-deletion":
             admin.approve_deletion(args.username, args.request_id)
+        elif args.operation == "purge-approved":
+            print(json.dumps(purge_approved(store, registry, args.username, args.request_id, args.ledger, args.ledger_id)))
         elif args.operation == "add":
             admin.add(args.username, prompt_password())
         else:

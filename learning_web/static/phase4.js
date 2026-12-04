@@ -16,6 +16,15 @@ function offset(now = new Date()) {
   return -now.getTimezoneOffset();
 }
 
+function accountWallTime(day, clock, dayShift = 0, preferLater = false) {
+  const scalar = Date.parse(day + "T" + clock + "Z") + dayShift * 86_400_000;
+  const possibleOffsets = new Set([-86_400_000, 0, 86_400_000].map(delta => offset(new Date(scalar + delta))));
+  const matches = [...possibleOffsets].map(minutes => new Date(scalar - minutes * 60_000))
+    .filter(candidate => candidate.getTime() + offset(candidate) * 60_000 === scalar).sort((a, b) => a - b);
+  if (!matches.length) throw new Error(translate("这个当地时间不存在，请换一个日期。"));
+  return matches[preferLater ? matches.length - 1 : 0];
+}
+
 function input(label, host, configure = () => {}, tag = "input") {
   const wrap = node("label", label);
   const field = node(tag);
@@ -130,7 +139,7 @@ async function memoryDesk(seed = "", anchor = {}, batch) {
     const until = input("保持至（可选）", entry, field => {field.type = "date";});
     if (card.state === "quick") actions(entry, button("纳入长期复习", async () => {
       await api("memory/change", {id: card.id, action: "promote",
-        ...(until.value && {until: new Date(until.value + "T23:59:59").toISOString()})});
+        ...(until.value && {until: accountWallTime(until.value, "23:59:59", 0, true).toISOString()})});
       await memoryDesk("", {}, current);
     }));
     if (card.state === "active") actions(entry, cardAction("pause", "暂停"));
@@ -353,8 +362,7 @@ function planEditor(host, send, options = [], context, initialFields) {
     if (!lines.value.trim()) { lines.focus(); throw new Error("请填写至少一项实践任务"); }
     if (!firstDay.value) throw new Error("请选择首个任务日期");
     const tasks = lines.value.split("\n").map(line => line.trim()).filter(Boolean).map((line, index) => {
-      const due = new Date(firstDay.value + "T09:00:00");
-      due.setDate(due.getDate() + index);
+      const due = accountWallTime(firstDay.value, "09:00:00", index);
       return {title: line, due_at: due.toISOString(), minutes: Number(minutes.value), recovery: rest.value};
     });
     await send({goal: goal.value, tasks, ...(options.length && {replace: replacement.filter(([, box]) => box.checked)
@@ -415,7 +423,7 @@ async function practiceDesk(anchor = {}, focus = "") {
       for (const task of cycle.tasks) {
         const detail = node("details");
         detail.open = task.id === focus;
-        detail.append(node("summary", task.title + " · " + new Date(task.due_at).toLocaleDateString()));
+        detail.append(node("summary", task.title + " · " + formatAccountTime(task.due_at)));
         detail.append(node("p", "计划 " + task.minutes + " 分钟。 " + task.recovery));
         if (task.observation) {
           const log = task.observation;
@@ -517,8 +525,9 @@ async function todayDesk() {
           button("今日跳过", async () => {await disposition("skip"); await todayDesk();}),
           button("暂停", async () => {await disposition("pause"); await todayDesk();}),
           button("延后一天", async () => {
-            const later = new Date();
-            later.setDate(later.getDate() + 1);
+            const now = new Date();
+            const local = new Date(now.getTime() + offset(now) * 60_000).toISOString();
+            const later = accountWallTime(local.slice(0, 10), local.slice(11, 19), 1);
             await disposition("defer", {until: later.toISOString()});
             await todayDesk();
           }));

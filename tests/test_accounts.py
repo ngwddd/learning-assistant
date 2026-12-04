@@ -15,6 +15,9 @@ from urllib.request import HTTPCookieProcessor, HTTPRedirectHandler, Request, bu
 from uuid import uuid4
 
 from learning_web.auth_admin import AccountAdmin, migrate_legacy, open_deployed_auth, prepare_runtime_workspaces
+from learning_web.account_backup import recover_backup_set
+from learning_web.account_export import _canonical
+from learning_web.account_retention import RETENTION_SECONDS, initialize_ledger, purge_approved
 from learning_web.auth_cli import backup_set, verify_backup, verify_backup_set
 from learning_web.auth_service import AuthError, AuthService, new_password
 from learning_web.auth_store import AuthStore, auth_path
@@ -111,6 +114,23 @@ class AccountTests(TestCase):
             with self.assertRaisesRegex(ValueError, "15"):
                 new_password("zQh4da7L", "original")
 
+    def test_offline_blocklist_matches_normalized_passwords_and_checks_external_digest(self):
+        from hashlib import sha256
+
+        listed = sha256(b"standalone synthetic passphrase").hexdigest()
+        path = self.root / "fixture-blocklist.txt"
+        data = (listed + "\n").encode("ascii")
+        path.write_bytes(data)
+        configuration = {"STUDY_AUTH_PASSWORD_BLOCKLIST": str(path),
+                         "STUDY_AUTH_PASSWORD_BLOCKLIST_SHA256": sha256(data).hexdigest()}
+        with patch.dict(os.environ, configuration):
+            with self.assertRaisesRegex(ValueError, "15"):
+                new_password("Ｓtandalone Synthetic Passphrase", "original")
+            self.assertTrue(new_password("another private synthetic passphrase", "original"))
+        with patch.dict(os.environ, {**configuration, "STUDY_AUTH_PASSWORD_BLOCKLIST_SHA256": "0" * 64}):
+            with self.assertRaisesRegex(ValueError, "digest"):
+                new_password("another private synthetic passphrase", "original")
+
     def test_existing_short_password_can_sign_in_only_to_change(self):
         self.registry.provision("Earlier")
         migrate_legacy(self.db, self.registry, {"Earlier": old_hash("Fable-24")}, {}, frozenset(), apply=True)
@@ -144,6 +164,75 @@ class AccountTests(TestCase):
             with self.assertRaisesRegex(ValueError, "frozen"):
                 self.admin.manage("Original", "enable")
             self.assertTrue((self.registry.path("Original") / "data" / "study.db").is_file())
+
+    def test_owner_export_includes_history_and_template_store(self):
+        from hashlib import sha256
+
+        with self.registry.application("Original", "unlimited").store() as store:
+            for index in range(105):
+                store.session_open(f"Synthetic course {index}", f"Synthetic course {index}")
+        with self.registry.application("Invite", "default").store() as store:
+            store.session_open("Separate workspace exercise", "Separate workspace exercise")
+        with account_server(self.registry, self.auth) as origin:
+            client = Client(origin)
+            client.login("Original")
+            route = "/v1/privacy/export-full"
+            payload = {"current_password": OLD_PASSWORD}
+            self.assertEqual(client.call(route, payload, headers={"X-CSRF-Token": ""})[0], 403)
+            code, result, headers = client.call(route, payload)
+            self.assertEqual(code, 200, result)
+            self.assertEqual(headers.get("Cache-Control"), "no-store")
+            records = result["records"]
+            self.assertEqual(len(records["study"]["session"]), 106)
+            self.assertIn("template", records["templates"])
+            self.assertNotIn("Separate workspace exercise", json.dumps(records))
+            self.assertNotIn("password_hash", records["identity"])
+            self.assertNotIn("web_receipt", records["study"])
+            self.assertEqual(result["section_sha256"], {
+                section: sha256(_canonical(value)).hexdigest() for section, value in records.items()})
+            with patch("learning_web.account_export._LIMIT_ROWS", 10):
+                limited = client.call(route, payload)
+                self.assertEqual((limited[0], limited[1]["code"]), (413, "E_EXPORT_LIMIT"))
+
+    def test_erasure_retries_and_is_applied_when_recovering_an_older_set(self):
+        captured = self.root / "before-erasure"
+        snapshot = backup_set(self.db, self.registry, captured, rehearse=True)
+        ledger = self.root / "isolated-ledger"
+        ledger.mkdir()
+        marker = initialize_ledger(ledger, self.registry.root, self.db.path.parent)
+        with account_server(self.registry, self.auth) as origin:
+            client = Client(origin)
+            client.login("Original")
+            self.assertEqual(client.call("/v1/privacy/delete-request",
+                                        {"confirmation": "DELETE", "current_password": OLD_PASSWORD})[0], 200)
+        request = self.admin.deletion_requests()[0]
+        ident = request["request_id"]
+        self.admin.approve_deletion("Original", ident)
+        args = (self.db, self.registry, "Original", ident, ledger, marker)
+        with self.assertRaisesRegex(ValueError, "retention"):
+            purge_approved(*args)
+        with self.db.connect() as db:
+            approved = db.execute("SELECT updated_at FROM users WHERE username='Original'").fetchone()[0]
+        with patch("learning_web.account_retention.time", return_value=approved + RETENTION_SECONDS):
+            with patch("learning_web.account_retention.forget_identity", side_effect=RuntimeError("interrupted")):
+                with self.assertRaisesRegex(RuntimeError, "interrupted"):
+                    purge_approved(*args)
+            self.assertEqual(purge_approved(*args)["state"], "erased")
+            self.assertEqual(purge_approved(*args)["state"], "already_erased")
+        self.assertFalse(self.registry.path("Original").exists())
+        self.assertTrue(self.registry.path("Invite").exists())
+        restored = self.root / "restored-isolated"
+        kwargs = {"expected_digest": snapshot["manifest_sha256"], "ledger": ledger, "ledger_id": marker}
+        with self.assertRaisesRegex(ValueError, "ledger ID"):
+            recover_backup_set(captured, restored, **{**kwargs, "ledger_id": "0" * 32})
+        result = recover_backup_set(captured, restored, **kwargs)
+        self.assertEqual(result["workspaces"], 1)
+        self.assertFalse((restored / "workspaces" / "Original").exists())
+        self.assertTrue((restored / "workspaces" / "Invite" / ".model-disabled-restore").is_file())
+        target = AuthStore(restored / "workspaces-auth" / "accounts.db")
+        with target.connect() as db:
+            rows = [tuple(row) for row in db.execute("SELECT username,status,password_hash FROM users")]
+        self.assertEqual(rows, [("Invite", "disabled", None)])
 
     def test_account_requests_do_not_run_privileged_workspace_migrations(self):
         from errors import ToolError

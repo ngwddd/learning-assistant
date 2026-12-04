@@ -26,6 +26,31 @@ from tests.test_phase1_http import running
 
 
 class DeploymentTest(TestCase):
+    def test_readiness_requires_a_complete_initial_pass_and_recovers_after_error(self):
+        import sqlite3
+        from learning_web.workspace_registry import WorkspaceReadiness
+
+        now = 0
+        keys = [f"ws-{index:02}" for index in range(17)]
+        broken = False
+
+        def next_batch(after, size):
+            if broken:
+                raise sqlite3.OperationalError("synthetic outage")
+            return [key for key in keys if key > after][:size]
+
+        readiness = WorkspaceReadiness(lambda: True, next_batch, lambda batch: True, clock=lambda: now)
+        self.assertFalse(readiness.check())
+        now += 1
+        self.assertTrue(readiness.check())
+        now += 10
+        broken = True
+        self.assertFalse(readiness.check())
+        broken = False
+        self.assertFalse(readiness.check())
+        now += 1
+        self.assertTrue(readiness.check())
+
     def test_readiness_keeps_a_failed_batch_until_a_clean_sweep(self):
         from learning_web.workspace_registry import WorkspaceReadiness
 

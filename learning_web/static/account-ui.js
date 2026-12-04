@@ -56,11 +56,12 @@ async function identityRequest(path, data) {
     }}), cache: "no-store", signal: state.workspace.signal
   });
   const value = await response.json();
-  if (response.status === 401 && path !== "privacy/export" && !path.includes("delete") && !path.includes("revoke")) {
+  if (response.status === 401 && !path.startsWith("privacy/export") && !path.includes("delete") && !path.includes("revoke")) {
     leaveAccount(true);
     throw new DOMException("Session expired", "AbortError");
   }
   if (!response.ok) throw new Error(translate(value.code === "E_TIMEZONE" ? "请输入有效的时区，例如 Asia/Kuala_Lumpur。" :
+    value.code === "E_EXPORT_LIMIT" ? "资料超过在线导出上限，请联系维护者。" :
     response.status === 409 ? "设置已更新，请重新打开" : "无法完成账号操作"));
   return value;
 }
@@ -127,10 +128,11 @@ async function privacyCenter() {
     }));
   }
   security.append(node("p", "快速导出包含账号资料及有限的学习记录，每类最多 100 条。", "line-note"));
+  security.append(node("p", "结构化导出包含课程、测评及资料库记录。登录凭据和原始附件除外。", "line-note"));
   const output = node("pre");
   let downloadUrl;
-  actions(security, button("查看账号数据导出", async () => {
-    const data = await withPassword("privacy/export");
+  async function downloadExport(route) {
+    const data = await withPassword(route);
     const text = JSON.stringify(data, null, 2);
     if (downloadUrl) URL.revokeObjectURL(downloadUrl);
     const url = downloadUrl = URL.createObjectURL(new Blob([text], {type: "application/json"}));
@@ -139,7 +141,10 @@ async function privacyCenter() {
     download.download = "learning-assistant-data.json";
     state.view.signal.addEventListener("abort", () => URL.revokeObjectURL(url), {once: true});
     output.replaceChildren(download);
-  }), button(profile.deletion_request ? "撤回删除请求" : "提交账号删除请求", async () => {
+  }
+  actions(security, button("查看账号数据导出", () => downloadExport("privacy/export")),
+    button("导出结构化学习记录", () => downloadExport("privacy/export-full")),
+    button(profile.deletion_request ? "撤回删除请求" : "提交账号删除请求", async () => {
     if (!profile.deletion_request && !confirm(translate("提交人工处理的账号删除请求？"))) return;
     await withPassword(profile.deletion_request ? "privacy/cancel-delete" : "privacy/delete-request",
       profile.deletion_request ? {} : {confirmation: "DELETE"});

@@ -74,6 +74,13 @@ class TeachingPolicyTests(TestCase):
             policy.validate_outbound("course_plan", {"constraints": {"password_hash": "synthetic"}})
         with self.assertRaisesRegex(ToolError, "未授权"):
             policy.validate_outbound("knowledge_answer", {"memory": {"unrelated": "synthetic"}})
+        with self.assertRaisesRegex(ToolError, "未授权"):
+            policy.validate_outbound("answer_review", {"supporting_evidence": [{"User-ID": "synthetic"}]})
+        with self.assertRaisesRegex(ToolError, "未授权"):
+            policy.validate_outbound("course_plan", {"domain_strategy": {"unrelated": "synthetic"}})
+        self.assertEqual(policy.outbound_context("course_plan", {
+            "domain_strategy": {"domain": "mathematics", "profile_id": "synthetic"}}),
+            {"domain_strategy": {"domain": "mathematics"}})
 
     def test_invalid_generated_key_gets_one_retry_and_unit_answers_are_scoped(self):
         invalid = {"answer_type": "numeric", "expected": "4 A", "unit": "A",

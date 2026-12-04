@@ -8,6 +8,7 @@ from unicodedata import category
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from storage.security_gateway import connect, query_deadline
 
+from . import account_export
 from .auth_service import AuthError, denied
 
 DEFAULTS = {"display_name": "", "locale": "zh", "timezone": "UTC",
@@ -16,6 +17,7 @@ WRITE_FIELDS = {
     "/v1/profile/update": {"display_name", "locale", "timezone", "draft_policy", "revision"},
     "/v1/auth/session/revoke": {"session_id", "current_password"},
     "/v1/privacy/export": {"current_password"},
+    "/v1/privacy/export-full": {"current_password"},
     "/v1/privacy/delete-request": {"current_password", "confirmation"},
     "/v1/privacy/cancel-delete": {"current_password"},
 }
@@ -138,6 +140,14 @@ def write(service, session, path, args, *, registry=None):
             service.store.record(db, uid, "profile_update")
             return profile(db, uid)
     service.reauthenticate(session, args.get("current_password", ""))
+    if path == "/v1/privacy/export-full":
+        def identity():
+            with service.store.connect() as db:
+                db.execute("BEGIN")
+                require_active(db, session, service.clock)
+                return {"profile": profile(db, uid), "username": session.user["username"]}
+
+        return account_export.collect(registry.path(session.user["workspace_key"]), identity, identity)
     study = export_study(registry, session) if path == "/v1/privacy/export" else None
     with service.store.connect(write=path != "/v1/privacy/export") as db:
         require_active(db, session, service.clock)

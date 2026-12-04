@@ -4,6 +4,7 @@ from hashlib import sha256
 from importlib.resources import files
 import json
 import os
+from unicodedata import normalize
 
 from errors import ToolError
 from learning_contracts.vocabulary import TEACHING_FOCUS
@@ -55,6 +56,37 @@ _PRIVATE_FIELDS = frozenset({"account_id", "user_id", "username", "workspace_key
                              "activation_code", "current_password", "new_password"})
 _INQUIRY_RECORDS = {"parent": {"question", "previous_model_answer"}, "memory": {"front", "back", "kind", "revision"},
                     "learner_material_versions": {"title", "revision"}}
+_PROFILE = frozenset("baseline_evidence confidence default_method domain domains goal_type level profile_id "
+                     "research_depth safety subjects support".split())
+_STRATEGY = frozenset("case_id confidence domains evidence execution exit_criterion label level method node_code "
+                      "prerequisites reason source_ids steps subjects suggested_attempts support".split())
+_OUTBOUND_RECORDS = {
+    "domain_strategy": _PROFILE,
+    "node_strategy": _STRATEGY,
+    "learning_preferences": {"minutes", "style", "updated_at"},
+    "previous_exercise": {"feedback", "prompt", "verdict"},
+}
+_OUTBOUND_ARRAYS = {
+    "related_inquiries": {"answer", "id", "question", "source_status"},
+    "frozen_criteria": {"id", "kind", "text"},
+    "recent_gaps": {"node", "result", "question", "feedback"},
+    "seen_questions": {"en", "zh"},
+}
+
+
+def _require_records(value, keys, *, multiple=False):
+    items = value if multiple else [value]
+    if not isinstance(items, list) or any(not isinstance(item, dict) or not item.keys() <= keys for item in items):
+        raise ToolError("E_MODEL_CONFIG", "此任务含有未授权的模型上下文记录")
+
+
+def _normalized_key(key):
+    if not isinstance(key, str):
+        return None
+    return "".join(char for char in normalize("NFKC", key).casefold() if char.isalnum())
+
+
+_PRIVATE_KEY_FORMS = frozenset(map(_normalized_key, _PRIVATE_FIELDS))
 
 
 def validate_outbound(task, context):
@@ -64,20 +96,39 @@ def validate_outbound(task, context):
     stack = [(context, 0)]
     while stack:
         value, depth = stack.pop()
-        if isinstance(value, dict) and depth <= 20 and not (_PRIVATE_FIELDS & value.keys()):
+        if isinstance(value, dict) and depth <= 20 and not ({_normalized_key(key) for key in value} &
+                                                             (_PRIVATE_KEY_FORMS | {None})):
             stack.extend((item, depth + 1) for item in value.values())
         elif isinstance(value, (list, tuple)) and depth <= 20:
             stack.extend((item, depth + 1) for item in value)
         elif value is not None and type(value) not in (str, int, float, bool):
             raise ToolError("E_MODEL_CONFIG", "此任务含有未授权的模型上下文内容")
+    for field, keys in _OUTBOUND_RECORDS.items():
+        if field in context:
+            _require_records(context[field], keys)
+    for field, keys in _OUTBOUND_ARRAYS.items():
+        if field in context:
+            _require_records(context[field], keys, multiple=True)
+    if "constraints" in context:
+        _require_records(context["constraints"], {"baseline", "daily_minutes", "daily_cap_min",
+                                                  "required_mastery", "required_criteria"})
     if task == "knowledge_answer":
-        for field, accepted in _INQUIRY_RECORDS.items():
-            value = context.get(field)
-            if field not in context or field == "parent" and isinstance(value, str):
-                continue
-            records = value if isinstance(value, list) and field == "learner_material_versions" else [value]
-            if any(not isinstance(item, dict) or not item.keys() <= accepted for item in records):
-                raise ToolError("E_MODEL_CONFIG", "此任务含有未授权的模型上下文记录")
+        for field, keys in _INQUIRY_RECORDS.items():
+            if field in context and not (field == "parent" and isinstance(context[field], str)):
+                _require_records(context[field], keys, multiple=field == "learner_material_versions")
+    elif task == "domain_profile" and "rules" in context:
+        _require_records(context["rules"], _PROFILE)
+    elif task == "method_lesson" and "strategy" in context:
+        _require_records(context["strategy"], _STRATEGY)
+
+
+def outbound_context(task, context):
+    validate_outbound(task, context)
+    profile_field = "rules" if task == "domain_profile" else "domain_strategy"
+    profile = context.get(profile_field, {})
+    if "profile_id" in profile:
+        return {**context, profile_field: {key: value for key, value in profile.items() if key != "profile_id"}}
+    return context
 
 
 @lru_cache(maxsize=1)

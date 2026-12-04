@@ -2,6 +2,10 @@
 
 let studyLocale = localStorage.getItem("study-locale") === "en" ? "en" : "zh";
 const labelsEN = {
+  "这个当地时间不存在，请换一个日期。":"This local time does not exist. Choose another date.",
+  "资料超过在线导出上限，请联系维护者。":"This export exceeds the online limit. Contact the administrator.",
+  "导出结构化学习记录":"Export structured learning records",
+  "结构化导出包含课程、测评及资料库记录。登录凭据和原始附件除外。":"Structured exports include courses, assessments and material records. Sign-in credentials and original attachments are excluded.",
   "正在确认草稿可在本标签页恢复…":"Checking whether this draft can be restored in this tab…",
   "可在本标签页恢复草稿。":"This draft can be restored in this tab.",
   "草稿仅保留在当前页面，刷新前请复制需要的内容。":"This draft stays on this page. Copy anything you need before reloading.",

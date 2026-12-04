@@ -374,6 +374,22 @@ def verify_account_ui(browser):
             }""")
             assert "修订版 3），请计算：16、24。" in content[0]
             assert content[1] == ["A | B", "literal", "C", "valid"]
+            timetables = page.evaluate("""() => {
+              const profile = state.profile;
+              try {
+                state.profile = {...profile, timezone: 'America/New_York'};
+                const dates = [accountWallTime('2026-03-07', '09:00:00').toISOString(),
+                  accountWallTime('2026-03-07', '09:00:00', 1).toISOString(),
+                  accountWallTime('2026-11-01', '01:30:00').toISOString(),
+                  accountWallTime('2026-11-01', '01:30:00', 0, true).toISOString()];
+                state.profile = {...profile, timezone: 'Asia/Kuala_Lumpur'};
+                dates.push(accountWallTime('2026-12-05', '00:00:00').toISOString());
+                return dates;
+              } finally {state.profile = profile;}
+            }""")
+            assert timetables == ["2026-03-07T14:00:00.000Z", "2026-03-08T13:00:00.000Z",
+                                  "2026-11-01T05:30:00.000Z", "2026-11-01T06:30:00.000Z",
+                                  "2026-12-04T16:00:00.000Z"]
             page.locator("#question").fill("Private draft in page memory")
             assert page.evaluate("!Object.values(sessionStorage).some(value => value.includes('Private draft in page memory'))")
             assert page.locator("#cache-excerpt").is_disabled()

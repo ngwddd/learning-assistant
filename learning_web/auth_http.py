@@ -5,6 +5,7 @@ from http.cookies import CookieError, SimpleCookie
 import json
 import sqlite3
 
+from errors import ToolError
 from .auth_service import AuthError
 from . import account_profile
 
@@ -101,6 +102,8 @@ class AccountHTTP:
         except AuthError as error:
             retry = {"retry_after_s": error.retry} if error.retry else {}
             return handler._response(error.status, {"code": error.code, **retry})
+        except ToolError:
+            return handler._response(503, {"code": "E_BUSY", "retry_after_s": 2})
         except (json.JSONDecodeError, UnicodeError, RecursionError):
             return handler._response(400, {"code": "E_SCHEMA"})
         except ValueError:
