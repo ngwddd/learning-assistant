@@ -235,19 +235,20 @@ def change(db, ident, action, args):
         _revision(db, ident, revision, edited)
         supersede(db, item)
         db.execute("UPDATE memory_item SET revision=? WHERE id=?", (revision, ident))
-    elif action == "restore":
-        if state != "archived" or item["merged_into"]:
-            raise ToolError("E_CONFLICT", "仅可恢复未合并的已归档记忆项")
-        scheduled = any(schedule(db, item, name) for name in directions(item))
-        db.execute("UPDATE memory_item SET state=? WHERE id=?", ("paused" if scheduled else "quick", ident))
-    elif action in ("pause", "resume", "archive", "promote"):
-        transitions = {"pause": {"active": "paused"}, "resume": {"paused": "active"},
-                       "archive": {"quick": "archived", "active": "archived", "paused": "archived"},
-                       "promote": {"quick": "active"}}
-        target = transitions[action].get(state)
-        if target is None:
-            raise ToolError("E_CONFLICT", "当前记忆状态不支持此操作")
-        until = parse_time(args["until"]) if args.get("until") else None
+    elif action in ("pause", "resume", "archive", "promote", "restore"):
+        if action == "restore":
+            if state != "archived" or item["merged_into"]:
+                raise ToolError("E_CONFLICT", "仅可恢复未合并的已归档记忆项")
+            scheduled = any(schedule(db, item, name) for name in directions(item))
+            target = "paused" if scheduled else "quick"
+        else:
+            transitions = {"pause": {"active": "paused"}, "resume": {"paused": "active"},
+                           "archive": {"quick": "archived", "active": "archived", "paused": "archived"},
+                           "promote": {"quick": "active"}}
+            target = transitions[action].get(state)
+            if target is None:
+                raise ToolError("E_CONFLICT", "当前记忆状态不支持此操作")
+        until = parse_time(args["until"]) if action != "restore" and args.get("until") else None
         if until and until <= now():
             raise ToolError("E_SCHEMA", "保持期限应晚于现在")
         db.execute("UPDATE memory_item SET state=?, hold_until=COALESCE(?,hold_until) WHERE id=?",

@@ -24,6 +24,24 @@ class Phase4Tests(TestCase):
         self.assertFalse(matches("2 克（3 g）", "2 g", "normalized"))
         self.assertFalse(matches("2 A", "2 g", "normalized"))
         self.assertFalse(matches("2 克", "2 g", "strict"))
+        self.assertFalse(matches("2 克（2 g", "2 g", "normalized"))
+        self.assertFalse(matches("unknown A", "2 A", "normalized"))
+
+    def test_memory_import_deduplicates_without_overwriting_an_omitted_answer(self):
+        with TemporaryDirectory() as root, running(root, None) as call:
+            cards = [{"front": "Library", "back": "Books"}, {"front": "Ｌibrary", "back": "books"},
+                     {"front": "X", "back": "Y", "kind": "strict"},
+                     {"front": "x", "back": "Y", "kind": "strict"}]
+            imported = expect(call, "memory/import", {"title": "Vocabulary", "cards": cards})
+            self.assertEqual((imported["imported"], imported["skipped"]), (3, 1))
+            items = expect(call, "memory/items", {"batch": imported["batch"]})["items"]
+            ident = next(item["id"] for item in items if item["front"] == "Library")
+            unchanged = expect(call, "memory/change", {"id": ident, "action": "edit", "front": "Library"})
+            self.assertTrue(unchanged["reused"])
+            expect(call, "memory/change", {"id": ident, "action": "edit", "front": "Libraries"})
+            event = expect(call, "memory/start", {"id": ident, "mode": "quick", "direction": "forward"})
+            result = expect(call, "memory/recall", {"event_id": event["event_id"], "action": "submit", "answer": "Books"})
+            self.assertEqual(result["verdict"], "correct")
 
     def test_fifty_cards_independent_assisted_misses_and_shuffled_retest(self):
         with TemporaryDirectory() as root, running(root, None) as call:
@@ -54,6 +72,29 @@ class Phase4Tests(TestCase):
             shuffled = expect(call, "memory/round", {**args, "mode": "test"})["queue"]
             self.assertCountEqual(shuffled, queue)
             self.assertNotEqual(shuffled, queue)
+
+    def test_archived_recall_restores_schedule_without_resurrecting_merged_cards(self):
+        with TemporaryDirectory() as root, running(root, None) as call:
+            data = {"title": "Vocabulary", "cards": [{"front": "Word", "back": "Meaning"}]}
+            batch = expect(call, "memory/import", data)["batch"]
+            ident = expect(call, "memory/items", {"batch": batch})["items"][0]["id"]
+            duplicate_batch = expect(call, "memory/import", data)["batch"]
+            duplicate = expect(call, "memory/items", {"batch": duplicate_batch})["items"][0]["id"]
+
+            def change(action, **fields):
+                return expect(call, "memory/change", {"id": ident, "action": action, **fields})
+
+            change("archive")
+            self.assertEqual(change("restore")["state"], "quick")
+            change("promote")
+            event = expect(call, "memory/start", {"id": ident, "direction": "forward", "mode": "long"})
+            result = expect(call, "memory/recall", {"event_id": event["event_id"], "action": "submit", "answer": "Meaning"})
+            change("archive")
+            restored = change("restore")
+            self.assertEqual(restored["state"], "paused")
+            self.assertEqual(restored["directions"][0]["due_at"], result["due_at"])
+            change("merge", other_id=duplicate)
+            expect(call, "memory/change", {"id": ident, "action": "restore"}, expected=409)
 
     def test_timed_recall_promote_revision_pause_reopen_snapshot_and_legacy_card(self):
         start = datetime(2026, 1, 1, 2, tzinfo=timezone.utc)
