@@ -14,7 +14,7 @@ from secrets import token_urlsafe
 from storage.workspace_lock import workspace_lock
 from .auth_service import PUBLIC_FIELDS, digest, legacy_hash, new_password, username_key
 from .auth_store import USERS
-from .account_backup import backup_set, verify_backup_set
+from .account_backup import backup_set
 
 
 def legacy_config():
@@ -80,17 +80,25 @@ def migrate_legacy(store, registry, passwords, tokens, unlimited, *, apply=False
     return summary
 
 
-def open_deployed_auth(store, registry, *, migrate):
+def _verified_preflight(store, registry, prefix, *, required):
+    directory = os.environ.get("STUDY_AUTH_UPGRADE_BACKUPS")
+    if not directory:
+        if required:
+            raise ValueError("Configure a verified backup destination before account or workspace migration")
+        return None
+    target = Path(directory) / (prefix + uuid4().hex)
+    return backup_set(store, registry, target, rehearse=True)["manifest_sha256"]
+
+
+def open_deployed_auth(store, registry, *, migrate, require_backup=False):
     """Bootstrap once into a verified persistent layout, never recreate a lost identity DB."""
     store.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with workspace_lock(store.path.parent / ".auth-init.lock", timeout=10):
         def upgrade():
-            directory = os.environ.get("STUDY_AUTH_UPGRADE_BACKUPS")
-            if directory and store.version() == 1:
-                target = Path(directory) / ("identity-v2-preflight-" + uuid4().hex)
-                captured = backup_set(store, registry, target)
-                verify_backup_set(target, captured["manifest_sha256"])
-                print("Account migration backup verified:", captured["manifest_sha256"], flush=True)
+            if store.version() == 1:
+                digest = _verified_preflight(store, registry, "identity-v2-preflight-", required=require_backup)
+                if digest:
+                    print("Account migration backup verified:", digest, flush=True)
             store.upgrade()
 
         marker = store.path.parent / ".initialized"
@@ -116,16 +124,19 @@ def open_deployed_auth(store, registry, *, migrate):
         marker.touch(mode=0o600, exist_ok=False)
 
 
-def prepare_runtime_workspaces(store, registry, keys):
+def prepare_runtime_workspaces(store, registry, keys, *, require_backup=False):
     with workspace_lock(store.path.parent / ".auth-init.lock", timeout=10):
         pending = registry.unprepared(keys)
-        directory = os.environ.get("STUDY_AUTH_UPGRADE_BACKUPS")
-        if pending and directory:
-            target = Path(directory) / ("runtime-preflight-" + uuid4().hex)
-            captured = backup_set(store, registry, target)
-            verify_backup_set(target, captured["manifest_sha256"])
-            print("Workspace migration backup verified:", captured["manifest_sha256"], flush=True)
-        registry.prepare_existing(pending)
+        if pending:
+            digest = _verified_preflight(store, registry, "runtime-preflight-", required=require_backup)
+            if digest:
+                print("Workspace migration backup verified:", digest, flush=True)
+            registry.prepare_existing(pending)
+
+
+def _reject_deletion_hold(db, ident):
+    if db.execute("SELECT 1 FROM auth_settings WHERE key=?", ("deletion_hold:" + ident,)).fetchone():
+        raise ValueError("Account is frozen pending privacy retention review")
 
 
 class AccountAdmin:
@@ -185,6 +196,8 @@ class AccountAdmin:
         now = int(time())
         with self.store.connect() as db:
             user = db.execute(USERS + " WHERE username_key=?", (key,)).fetchone()
+            if user:
+                _reject_deletion_hold(db, user["id"])
         if not user:
             raise ValueError("Account does not exist")
         ident = user["id"]
@@ -193,13 +206,14 @@ class AccountAdmin:
                 raise ValueError("Only interrupted provisioning can be repaired")
             self.registry.repair(user["workspace_key"])
         if action == "enable":
-            self.registry.prepare_existing([user["workspace_key"]])
+            if user["status"] != "disabled":
+                raise ValueError("Only disabled accounts can be enabled")
+            prepare_runtime_workspaces(self.store, self.registry, [user["workspace_key"]], require_backup=True)
         with self.store.connect(write=True) as db:
             current = db.execute("SELECT * FROM users WHERE id=?", (ident,)).fetchone()
             if current["auth_version"] != user["auth_version"] or current["status"] != user["status"]:
                 raise ValueError("Account changed during the operation")
-            if db.execute("SELECT 1 FROM auth_settings WHERE key=?", ("deletion_hold:" + ident,)).fetchone():
-                raise ValueError("Account is frozen pending privacy retention review")
+            _reject_deletion_hold(db, ident)
             status = current["status"]
             if action == "issue-activation":
                 if status != "pending_activation":

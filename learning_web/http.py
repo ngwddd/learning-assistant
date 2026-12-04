@@ -34,7 +34,7 @@ from .auth_service import AuthError, AuthService, password_minimum
 from . import account_profile
 from .auth_store import AuthStore, auth_path
 from .workspace_layout import ready, workspace_paths
-from .workspace_registry import WorkspaceRegistry
+from .workspace_registry import WorkspaceReadiness, WorkspaceRegistry
 
 _MAX_BODY = 65536
 _PASSWORD_ROUNDS = 600_000
@@ -158,21 +158,10 @@ def make_server(address, root, credentials, *, provider=None, origins=(), call_l
     request_budget = {}
     verified_logins = {}
     cache_key = os.urandom(32)
-    storage_probe = {"expires": 0.0, "ok": False, "after": ""}
-    storage_probe_lock = Lock()
+    storage_probe = WorkspaceReadiness(auth.store.ready, auth.readiness_batch, registry.ready) if auth else None
 
     def deployment_ready():
-        if not auth:
-            return ready(workspaces.values())
-        with storage_probe_lock:
-            if monotonic() >= storage_probe["expires"]:
-                if not auth.store.ready():
-                    return False
-                users = auth.readiness_batch(storage_probe["after"])
-                storage_probe["ok"] = registry.ready(users)
-                storage_probe["after"] = users[-1] if len(users) == 16 else ""
-                storage_probe["expires"] = monotonic() + 10
-            return storage_probe["ok"]
+        return storage_probe.check() if storage_probe else ready(workspaces.values())
 
     def take_request(app, rate):
         if not rate:
@@ -593,10 +582,11 @@ def main(argv=None):
                 raise ValueError("Development cookies are only allowed for loopback HTTP")
             database = AuthStore(auth_path(args.root, os.environ.get("STUDY_AUTH_DB")))
             registry = WorkspaceRegistry(args.root)
-            open_deployed_auth(database, registry, migrate=os.environ.get("STUDY_AUTH_IMPORT_LEGACY") == "1")
+            open_deployed_auth(database, registry, migrate=os.environ.get("STUDY_AUTH_IMPORT_LEGACY") == "1",
+                               require_backup=not development)
             auth = AuthService(database, idle=int(os.environ.get("STUDY_AUTH_IDLE_SECONDS", 7200)),
                                lifetime=int(os.environ.get("STUDY_AUTH_MAX_AGE_SECONDS", 43200)))
-            prepare_runtime_workspaces(database, registry, auth.workspaces())
+            prepare_runtime_workspaces(database, registry, auth.workspaces(), require_backup=not development)
         clients = {} if auth else json.loads(os.environ.get("STUDY_WEB_CLIENTS", "{}"))
         password_hashes = {} if auth else json.loads(os.environ.get("STUDY_WEB_PASSWORDS", "{}"))
         adapter = DeepSeekResponses if args.provider == "deepseek" else OpenAIResponses

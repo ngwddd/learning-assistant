@@ -162,6 +162,10 @@ class AccountTests(TestCase):
                 with self.registry.application("Original", "unlimited").store():
                     self.fail("unprepared workspace unexpectedly opened")
         archives = self.root / "runtime-preflight"
+        with patch.dict(os.environ, {"STUDY_AUTH_UPGRADE_BACKUPS": ""}):
+            with self.assertRaisesRegex(ValueError, "verified backup destination"):
+                prepare_runtime_workspaces(self.db, self.registry, self.auth.workspaces(), require_backup=True)
+        self.assertEqual(self.registry.unprepared(self.auth.workspaces()), ["Original"])
         with patch.dict(os.environ, {"STUDY_AUTH_UPGRADE_BACKUPS": str(archives)}):
             prepare_runtime_workspaces(self.db, self.registry, self.auth.workspaces())
             prepare_runtime_workspaces(self.db, self.registry, self.auth.workspaces())

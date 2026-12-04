@@ -96,6 +96,7 @@ async function privacyCenter() {
       throw error;
     }
     state.profile = updated;
+    state.draftPolicyKnown = true;
     if (updated.draft_policy !== profile.draft_policy) {
       enforceDraftPolicy();
       accountChannel?.postMessage("privacy");

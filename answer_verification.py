@@ -10,13 +10,23 @@ from errors import ToolError
 _NUMBER = re.compile(r"[+-]?(?:[0-9]{1,30}(?:\.[0-9]{1,20})?|\.[0-9]{1,20})(?:[eE]([+-]?[0-9]{1,3}))?\Z")
 _SCI_NOTATION = re.compile(r"([+-]?[0-9.]+)\s*[×·]\s*10\s*\^\s*([+-]?[0-9]+)\Z")
 _SUPERSCRIPT = str.maketrans("⁺⁻⁰¹²³⁴⁵⁶⁷⁸⁹", "+-0123456789")
+_SUPER_DIGITS = "⁰¹²³⁴⁵⁶⁷⁸⁹"
+_WIDTH = {code: code - 0xFEE0 for code in range(0xFF01, 0xFF5F)}
+_WIDTH[0x3000] = " "
+
+
+def width_fold(text):
+    return normalize("NFC", text.translate(_WIDTH))
 
 
 def _numeric_text(text):
-    # NFKC alone would turn 10³ into 103 and lose the exponent boundary.
-    text = re.sub(r"([×·]\s*10)([⁺⁻]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+)(?![⁰¹²³⁴⁵⁶⁷⁸⁹\d])",
-                  lambda match: match[1] + "^" + match[2].translate(_SUPERSCRIPT), text)
-    return normalize("NFKC", text).strip().replace("−", "-")
+    text = width_fold(text).strip().replace("−", "-")
+    exponent = rf"([⁺⁻]?[{_SUPER_DIGITS}]+)"
+    if match := re.fullmatch(r"([+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+))\s*[×·]\s*10" + exponent, text):
+        return match[1] + "e" + match[2].translate(_SUPERSCRIPT)
+    if match := re.fullmatch(r"([+-]?)10" + exponent, text):
+        return match[1] + "1e" + match[2].translate(_SUPERSCRIPT)
+    return text
 
 
 def _number(text):
@@ -27,6 +37,36 @@ def _number(text):
     if not match or abs(int(match.group(1) or 0)) > 100:
         return None
     return Decimal(text)
+
+
+_UNITS = {alias: (dimension, Decimal(factor)) for dimension, entries in (
+    ("mass", (("g", "1"), ("克", "1"), ("kg", "1000"), ("千克", "1000"), ("公斤", "1000"), ("mg", ".001"), ("毫克", ".001"))),
+    ("length", (("m", "1"), ("km", "1000"), ("千米", "1000"), ("cm", ".01"), ("厘米", ".01"), ("mm", ".001"), ("毫米", ".001"))),
+    ("voltage", (("V", "1"), ("伏特", "1"), ("mV", ".001"), ("毫伏", ".001"), ("MV", "1000000"), ("kV", "1000"))),
+    ("current", (("A", "1"), ("安培", "1"), ("mA", ".001"), ("毫安", ".001"), ("MA", "1000000"),
+                 ("µA", ".000001"), ("μA", ".000001"), ("微安", ".000001"))),
+    ("resistance", (("Ω", "1"), ("ω", "1"), ("欧姆", "1"))),
+) for alias, factor in entries}
+_UNIT_VALUE = re.compile(r"(.+?)\s*(" + "|".join(map(re.escape, sorted(_UNITS, key=len, reverse=True))) + ")")
+
+
+def quantity(text):
+    """Normalize a supported, case-sensitive quantity to a dimension and base value."""
+    def parse(value):
+        parts = _UNIT_VALUE.fullmatch(value.strip())
+        number = _number(parts[1]) if parts else None
+        if number is None:
+            return None
+        dimension, factor = _UNITS[parts[2]]
+        with localcontext() as context:
+            context.prec = 256
+            return dimension, number.scaleb(factor.adjusted())
+
+    main, marker, alias = width_fold(text).partition("(")
+    measured = parse(main)
+    if marker and (not alias.endswith(")") or parse(alias[:-1]) != measured):
+        return None
+    return measured
 
 
 def validate_key(rule):
@@ -46,13 +86,21 @@ def check_answer(rule, answer):
         return "undecidable", "缺少原始作答，无法使用预设答案键核对"
     if rule["type"] == "numeric":
         unit = rule.get("unit")
-        numeric = _numeric_text(answer)
+        numeric = width_fold(answer).strip()
         if unit:
             normalized_unit = normalize("NFKC", unit).replace("·", "*")
-            entered = numeric.replace("·", "*")
-            if entered.endswith(normalized_unit):
-                numeric = numeric[:-len(normalized_unit)].rstrip()
-        observed = _number(numeric)
+            unit_parts = _UNITS.get(width_fold(unit))
+            measured = quantity(numeric) if unit_parts else None
+            if measured and measured[0] == unit_parts[0]:
+                with localcontext() as context:
+                    context.prec = 256
+                    observed = measured[1].scaleb(-unit_parts[1].adjusted())
+            else:
+                suffix = next((index for index in range(max(0, len(numeric) - 24), len(numeric))
+                               if normalize("NFKC", numeric[index:]).replace("·", "*") == normalized_unit), None)
+                observed = _number(numeric[:suffix] if suffix is not None else numeric)
+        else:
+            observed = _number(numeric)
         if observed is None:
             return ("undecidable", f"请填写一个数值，可以附上单位 {unit}。" if unit
                     else "本题只核对最终数值，请填写一个数字，例如 4 或 4.0。")

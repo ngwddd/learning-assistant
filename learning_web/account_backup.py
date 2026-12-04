@@ -48,7 +48,7 @@ def account_bindings(store):
     return [tuple(row) for row in rows]
 
 
-def backup_set(store, registry, destination):
+def backup_set(store, registry, destination, *, rehearse=False):
     """Capture the account database and all bound workspaces during a maintenance window."""
     destination = destination.absolute()
     if destination.resolve() != destination or destination.exists() or destination.is_relative_to(registry.root):
@@ -84,8 +84,11 @@ def backup_set(store, registry, destination):
             manifest.chmod(0o600)
             json.dump({"format": 1, "accounts_sha256": verify_backup(identity)["sha256"],
                        "captured_at": captured, "workspaces": workspaces}, output, sort_keys=True)
+        digest = file_digest(manifest)
+        if rehearse:
+            verify_backup_set(staging, digest)
         staging.rename(destination)
-    return {"workspaces": len(workspaces), "manifest_sha256": file_digest(destination / SET_MANIFEST)}
+    return {"workspaces": len(workspaces), "manifest_sha256": digest}
 
 
 def verify_backup_set(directory, expected_digest=None):

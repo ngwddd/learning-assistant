@@ -20,7 +20,9 @@ ENCODED_LIMIT = 4 * ((FILE_LIMIT + 2) // 3)
 EXCERPT_LIMIT = 3000
 _WORD = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 _MATH = "{http://schemas.openxmlformats.org/officeDocument/2006/math}"
-_WORD_SPACING = {"br": "\n", "cr": "\n", "tab": "\t"}
+_WORD_SPACING = {"br": "\n", "cr": "\n", "tab": "\t", "noBreakHyphen": "\u2011"}
+_SUPER = str.maketrans("0123456789+-()", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁽⁾")
+_SUB = str.maketrans("0123456789+-()", "₀₁₂₃₄₅₆₇₈₉₊₋₍₎")
 
 
 def _word_paragraph(paragraph, warnings):
@@ -35,6 +37,21 @@ def _word_run(element, warnings, depth=0):
         return element.text or ""
     if element.tag == _WORD + name and name in _WORD_SPACING:
         return _WORD_SPACING[name]
+    if element.tag in (_WORD + "moveFrom", _WORD + "del"):
+        return ""
+    if element.tag in (_WORD + "footnoteReference", _WORD + "endnoteReference"):
+        warnings.add("word_notes_omitted")
+        return "〔注释见 Word 原件〕"
+    if element.tag == _WORD + "r":
+        vertical = element.find(_WORD + "rPr/" + _WORD + "vertAlign")
+        if vertical is not None:
+            style = vertical.get(_WORD + "val")
+            if style in ("superscript", "subscript"):
+                value = "".join(_word_run(child, warnings, depth + 1) for child in element
+                                if child.tag != _WORD + "rPr")
+                if value and all(char in "0123456789+-()" for char in value):
+                    return value.translate(_SUPER if style == "superscript" else _SUB)
+                return ("^(" if style == "superscript" else "_(") + value + ")"
     if element.tag.startswith(_MATH):
         if name.endswith("Pr"):
             return ""
@@ -54,14 +71,15 @@ def _word_run(element, warnings, depth=0):
 def _word_rows(table, warnings):
     merged = {}
     for index, row in enumerate(table.findall(_WORD + "tr"), 1):
-        cells = []
+        cells, nested = [], []
         next_merged = {}
         for cell in row.findall(_WORD + "tc"):
-            content = " / ".join(_word_paragraph(p, warnings) for p in cell.iter(_WORD + "p"))
+            content = " / ".join(_word_paragraph(p, warnings) for p in cell.findall(_WORD + "p"))
             content = content.strip().replace("|", "\\|").replace("\n", " / ") or "（空）"
             span = cell.find(_WORD + "tcPr/" + _WORD + "gridSpan")
             width = 1 if span is None else max(1, min(200, int(span.get(_WORD + "val", "1"))))
             column = len(cells)
+            nested.extend((column + 1, child) for child in cell.findall(_WORD + "tbl"))
             vertical = cell.find(_WORD + "tcPr/" + _WORD + "vMerge")
             if vertical is not None:
                 if vertical.get(_WORD + "val") == "restart":
@@ -74,6 +92,22 @@ def _word_rows(table, warnings):
             cells.extend([content, *(["（合并）"] * (width - 1))])
         merged = next_merged
         yield "表格第 " + str(index) + " 行 | " + " | ".join(cells)
+        for column, child in nested:
+            yield from _word_nested_rows(child, warnings, index, column)
+
+
+def _word_nested_rows(table, warnings, row, column):
+    # Report nested table structure without recursing into unbounded table trees.
+    yield f"  子表（第 {row} 行，第 {column} 列）"
+    for index, item in enumerate(table.findall(_WORD + "tr"), 1):
+        cells = []
+        for cell in item.findall(_WORD + "tc"):
+            if cell.find(_WORD + "tbl") is not None:
+                warnings.add("word_table_partial")
+            content = " / ".join(_word_paragraph(p, warnings).strip().replace("|", "\\|")
+                                 for p in cell.findall(_WORD + "p"))
+            cells.append(content or "（空）")
+        yield f"    {index} | " + " | ".join(cells)
 
 
 def _word_text(data):
@@ -90,6 +124,8 @@ def _word_text(data):
         body = root
     lines, warnings = [], set()
     for element in body:
+        if element.tag in (_WORD + "moveFrom", _WORD + "del"):
+            continue
         if element.tag == _WORD + "tbl":
             lines.extend(_word_rows(element, warnings))
         elif element.tag == _MATH + "oMathPara":

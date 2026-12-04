@@ -3,6 +3,7 @@
 from collections import OrderedDict
 from pathlib import Path
 from threading import Lock
+from time import monotonic
 from weakref import WeakValueDictionary
 
 from errors import ToolError
@@ -11,6 +12,39 @@ from storage.workspace import WorkspaceRepository
 from .auth_service import WORKSPACE
 from .backup import ISOLATED_MARKER
 from .workspace_layout import databases, ready
+
+
+class WorkspaceReadiness:
+    """Rotate bounded storage checks without masking a failed batch."""
+
+    def __init__(self, identity_ready, next_batch, batch_ready, *, clock=monotonic, batch_size=16):
+        self.identity_ready = identity_ready
+        self.next_batch = next_batch
+        self.batch_ready = batch_ready
+        self.clock = clock
+        self.batch_size = batch_size
+        self._lock = Lock()
+        self._after = ""
+        self._expires = 0
+        self._previous_failed = self._cycle_failed = False
+
+    def check(self):
+        with self._lock:
+            now = self.clock()
+            if now < self._expires:
+                return not (self._previous_failed or self._cycle_failed)
+            if not self.identity_ready():
+                return False
+            keys = self.next_batch(self._after, self.batch_size)
+            if keys:
+                self._cycle_failed |= not self.batch_ready(keys)
+            if len(keys) < self.batch_size:
+                self._after = ""
+                self._previous_failed, self._cycle_failed = self._cycle_failed, False
+            else:
+                self._after = keys[-1]
+            self._expires = now + 10
+            return not (self._previous_failed or self._cycle_failed)
 
 
 class WorkspaceRegistry:

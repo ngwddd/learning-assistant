@@ -188,7 +188,6 @@ function materialEditor(item) {
   if (item?.extraction?.truncated) result.append(node("p", "此版本保存的是前 3000 字摘录。", "line-note"));
   if (item?.extraction?.page_limit) result.append(node("p", "此版本资料仅来自 PDF 前 12 页以内。", "line-note"));
   const historical = item && item.revision !== item.current_revision;
-  let allowLeave = () => true;
   if (item?.archived || historical) {
     result.append(node("p", item.content, "answer"));
   } else {
@@ -198,19 +197,38 @@ function materialEditor(item) {
       field.maxLength = 3000;
       field.classList.add("material-edit");
     }, "textarea");
-    allowLeave = () => title.value === (item?.title || "") && content.value === (item?.content || "") ||
-      confirm(translate("资料有未保存的修改，仍要离开？"));
+    const draftId = item ? item.id + ":v" + item.revision : "new";
+    const key = state.sessionKey && state.sessionKey + ":material-edit:" + draftId;
+    const draft = draftCache.read(key);
+    if (draft) {
+      title.value = draft.title;
+      content.value = draft.content;
+      result.append(node("p", "已恢复未保存的资料草稿。", "line-note"));
+    }
+    const changed = () => title.value !== (item?.title || "") || content.value !== (item?.content || "");
+    const storeDraft = () => draftCache.write(key, changed() ? {title: title.value, content: content.value} : null);
+    title.addEventListener("input", storeDraft);
+    content.addEventListener("input", storeDraft);
     actions(result, button("保存资料", async () => {
-      await api("library/save", {title: title.value.trim(), content: content.value,
-        ...(item && {id: item.id, base_revision: item.revision})});
-      await materialLibrary();
+      title.readOnly = content.readOnly = true;
+      try {
+        await api("library/save", {title: title.value.trim(), content: content.value,
+          ...(item && {id: item.id, base_revision: item.revision})});
+        draftCache.write(key, null);
+        await materialLibrary();
+      } finally {
+        title.readOnly = content.readOnly = false;
+      }
+    }), button("放弃未保存的修改", () => {
+      if (!changed() || !confirm(translate("放弃未保存的资料草稿？"))) return;
+      draftCache.write(key, null);
+      materialEditor(item);
     }));
   }
-  if (item) actions(result, button("从此版本制卡", () => allowLeave() && memoryDesk(item.content,
+  if (item) actions(result, button("从此版本制卡", () => memoryDesk(item.content,
     {material_id: item.id, material_revision: item.revision})),
-    button("查看资料版本", () => allowLeave() && materialVersions(item.id)));
+    button("查看资料版本", () => materialVersions(item.id)));
   if (item && !item.archived) actions(result, button("用此版本提问", () => {
-    if (!allowLeave()) return;
     showHome([pinnedMaterial(item)]);
     $("#material-row").open = true;
     saveHomeDraft();
@@ -235,11 +253,11 @@ function materialEditor(item) {
     comparison.scrollIntoView({block: "nearest"});
   }));
   if (item && !historical) actions(result, button(item.archived ? "恢复资料" : "归档资料", async () => {
-    if (!allowLeave() || !item.archived && !confirm(translate("归档这份资料？可以从归档列表恢复。"))) return;
+    if (!item.archived && !confirm(translate("归档这份资料？可以从归档列表恢复。"))) return;
     await api("library/archive", {id: item.id, archive: !item.archived});
     await materialLibrary();
   }));
-  actions(result, button("返回资料库", () => allowLeave() && materialLibrary()));
+  actions(result, button("返回资料库", () => materialLibrary()));
 }
 
 async function materialVersions(id) {
@@ -262,6 +280,10 @@ async function learningPreferences() {
     field.type = "number"; field.min = "5"; field.max = "240"; field.value = current.minutes ?? "";
   });
   actions(result, button("保存偏好", async () => {
+    if (!minutes.checkValidity()) {
+      minutes.focus();
+      throw new Error(translate("单次学习时长须为 5 到 240 分钟的整数。"));
+    }
     await api("profile/preference_save", {style: style.value, ...(minutes.value && {minutes: Number(minutes.value)})});
     await abilityProfile();
   }), button("返回能力档案", () => abilityProfile()));

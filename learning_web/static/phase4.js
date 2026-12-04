@@ -4,7 +4,17 @@ $("#agenda").addEventListener("click", () => perform(todayDesk, $("#agenda")));
 $("#memory-desk").addEventListener("click", () => perform(() => memoryDesk(), $("#memory-desk")));
 $("#practice-desk").addEventListener("click", () => perform(() => practiceDesk(), $("#practice-desk")));
 
-const offset = () => -new Date().getTimezoneOffset();
+function offset(now = new Date()) {
+  const timezone = state.profile?.timezone;
+  if (timezone) {
+    const timezoneName = new Intl.DateTimeFormat("en", {timeZone: timezone, timeZoneName: "longOffset"})
+      .formatToParts(now).find(part => part.type === "timeZoneName")?.value;
+    if (timezoneName === "GMT") return 0;
+    const match = timezoneName?.match(/^GMT([+-])(\d{2}):(\d{2})$/);
+    if (match) return (match[1] === "-" ? -1 : 1) * (Number(match[2]) * 60 + Number(match[3]));
+  }
+  return -now.getTimezoneOffset();
+}
 
 function input(label, host, configure = () => {}, tag = "input") {
   const wrap = node("label", label);
@@ -26,10 +36,14 @@ function selection(label, host, options) {
 }
 
 function cardLines(text, defaultKind = "front_back") {
-  return text.trim().split(/\r?\n/).filter(line => line.trim()).map(line => {
-    const [front, back, kind = defaultKind, tag = "", hint = ""] = line.split("\t").map(value => value.trim());
-    if (!front || !back) throw new Error("每行用 Tab 分隔问题和答案");
-    return {front, back, kind, tag, hint};
+  return text.split(/\r?\n/).flatMap((line, index) => {
+    if (!line.trim()) return [];
+    const columns = line.split("\t").map(value => value.trim());
+    const [front, back, kind, tag = "", hint = ""] = columns;
+    if (!front || !back || columns.length > 5) {
+      throw new Error(translate("第 {N} 行需要用 Tab 分隔问题和答案。").replace("{N}", index + 1));
+    }
+    return [{front, back, kind: kind || defaultKind, tag, hint}];
   });
 }
 
@@ -62,7 +76,8 @@ async function memoryDesk(seed = "", anchor = {}, batch) {
   }), button("确认导入", async () => {
     const cards = cardLines(confirmation.value || material.value, matching.value);
     const keys = cards.map(card => JSON.stringify([card.kind, ...[card.front, card.back].map(value =>
-      card.kind === "strict" ? value : value.normalize("NFKC").toLowerCase().replace(/\s+/g, " ").trim())]));
+      card.kind === "strict" || /^[+-]?[0-9０-９]/.test(value) ? value :
+        value.normalize("NFC").toLowerCase().replace(/\s+/g, " ").trim())]));
     const unique = new Set(keys).size;
     if (unique < cards.length && !confirm(translate("重复卡只导入一次，是否继续？") + " · " + unique + " / " + cards.length)) return;
     const pack = await api("memory/import", {...anchor, material_label: title.value.trim(), title: title.value.trim(), cards});
@@ -127,7 +142,7 @@ async function memoryDesk(seed = "", anchor = {}, batch) {
     kind.value = card.kind;
     const duplicate = selection("并入的重复项", entry, [["", "选择"],
       ...items.items.filter(other => other.id !== card.id && other.state !== "archived")
-        .map(other => [other.id, other.front])]);
+        .map(other => [other.id, other.front + " · " + other.title + " · v" + other.revision + " · " + other.id.slice(-6)])]);
     actions(entry, button("另存内容修订", async () => {
       await api("memory/change", {id: card.id, action: "edit", front: front.value, ...(back.value.trim() && {back: back.value}),
         kind: kind.value, tag: card.tag});
@@ -333,7 +348,7 @@ function planEditor(host, send, options = [], context, initialFields) {
     if (!goal.value.trim()) { goal.focus(); throw new Error("请填写周期目标"); }
     if (!Number.isInteger(Number(minutes.value)) || Number(minutes.value) < 1) {
       minutes.focus();
-      throw new Error("每项至少 1 分钟");
+      throw new Error(translate("每项预计时间须为至少 1 分钟的整数。"));
     }
     if (!lines.value.trim()) { lines.focus(); throw new Error("请填写至少一项实践任务"); }
     if (!firstDay.value) throw new Error("请选择首个任务日期");

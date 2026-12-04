@@ -23,19 +23,61 @@ ACTIONS = {
 }
 
 _EGRESS_FIELDS = {
-    "intent": frozenset({"question"}),
-    "knowledge_answer": frozenset({"question", "relation", "parent", "learner_materials",
-                                   "learner_material_versions", "memory"}),
-    "memory_candidates": frozenset({"material", "count"}),
-    "memory_recall_review": frozenset({"question", "reference", "answer"}),
-    "reasoning_check": frozenset({"prompt", "reference", "checks"}),
+    "translate_inquiry": "answer",
+    "review_quiz": "question seen_questions learner_materials explanation",
+    "review_quiz_check": "items seen_questions scenario_policy question source_example",
+    "lesson_help": "topic original example",
+    "guided_recall": "objective lesson_reference prerequisites node_strategy student_recall",
+    "intent": "question",
+    "knowledge_answer": "question relation parent learner_materials learner_material_versions memory",
+    "domain_profile": "goal baseline rules",
+    "course_plan": ("terminal hours_week deadline raw_goal materials constraints workspace_materials learning_preferences "
+                    "domain_strategy research_sources research_basis related_inquiries prior_ability_candidates learner_confirmed_subjects"),
+    "replan_segment": ("goal constraints anchor instruction domain_strategy scope nodes omitted_node_count recent_gaps "
+                       "remaining_minutes remaining_checkpoint_minutes sources domain_research teaching_mode workspace_materials "
+                       "learning_preferences prior_ability_candidates"),
+    "practice_question": ("node practice lesson recent_prompts assessment_purpose node_strategy research previous_exercise "
+                          "practice_role prior_ability_candidate"),
+    "course_first_exercise": "node practice lesson domain_strategy learner_goal first_exercise",
+    "practice_alignment": "node practice lesson node_strategy domain_strategy learner_goal first_exercise practice_role exercises",
+    "answer_review": "prompt reference answer node_strategy supporting_evidence transfer_rubric answer_key frozen_criteria",
+    "reasoning_check": "prompt reference checks",
+    "method_lesson": "topic objective strategy terms sources",
+    "method_review": "node scope method steps_to_review submissions node_strategy",
+    "research_compare": "topic sources",
+    "checkpoint_review": "domain_strategy method_requirements criteria submission",
+    "practice_cycle_candidates": "goal domain count language previous_feedback observations",
+    "memory_candidates": "material count",
+    "memory_recall_review": "question reference answer",
 }
+_PRIVATE_FIELDS = frozenset({"account_id", "user_id", "username", "workspace_key", "workspace_namespace", "quota_policy",
+                             "csrf_token", "csrf_digest", "token_digest", "password", "password_hash", "api_key",
+                             "activation_code", "current_password", "new_password"})
+_INQUIRY_RECORDS = {"parent": {"question", "previous_model_answer"}, "memory": {"front", "back", "kind", "revision"},
+                    "learner_material_versions": {"title", "revision"}}
 
 
 def validate_outbound(task, context):
     fields = _EGRESS_FIELDS.get(task)
-    if fields is not None and (not isinstance(context, dict) or not context.keys() <= fields):
+    if fields is None or not isinstance(context, dict) or not context.keys() <= set(fields.split()):
         raise ToolError("E_MODEL_CONFIG", "此任务含有未授权的模型上下文字段")
+    stack = [(context, 0)]
+    while stack:
+        value, depth = stack.pop()
+        if isinstance(value, dict) and depth <= 20 and not (_PRIVATE_FIELDS & value.keys()):
+            stack.extend((item, depth + 1) for item in value.values())
+        elif isinstance(value, (list, tuple)) and depth <= 20:
+            stack.extend((item, depth + 1) for item in value)
+        elif value is not None and type(value) not in (str, int, float, bool):
+            raise ToolError("E_MODEL_CONFIG", "此任务含有未授权的模型上下文内容")
+    if task == "knowledge_answer":
+        for field, accepted in _INQUIRY_RECORDS.items():
+            value = context.get(field)
+            if field not in context or field == "parent" and isinstance(value, str):
+                continue
+            records = value if isinstance(value, list) and field == "learner_material_versions" else [value]
+            if any(not isinstance(item, dict) or not item.keys() <= accepted for item in records):
+                raise ToolError("E_MODEL_CONFIG", "此任务含有未授权的模型上下文记录")
 
 
 @lru_cache(maxsize=1)

@@ -1,4 +1,4 @@
-"""Build frozen 0.0.5 and 0.1.7 snapshots in one process and restore with the current engine."""
+"""Generate frozen-version snapshots and restore them with the current engine."""
 
 from contextlib import closing
 from io import BytesIO
@@ -71,7 +71,8 @@ def verify(tree_ref, version, *, same_schema, portable=False):
                     if scope == "main":
                         marker = ("quiz_prompt_fingerprint_v1", "1")
                         assert marker in after_rows["meta"]
-                        after_rows["meta"].remove(marker)
+                        if marker not in before_rows["meta"]:
+                            after_rows["meta"].remove(marker)
                     assert before_rows == after_rows
                     added = set(store.table_names(scope)) - set(tables)
                     expected = ({"web_receipt", "web_draft", "web_model_run", "web_memory", "memory_item", "memory_content", "recall_event",
@@ -84,9 +85,10 @@ def verify(tree_ref, version, *, same_schema, portable=False):
                                        "quiz_erratum_history", "web_inquiry_languages"}
                         assert expected_ui <= set(store.table_names(scope))
                         added -= expected_ui
-                    exam_versions = ('0.2.7', '0.2.9', '0.3.0', '0.3.2', '0.3.3', '0.3.8', '0.3.9', '0.4.0', '0.4.1', '0.4.2')
+                    exam_versions = ('0.2.7', '0.2.9', '0.3.0', '0.3.2', '0.3.3', '0.3.8', '0.3.9',
+                                     '0.4.0', '0.4.1', '0.4.2', '0.4.3', '0.4.4-rc1.post1')
                     expected_exam = {'exam_paper'} if scope == 'main' and version not in exam_versions else set()
-                    added_v43 = {"learner_material_scope", "quiz_prompt_fingerprint"} if scope == "main" else set()
+                    added_v43 = {"learner_material_scope", "quiz_prompt_fingerprint"} - set(tables) if scope == "main" else set()
                     assert added == (set() if same_schema else expected) | expected_exam | added_v43
                     assert all(not rows for rows in table_rows(after, added).values())
             assert store.judgment_history(completed)[0]["attempt_id"] == attempt_id
@@ -139,6 +141,8 @@ with client(dest) as mcp:
 
 
 if __name__ == "__main__":
+    verify("v0.4.4-rc1.post1", "0.4.4-rc1.post1", same_schema=True, portable=True)
+    verify("v0.4.3", "0.4.3", same_schema=True, portable=True)
     verify("v0.4.2", "0.4.2", same_schema=True, portable=True)
     verify("v0.4.1", "0.4.1", same_schema=True, portable=True)
     verify("v0.4.0", "0.4.0", same_schema=True, portable=True)

@@ -13,7 +13,10 @@ function currentMaterials() {
 }
 
 function materialPayload(materials) {
-  return materials.map(item => item.content);
+  return materials.map(item => {
+    if (item.content.length > 3000) throw new Error(translate("每条摘录最多 3000 字符。较长资料可分段添加。"));
+    return item.content;
+  });
 }
 
 function materialSelection(materials, remove) {
@@ -87,6 +90,9 @@ function renderStagedMaterials() {
     if (item.truncated) preview.append(node("p", "已截取前 3000 字。", "line-note"));
     if (item.warnings?.includes("word_formula_partial")) {
       preview.append(node("p", "部分 Word 公式无法完整提取，请对照原文件。", "line-note"));
+    }
+    if (item.warnings?.some(warning => ["word_notes_omitted", "word_table_partial"].includes(warning))) {
+      preview.append(node("p", "部分 Word 注释或多层表格未完整提取，请对照原文件。", "line-note"));
     }
     if (item.page_limit) preview.append(node("p", "只读取 PDF 的前 12 页。", "line-note"));
     row.append(preview);

@@ -4,8 +4,35 @@ const $ = selector => document.querySelector(selector);
 const accountMode = window.location.pathname === "/app";
 const state = {mode: "auto", session: null, token: accountMode ? "" : sessionStorage.getItem("study-access") || "", account: null,
   workspace: new AbortController(), view: new AbortController(), sessionKey: null};
-const sensitiveDraftAllowed = () => !accountMode || state.profile?.draft_policy === "same_tab_explicit";
-const draftCache = createDraftCache(sessionStorage, sensitiveDraftAllowed, {legacyHome: !accountMode});
+const sensitiveDraftAllowed = () => !accountMode ||
+  state.draftPolicyKnown !== false && state.profile?.draft_policy === "same_tab_explicit";
+const draftCache = createDraftCache(sessionStorage, sensitiveDraftAllowed, {
+  legacyHome: !accountMode,
+  confirmPersistence: accountMode ? refreshDraftPolicy : undefined
+});
+let draftPolicyRequest;
+function refreshDraftPolicy() {
+  const workspace = state.workspace;
+  if (!state.account) return Promise.resolve(false);
+  if (draftPolicyRequest?.workspace === workspace) return draftPolicyRequest.promise;
+  const request = {workspace};
+  request.promise = identityRequest("privacy/settings").then(profile => {
+    if (workspace !== state.workspace) return false;
+    const previous = state.profile;
+    state.draftPolicyKnown = true;
+    if (!previous || profile.revision >= previous.revision) state.profile = profile;
+    enforceDraftPolicy();
+    return sensitiveDraftAllowed();
+  }).catch(() => {
+    if (workspace === state.workspace) {
+      state.draftPolicyKnown = false;
+      enforceDraftPolicy();
+    }
+    return false;
+  }).finally(() => { if (draftPolicyRequest === request) draftPolicyRequest = undefined; });
+  draftPolicyRequest = request;
+  return request.promise;
+}
 function sweepReadyDrafts() {
   if (!accountMode || state.profile) draftCache.sweep();
 }
@@ -287,11 +314,20 @@ function drawInquiry(question, response, knowledgeId, followups = [], context = 
   refreshSources();
   result.append(sources);
   const follow = input("你在哪一步卡住了？", notes, field => {field.rows = 2;}, "textarea");
-  if (followupDraft) {
-    notes.open = followupDraft.open;
-    follow.value = followupDraft.value;
+  const draftKey = state.sessionKey && knowledgeId ? state.sessionKey + ":followup:" + knowledgeId : null;
+  const savedFollowup = followupDraft || draftCache.read(draftKey);
+  if (savedFollowup) {
+    notes.open = savedFollowup.open;
+    follow.value = savedFollowup.value;
   }
-  actions(notes, button("提交追问", () => answer(follow.value.trim(), {...next, returnTo: revisit}, materials), true));
+  follow.addEventListener("input", () =>
+    draftCache.write(draftKey, follow.value.trim() ? {value: follow.value, open: true} : null));
+  actions(notes, button("提交追问", async () => {
+    if (!follow.value.trim()) return follow.focus();
+    await answer(follow.value.trim(), {...next, returnTo: revisit}, materials);
+    draftCache.write(draftKey, null);
+    follow.value = "";
+  }, true));
   if (context.returnTo || context.parent_id) actions(result, button("返回上一级问题",
     context.returnTo || (() => openInquiry(context.parent_id))));
   if (branches) {
@@ -607,9 +643,13 @@ function rememberActivity(activity) {
   if (state.sessionKey) sessionStorage.setItem(state.sessionKey + ":activity", JSON.stringify(activity));
 }
 
+let homeDraftRevision = 0;
 function saveHomeDraft() {
   const key = homeDraftKey();
   if (!key) return;
+  const revision = ++homeDraftRevision;
+  const notice = $("#draft-status");
+  notice.hidden = true;
   const question = $("#question").value, materials = $("#materials").value;
   const cacheExcerpt = $("#cache-excerpt").checked && sensitiveDraftAllowed();
   const references = stagedMaterials.filter(item => item.reference).map(item => item.reference);
@@ -619,7 +659,15 @@ function saveHomeDraft() {
       attachmentCount, references, mode: state.mode};
     const stored = {...draft, materials: cacheExcerpt ? materials : "",
       needsExcerpt: missingExcerpt || !cacheExcerpt && Boolean(materials.trim())};
-    draftCache.write(key, draft, {persistentValue: stored});
+    const write = draftCache.write(key, draft, {persistentValue: stored});
+    if (write instanceof Promise) {
+      notice.hidden = false;
+      labelText(notice, "正在确认草稿可在本标签页恢复…");
+      void write.then(saved => {
+        if (revision !== homeDraftRevision || key !== homeDraftKey()) return;
+        labelText(notice, saved ? "可在本标签页恢复草稿。" : "草稿仅保留在当前页面，刷新前请复制需要的内容。");
+      });
+    }
   } else draftCache.write(key, null);
 }
 
@@ -744,6 +792,8 @@ function resetWorkspace(token) {
   state.token = token;
   state.session = null;
   state.sessionKey = null;
+  state.profile = null;
+  state.draftPolicyKnown = false;
   courseMaterials.clear();
   if (token && !token.startsWith("basic:") && !accountMode) sessionStorage.setItem("study-access", token);
   else sessionStorage.removeItem("study-access");
@@ -782,10 +832,9 @@ function showHome(materials = []) {
     if (state.sessionKey) await showExamResume();
   });
 }
-$("#home").addEventListener("click", () => showHome());
+$("#home").addEventListener("click", () => perform(() => leaveActiveExam(showHome)));
 $("#history-page").addEventListener("click", () => {
-  resetView();
-  perform(async () => { await recent(); studyPage("history"); });
+  perform(() => leaveActiveExam(async () => { resetView(); await recent(); studyPage("history"); }));
 });
 $("#refresh").addEventListener("click", () => perform(recent, $("#refresh")));
 $("#usage").addEventListener("click", () => perform(async () => {
@@ -848,6 +897,7 @@ async function connectOnLoad() {
     resetWorkspace("account:" + active.workspace_namespace);
     state.account = active;
     state.profile = await identityRequest("profile/me");
+    state.draftPolicyKnown = true;
     clearOldBrowserState("study-web:" + state.token);
     enforceDraftPolicy();
     draftCache.sweep();
@@ -913,7 +963,8 @@ async function checkAccount() {
       return;
     }
     state.account = active;
-    document.body.hidden = false;
+    await refreshDraftPolicy();
+    if (before === state.workspace) document.body.hidden = false;
   } catch (error) {
     if (before === state.workspace && error.name !== "AbortError" && document.body.hidden) leaveAccount(false);
   }
@@ -921,10 +972,6 @@ async function checkAccount() {
 if (accountMode) {
   accountChannel?.addEventListener("message", event => {
     if (event.data === "logout") clearOldBrowserState();
-    if (event.data === "privacy" && state.account) identityRequest("profile/me").then(profile => {
-      state.profile = profile;
-      enforceDraftPolicy();
-    }).catch(() => {});
     checkAccount();
   });
   window.addEventListener("focus", checkAccount);
@@ -938,7 +985,7 @@ $("#logout").addEventListener("click", () => perform(async () => {
   leaveAccount(false);
 }, $("#logout")));
 let accountOperation;
-$("#privacy-center").addEventListener("click", () => perform(privacyCenter, $("#privacy-center")));
+$("#privacy-center").addEventListener("click", () => perform(() => leaveActiveExam(privacyCenter), $("#privacy-center")));
 let accountPasswordMinimum = 15;
 if (accountMode) loadPasswordMinimum().then(minimum => {
   accountPasswordMinimum = minimum;

@@ -22,6 +22,16 @@ class CandidateMaintenanceTests(TestCase):
         self.assertEqual(check_answer({"type": "numeric", "expected": "0.002"}, "2×10⁻³")[0], "ok")
         self.assertEqual(check_answer({"type": "numeric", "expected": "2000"}, "2×10³0")[0], "undecidable")
 
+    def test_recall_and_grade_use_the_same_quantity_rules(self):
+        for actual, reference in (("１ ｍＡ", "1 mA"), ("12毫安", "0.012 A"),
+                                  ("十二个", "12"), ("10³", "1000")):
+            self.assertTrue(retention.matches(actual, reference, "front_back"))
+        self.assertFalse(retention.matches("103", "10³", "front_back"))
+        self.assertNotEqual(check_answer({"type": "numeric", "expected": "103"}, "10³")[0], "ok")
+        for actual in ("１ ｍＡ", "0.001 A", "1 毫安"):
+            self.assertEqual(check_answer({"type": "numeric", "expected": "1", "unit": "mA"}, actual)[0], "ok")
+        self.assertNotEqual(check_answer({"type": "numeric", "expected": "1", "unit": "mA"}, "1 MA")[0], "ok")
+
     def test_search_keeps_accents_and_priority_survives_pause_resume(self):
         with TemporaryDirectory() as folder, closing(Store(folder)) as store:
             ident = knowledge.record(store.main, "ÉLAN-Study", "Small example")

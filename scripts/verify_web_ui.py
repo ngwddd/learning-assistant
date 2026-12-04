@@ -224,9 +224,11 @@ def verify_draft_flow(browser):
               const active = await api('exam/start', {paper_id: prepared.paper.id});
               await examDesk(sid, 'n01', active);
             }""")
-            page.locator("#home").click()
+            page.locator("#exam-answer-0").fill("Saved when leaving for home")
+            with page.expect_response(lambda response: response.url.endswith("/exam/save") and response.ok):
+                page.locator("#home").click()
             page.locator("#exam-resume").get_by_role("button", name="继续未交试卷", exact=True).click()
-            expect(page.locator("#exam-answer-0")).to_be_visible()
+            expect(page.locator("#exam-answer-0")).to_have_value("Saved when leaving for home")
         finally:
             page.close()
             server.shutdown()
@@ -388,6 +390,7 @@ def verify_account_ui(browser):
             page.locator("#materials").fill("A synthetic source excerpt")
             page.locator("#mode-choice").evaluate("(details) => {details.open = true;}")
             page.locator("[data-mode=learn]").click()
+            page.get_by_text("This draft can be restored in this tab.", exact=True).wait_for()
             page.reload()
             page.locator("#recent li").first.wait_for(state="attached")
             expect(page.locator("#question")).to_have_value("Synthetic home draft")
@@ -396,6 +399,15 @@ def verify_account_ui(browser):
             second = context.new_page()
             second.goto(url + "/app")
             second.locator("#question").wait_for()
+            second.evaluate("""async () => {
+              const {display_name, locale, timezone, revision} = await identityRequest("profile/me");
+              return identityRequest("profile/update", {display_name, locale, timezone, revision, draft_policy: "off"});
+            }""")
+            page.locator("#question").fill("Memory-only draft after remote policy change")
+            page.get_by_text("This draft stays on this page.", exact=False).wait_for()
+            assert page.evaluate("""!Object.values(sessionStorage).some(value =>
+              value.includes('Memory-only draft after remote policy change') || value.includes('A synthetic source excerpt'))""")
+            expect(page.locator("#question")).to_have_value("Memory-only draft after remote policy change")
             page.locator("#settings-menu summary").click()
             page.get_by_role("button", name="Sign out", exact=True).click()
             page.wait_for_url("**/login")
