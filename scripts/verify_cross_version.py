@@ -69,10 +69,16 @@ def verify(tree_ref, version, *, same_schema, portable=False):
                         "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
                     before_rows, after_rows = table_rows(before, tables), table_rows(after, tables)
                     if scope == "main":
-                        marker = ("quiz_prompt_fingerprint_v1", "1")
-                        assert marker in after_rows["meta"]
-                        if marker not in before_rows["meta"]:
-                            after_rows["meta"].remove(marker)
+                        for name in ("quiz_prompt_fingerprint_v1", "quiz_prompt_fingerprint_v2"):
+                            marker = (name, "1")
+                            assert marker in after_rows["meta"]
+                            if marker not in before_rows["meta"]:
+                                after_rows["meta"].remove(marker)
+                        for marker in list(after_rows["meta"]):
+                            if marker[0] == "runtime_schema_2" and not any(
+                                    old[0] == "runtime_schema_2" for old in before_rows["meta"]):
+                                assert store.prepared()
+                                after_rows["meta"].remove(marker)
                     assert before_rows == after_rows
                     added = set(store.table_names(scope)) - set(tables)
                     expected = ({"web_receipt", "web_draft", "web_model_run", "web_memory", "memory_item", "memory_content", "recall_event",
@@ -86,9 +92,9 @@ def verify(tree_ref, version, *, same_schema, portable=False):
                         assert expected_ui <= set(store.table_names(scope))
                         added -= expected_ui
                     exam_versions = ('0.2.7', '0.2.9', '0.3.0', '0.3.2', '0.3.3', '0.3.8', '0.3.9',
-                                     '0.4.0', '0.4.1', '0.4.2', '0.4.3', '0.4.4-rc1.post1', '0.4.4-rc2', '0.4.4')
+                                     '0.4.0', '0.4.1', '0.4.2', '0.4.3', '0.4.4-rc1.post1', '0.4.4-rc2', '0.4.4', '0.4.5-rc2')
                     expected_exam = {'exam_paper'} if scope == 'main' and version not in exam_versions else set()
-                    added_v43 = {"learner_material_scope", "quiz_prompt_fingerprint"} - set(tables) if scope == "main" else set()
+                    added_v43 = {"learner_material_scope", "quiz_prompt_fingerprint", "learner_material_warning"} - set(tables) if scope == "main" else set()
                     assert added == (set() if same_schema else expected) | expected_exam | added_v43
                     assert all(not rows for rows in table_rows(after, added).values())
             assert store.judgment_history(completed)[0]["attempt_id"] == attempt_id
@@ -141,6 +147,7 @@ with client(dest) as mcp:
 
 
 if __name__ == "__main__":
+    verify("a22fc1a012bacfa46e954180e745edbf290a170d", "0.4.5-rc2", same_schema=True, portable=True)
     verify("8f48c6725c6bf9908a32767e7741a1bbe31ff867", "0.4.4", same_schema=True, portable=True)
     verify("3d1b3fb49f73b40915e7e8ea50d7181f7faddebf", "0.4.4-rc2", same_schema=True, portable=True)
     verify("v0.4.4-rc1.post1", "0.4.4-rc1.post1", same_schema=True, portable=True)
