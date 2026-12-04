@@ -244,6 +244,11 @@ class Phase5Test(TestCase):
             earlier = expect(call, "library/open", {"id": item, "revision": 1})
             self.assertEqual(earlier["content"], "初始示例")
             expect(call, "plans/publish", {"draft_id": stale}, expected=409)
+            pinned = {"id": item, "revision": 1}
+            draft = expect(call, "plans/generate", {**scope, "material_refs": [pinned]})
+            self.assertEqual(draft["material_refs"][0]["revision"], 1)
+            self.assertEqual(model.contexts["course_plan"]["workspace_materials"][0]["content"], "初始示例")
+            self.assertEqual(expect(call, "learning/state", scope)["draft"]["material_refs"], draft["material_refs"])
             fresh = expect(call, "plans/generate", request)["draft_id"]
             context = model.contexts["course_plan"]
             self.assertEqual(context["learning_preferences"]["minutes"], 25)

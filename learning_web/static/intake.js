@@ -1,6 +1,8 @@
 "use strict";
 
 let stagedMaterials = [];
+let missingAttachmentCount = 0;
+let missingExcerpt = false;
 let intakeRevision = 0;
 let speechSession;
 const DICTATION_MS = 60_000;
@@ -46,9 +48,26 @@ function showIntakeMaterials() {
   }));
 }
 
+function showMissingAttachments() {
+  const status = $("#missing-attachments");
+  status.tabIndex = -1;
+  status.replaceChildren();
+  if (missingAttachmentCount) status.append(node("p", translate("刷新后需要重新选择附件") + " · " + missingAttachmentCount, "line-note"));
+  if (missingExcerpt) status.append(node("p", "上次的摘录未缓存。请重新粘贴，或明确不再使用。", "line-note"));
+  if (missingAttachmentCount || missingExcerpt) actions(status, button("不使用缺少的资料", () => {
+    missingAttachmentCount = 0;
+    missingExcerpt = false;
+    showMissingAttachments();
+    saveHomeDraft();
+  }));
+}
+
 function clearIntake(materials = []) {
   intakeRevision += 1;
   stagedMaterials = materials.filter(item => item.filename).map(item => ({...item}));
+  missingAttachmentCount = 0;
+  missingExcerpt = false;
+  showMissingAttachments();
   $("#materials").value = materials.find(item => !item.filename)?.content || "";
   $("#material-files").value = "";
   stopVoiceSession();
@@ -68,8 +87,11 @@ function renderStagedMaterials() {
     if (item.truncated) preview.append(node("p", "已截取前 3000 字。", "line-note"));
     if (item.page_limit) preview.append(node("p", "只读取 PDF 的前 12 页。", "line-note"));
     row.append(preview);
-    const save = button(item.saved ? "已保存" : "保存到资料库", async () => {
-      await api("library/save", {title: item.filename, content: item.content}, undefined, item.id + "-save");
+    const partial = item.truncated || item.page_limit;
+    if (partial) row.append(node("p", item.truncated ? "只保存前 3000 字的摘录。" : "只保存已读取的前 12 页以内内容。", "line-note"));
+    const save = button(item.saved ? "已保存" : partial ? "保存摘录到资料库" : "保存到资料库", async () => {
+      const title = partial ? item.filename.slice(0, 90) + (item.truncated ? " · 前 3000 字摘录" : " · PDF 前 12 页以内") : item.filename;
+      await api("library/save", {title, content: item.content}, undefined, item.id + "-save");
       item.saved = true;
       if (stagedMaterials.includes(item)) renderStagedMaterials();
     });
@@ -111,7 +133,10 @@ async function stageFiles(files) {
       if (!isCurrent()) return;
       if (stagedMaterials.length >= 3) throw new Error("暂存区已满");
       stagedMaterials.push({id: crypto.randomUUID(), filename: file.name, ...excerpt});
+      if (missingAttachmentCount) missingAttachmentCount -= 1;
+      showMissingAttachments();
       renderStagedMaterials();
+      saveHomeDraft();
     } catch (error) {
       if (!isCurrent()) return;
       messages.push(file.name + " · " + error.message);
@@ -236,7 +261,12 @@ function bindVoice(field, control, feedback, language) {
 
 document.addEventListener("DOMContentLoaded", () => {
   setupVoice();
-  $("#materials").addEventListener("input", showIntakeMaterials);
+  const excerpt = $("#materials");
+  excerpt.addEventListener("input", () => {
+    if (excerpt.value.trim()) missingExcerpt = false;
+    showMissingAttachments();
+    showIntakeMaterials();
+  });
   const drop = $("#material-drop"), picker = $("#material-files"), choose = $("#choose-material");
   choose.addEventListener("click", () => picker.click());
   picker.addEventListener("change", () => {

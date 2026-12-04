@@ -21,18 +21,19 @@ def execute(store, route, args):
             source.update(material_id=ref["id"], material_revision=ref["revision"], material_digest=ref["digest"])
         if args.get("material_label"):
             source["label"] = args["material_label"]
-        return {"batch": retention.import_cards(db, args["cards"], args["title"], source, store=store)}
+        cards = retention.unique_cards(args["cards"])
+        return {"batch": retention.import_cards(db, cards, args["title"], source, store=store),
+                "imported": len(cards), "skipped": len(args["cards"]) - len(cards)}
     if route == "memory/items":
         return {"items": retention.items(db, args.get("batch"))}
     if route == "memory/change":
         action = args["action"]
-        mandatory = {"edit": ("front", "back"), "merge": ("other_id",), "defer": ("until",)}.get(action, ())
+        mandatory = {"edit": ("front",), "merge": ("other_id",), "defer": ("until",)}.get(action, ())
         if any(key not in args for key in mandatory):
             raise ToolError("E_SCHEMA", "请完整填写记忆操作所需字段")
         item = retention.change(db, args["id"], action, args)
         if action == "edit" and not item.get("reused"):
-            retention.bind_course_recall(store, item["source"], [{**args, "revision": item["revision"],
-                                                                   "kind": item["kind"]}])
+            retention.bind_course_recall(store, item["source"], [retention._read(db, item["id"])])
         return item
     if route == "memory/round":
         return {"queue": retention.round_items(db, args.get("batch"), args["mode"])}

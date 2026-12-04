@@ -34,7 +34,10 @@ def _learning_state(store, args):
         planning.require_visible_course(store, sid)
         draft = planning.initial_drafts(store, sid).fetchone()
         if draft:
-            state["draft"] = {"draft_id": draft["id"], "outline": planning.draft_outline(json.loads(draft["plan"]))}
+            plan = json.loads(draft["plan"])
+            state["draft"] = {"draft_id": draft["id"], "outline": planning.draft_outline(plan),
+                              "exercise_pending": plan.get("_exercise_pending", False),
+                              "material_refs": plan.get("_context_basis", {}).get("materials", [])}
     if state.get("path"):
         _, seen = store.lesson_snapshot(state["session_id"], state["path"]["path_id"])
         state["completed_lessons"] = sorted(seen)
@@ -216,10 +219,13 @@ class Application:
             planning.require_visible_course(store, plan["session_id"])
             if plan.get("kind") == "replan":
                 raise ToolError("E_CONFLICT", "请通过调节草案确认入口应用")
+            if plan.pop("_exercise_pending", False):
+                raise ToolError("E_CONFLICT", "首练待核验，请先生成合格的首练")
             if store.goal_get(plan["session_id"]) != bound_goal:
                 raise ToolError("E_CONFLICT", "目标有变化，请重新生成草案")
             basis = plan.pop("_context_basis", None)
-            if basis is not None and planning.plan_basis(store, plan["session_id"], bound_goal, basis.get("material_ids")) != basis:
+            if basis is not None and planning.plan_basis(store, plan["session_id"], bound_goal,
+                    basis.get("material_ids"), basis.get("material_refs")) != basis:
                 raise ToolError("E_CONFLICT", "规划引用的资料、能力证据或课程状态已更新，请重新生成草案")
             published = publish_plan(store, plan)
             if basis and "preferences" in basis:
@@ -261,7 +267,19 @@ class Application:
                                "returned_run_ids": [item["run_id"] for item in usages if "run_id" in item]}
 
     def check_alignment(self, context, exercises):
-        context = {key: context[key] for key in ("node", "practice", "lesson", "node_strategy", "domain_strategy") if key in context}
+        context = {key: context[key] for key in ("node", "practice", "lesson", "node_strategy", "domain_strategy",
+                   "learner_goal", "first_exercise", "practice_role") if key in context}
+        goal = context.get("learner_goal", "")
+        if context.get("first_exercise") and _frictionless_bank(goal) and re.search(
+            r"(?:水平|平坦|平直)路(?:面|段)|平路|(?:flat|level|horizontal) (?:road|surface|turn)", goal, re.I
+        ) and re.search(r"首练|一道|简答|练习|first exercise|short.answer", goal, re.I):
+            for item in exercises:
+                reference = item["reference"]
+                if (not _frictionless_bank(item["prompt"])
+                        or not re.search(r"支持力|法向力|normal (?:force|reaction)", reference, re.I)
+                        or not re.search(r"水平[^，。]{0,10}分量|向圆心的分量|(?:horizontal|inward|radial) component",
+                                         reference, re.I)):
+                    raise ToolError("E_EXERCISE_ALIGNMENT", "首练需考查无摩擦倾斜弯道上支持力的水平分量")
         context["exercises"] = [{"prompt": item["prompt"], "reference": item["reference"],
                                  "answer_key": prompts.exercise_verification(item),
                                  "criteria": item["criteria"]} for item in exercises]
@@ -326,6 +344,13 @@ class Application:
 
 
 _VALUE_ONLY = re.compile(r"[+-]?(?:\d+(?:[.,]\d+)?|\.\d+)(?:[eE][+-]?\d+)?\s*[a-zA-ZµμΩ°℃℉元%²³/·^0-9-]*[。.]?")
+
+
+def _frictionless_bank(text):
+    return bool(re.search(r"无摩擦|不计摩擦|忽略摩擦|frictionless|no friction|negligible friction", text, re.I)
+                and re.search(r"倾斜弯道|斜弯道|倾斜路面|倾斜的弯道|banked (?:curve|turn|road|track)", text, re.I))
+
+
 _RESULT_PREFIX = re.compile(r"^(?:(?:答|结果|答案|电流(?:大小)?|结论|因此|所以)\s*(?:是|为|等于|[:：])?\s*|"
                             r"(?:the\s+)?(?:result|answer|current|force|conclusion)\s*(?:is|equals|[:=])?\s*|[a-z]\s*=\s*)",
                             re.IGNORECASE)

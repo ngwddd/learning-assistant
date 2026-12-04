@@ -135,8 +135,12 @@ class PhaseOneHTTPTest(unittest.TestCase):
                     self.assertEqual(usage["requests"], 2)
                     self.assertGreater(usage["metered_tokens"], 0)
                 else:
-                    self.assertEqual((status[0], status[1]["code"]), (429, "E_MODEL_BUDGET"))
+                    self.assertEqual(status[0], 200, status)
+                    self.assertTrue(status[1]["exercise_pending"])
+                    retried = call("plans/generate", {**scope, "repair_draft_id": status[1]["draft_id"]}, token=name)
+                    self.assertTrue(retried[1]["exercise_pending"])
                     self.assertEqual(call("model/status", {}, token=name)[1]["call_limit"], 1)
+                    self.assertEqual(call("model/status", {}, token=name)[1]["requests"], 1)
 
     def open(self, call):
         goal = "我想用电子表格记录每月开支"

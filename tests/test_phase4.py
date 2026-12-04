@@ -16,6 +16,15 @@ from tests.test_phase2 import expect
 
 
 class Phase4Tests(TestCase):
+    def test_equivalent_memory_units_while_strict_mode_keeps_exact_text(self):
+        from learning_core.retention import matches
+
+        self.assertTrue(matches("2 克（2 g）", "2 g", "normalized"))
+        self.assertTrue(matches("2000 mg", "2 g", "normalized"))
+        self.assertFalse(matches("2 克（3 g）", "2 g", "normalized"))
+        self.assertFalse(matches("2 A", "2 g", "normalized"))
+        self.assertFalse(matches("2 克", "2 g", "strict"))
+
     def test_fifty_cards_independent_assisted_misses_and_shuffled_retest(self):
         with TemporaryDirectory() as root, running(root, None) as call:
             cards = [{"front": f"Word {i}", "back": f"Meaning {i}", "hint": "Look for the prefix"} for i in range(50)]

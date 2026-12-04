@@ -72,7 +72,9 @@ def _state(value):
     if value.get("draft"):
         draft = value["draft"]
         result["draft"] = {"draft_id": draft["draft_id"], "outline": [
-            {"name": row["name"], "skills": _strings(row["skills"])} for row in draft["outline"]]}
+            {"name": row["name"], "skills": _strings(row["skills"])} for row in draft["outline"]],
+            "exercise_pending": draft.get("exercise_pending", False),
+            "material_refs": [_pick(ref, "id revision digest") for ref in draft.get("material_refs", [])]}
     if value.get("current_stage"):
         result["current_stage"] = _pick(value["current_stage"], "code name")
     if value.get("ready_nodes"):
@@ -131,7 +133,9 @@ def public_result(route, value):
         return {**_pick(value, "ok stage version path_id status reused"),
                 "path": _path(value["path"]), "first_session": _day(value["first_session"])}
     if route == "plans/generate":
-        return {**_pick(value, "draft_id"), "usage": _usage(value.get("usage", {})),
+        return {**_pick(value, "draft_id exercise_pending elapsed_ms"), "usage": _usage(value.get("usage", {})),
+                "material_refs": [_pick(ref, "id revision digest") for ref in value.get("material_refs", [])],
+                "repair_usage": _usage(value.get("repair_usage", {})),
                 "preview": {**_pick(value["preview"], "ok preview bands current_version"),
                             "warnings": _strings(value["preview"].get("warnings", []))},
                 "prior_ability_candidates": [_pick(row, "course_id path_version source_path node_code ability source_status "

@@ -310,7 +310,7 @@ class Phase2Test(unittest.TestCase):
             expect(call, "learning/gate", scope)
             expect(call, "learning/graduate", scope)
 
-    def test_bad_alignment_refuses_draft_and_knowledge_does_not_open_course(self):
+    def test_bad_alignment_saves_an_unpublishable_outline_for_later_repair(self):
         model = WebModel()
         model.aligned = False
         with TemporaryDirectory() as root, running(root, model) as call:
@@ -323,9 +323,25 @@ class Phase2Test(unittest.TestCase):
             sid = expect(call, "goals/open", {"raw_goal": "极限的定义"})["session_id"]
             scope = {"session_id": sid}
             expect(call, "goals/confirm", {**scope, "terminal": "学会极限定义"})
-            refused = expect(call, "plans/generate", scope, 422)
-            self.assertEqual(refused["code"], "E_EXERCISE_ALIGNMENT")
-            self.assertIsNone(expect(call, "learning/state", scope)["path"])
+            saved = expect(call, "plans/generate", scope)
+            self.assertTrue(saved["exercise_pending"])
+            self.assertEqual(expect(call, "learning/state", scope)["draft"]["draft_id"], saved["draft_id"])
+            expect(call, "plans/publish", {"draft_id": saved["draft_id"]}, 409)
+            model.aligned = True
+            fixed = expect(call, "plans/generate", {**scope, "repair_draft_id": saved["draft_id"]})
+            self.assertFalse(fixed["exercise_pending"])
+            self.assertEqual(fixed["outline"], saved["outline"])
+            self.assertTrue(expect(call, "plans/publish", {"draft_id": fixed["draft_id"]})["first_session"]["tasks"])
+
+    def test_explicit_banked_curve_transfer_rejects_flat_road_and_missing_component(self):
+        with TemporaryDirectory() as root:
+            app = Application(root, WebModel())
+            context = {"first_exercise": True,
+                       "learner_goal": "先讲水平路面静摩擦，再出一道独立简答，解释无摩擦倾斜弯道为什么能转弯。"}
+            with self.assertRaisesRegex(ToolError, "水平分量"):
+                app.check_alignment(context, [{"prompt": "平路汽车的最大速率", "reference": "静摩擦力提供向心力"}])
+            with self.assertRaisesRegex(ToolError, "水平分量"):
+                app.check_alignment(context, [{"prompt": "无摩擦倾斜弯道为什么能转弯", "reference": "支持力"}])
 
     def test_restoring_old_snapshot_does_not_reset_meter(self):
         with TemporaryDirectory() as root:

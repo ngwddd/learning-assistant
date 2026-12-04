@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 
 from learning_ai.provider import Generation
-from learning_contracts.review_quiz import validate_quiz
+from learning_contracts.review_quiz import check_exact_arithmetic, validate_quiz
 from learning_services.review_ui import topic_label
 from learning_web.backup import backup, restore
 from store import Store
@@ -47,6 +47,14 @@ class QuizModel(WebModel):
 
 
 class ReviewFlowTest(TestCase):
+    def test_numeric_quiz_answer_has_independent_verification(self):
+        item = {"zh": "计算 4 ÷ 8", "en": "Calculate 4 / 8", "correct_id": "a",
+                "options": [{"id": key, "zh": value, "en": value}
+                            for key, value in zip("abcd", ("0.5", "2", "4", "8"))]}
+        check_exact_arithmetic([item])
+        with self.assertRaisesRegex(ValueError, "基础算式"):
+            check_exact_arithmetic([{**item, "correct_id": "b"}])
+
     def test_quick_quiz_variant_and_stable_history_page(self):
         with TemporaryDirectory() as root, running(root, QuizModel()) as call:
             with closing(Store(Path(root) / "alpha")) as store, store.main:

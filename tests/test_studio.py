@@ -210,8 +210,10 @@ class StudioTest(TestCase):
                                    "reason": "题意更新"}
             active = expect(call, "exam/start", identity)["paper"]
             with patch("learning_services.exam_bank.retirement_log", return_value=picked):
-                reviewed = expect(call, "exam/submit", {**identity, "revision": active["revision"], "answers": [],
-                                                         "independent": True})["paper"]
+                submission = {**identity, "revision": active["revision"], "answers": [], "independent": True}
+                expect(call, "exam/submit", submission, 409)
+                reviewed = expect(call, "exam/submit", {**submission, "confirm_blank": True})["paper"]
+                self.assertEqual(expect(call, "exam/history", {})["papers"][0]["id"], reviewed["id"])
                 self.assertEqual(reviewed["score"]["possible"], 0)
                 self.assertEqual(reviewed["original_score"]["possible"], 3)
                 self.assertEqual(len(reviewed["reviews"]), 3)

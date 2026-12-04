@@ -62,6 +62,9 @@ def execution(store, sid, path, node, goal):
             else:
                 completed[item["step"]] = {**item, "id": eid}
     sequence = STEPS.get(method, COMMON)
+    if method == "example":
+        sequence = tuple((step, label, [("variant_prompt", "你选择的变式题面"), *fields])
+                         if step == "apply" else (step, label, fields) for step, label, fields in sequence)
     case_id = strategy.get("case_id")
     legacy = not path["spec"].get("launch", {}).get("method_execution")
     if method == "proof" and (case_id == "alternating" or (legacy and re.search(

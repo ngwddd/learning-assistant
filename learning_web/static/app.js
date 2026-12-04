@@ -211,7 +211,9 @@ async function recent(before) {
 
 async function answer(question, context = {}, materials = []) {
   if (!question) throw new Error("请输入想了解的问题");
-  const request = {question, ...context, bilingual: true, with_practice: context.mode === "answer"};
+  const parameters = {...context};
+  delete parameters.returnTo;
+  const request = {question, ...parameters, bilingual: true, with_practice: context.mode === "answer"};
   if (materials.length) request.materials = materialPayload(materials);
   const data = await api("knowledge/answer", request);
   drawInquiry(question, data.answer, data.knowledge_id, data.followups, context, data, materials);
@@ -221,6 +223,7 @@ async function answer(question, context = {}, materials = []) {
 function drawInquiry(question, response, knowledgeId, followups = [], context = {}, reading = {}, materials = []) {
   const title = reading.title?.trim() || shortInquiryTitle(question);
   show(title);
+  rememberActivity({type: "inquiry", id: knowledgeId});
   const original = node("details", "", "secondary-tools");
   original.append(node("summary", "原始提问"), node("p", question));
   result.append(original);
@@ -240,6 +243,8 @@ function drawInquiry(question, response, knowledgeId, followups = [], context = 
   const notes = node("details", "", "secondary-tools");
   notes.append(node("summary", "继续追问"));
   const next = {parent_id: knowledgeId, mode: isExplore ? "explore" : "answer"};
+  const revisit = () => drawInquiry(question, response, knowledgeId, followups, context,
+    {...reading, omit_parent_answer: next.omit_parent_answer}, materials);
   const omittedSource = reading.used_materials && !materials.length;
   if (omittedSource || reading.omit_parent_answer) next.omit_parent_answer = true;
   const branches = isExplore && followups.length ? section("继续探索") : null;
@@ -257,9 +262,11 @@ function drawInquiry(question, response, knowledgeId, followups = [], context = 
   refreshSources();
   result.append(sources);
   const follow = input("你在哪一步卡住了？", notes, field => {field.rows = 2;}, "textarea");
-  actions(notes, button("提交追问", () => answer(follow.value.trim(), next, materials), true));
+  actions(notes, button("提交追问", () => answer(follow.value.trim(), {...next, returnTo: revisit}, materials), true));
+  if (context.returnTo || context.parent_id) actions(result, button("返回上一级问题",
+    context.returnTo || (() => openInquiry(context.parent_id))));
   if (branches) {
-    actions(branches, ...followups.slice(0, 3).map(item => button(item, () => answer(item, next, materials))));
+    actions(branches, ...followups.slice(0, 3).map(item => button(item, () => answer(item, {...next, returnTo: revisit}, materials))));
     result.append(branches);
   }
   actions(result, button("生成学习路径", () => newCourse(question, next.omit_parent_answer ? undefined : knowledgeId, materials), true));
@@ -267,7 +274,7 @@ function drawInquiry(question, response, knowledgeId, followups = [], context = 
   more.append(node("summary", "复习与资料"));
   actions(more, button("开始 3 题自测", () => openQuiz(knowledgeId, inquiryTitle(question), undefined, undefined,
     {omitExplanation: Boolean(next.omit_parent_answer || reading.used_materials)})),
-    button("相关视频", () => relatedVideos(() => openInquiry(knowledgeId))));
+    button("相关视频", () => relatedVideos(revisit)));
   if (!reading.used_materials && !response.includes("<<EN>>")) actions(more, button("翻译已保存的讲解", async () => {
     const localized = await api("network/translate", {id: knowledgeId});
     drawInquiry(question, localized.answer, knowledgeId, followups, context,
@@ -333,21 +340,37 @@ async function prepareCourse(sid, job, storage) {
   result.append(node("p", job.goal), label, summary);
   courseMaterialNote(job);
   const saved = section("引用学习资料（最多三份）");
-  const picked = new Set(job.materialIds || []);
+  const picked = new Set(job.materialRefs?.map(ref => ref.id) || job.materialIds || []);
   const revisions = new Map((job.materialRefs || []).map(ref => [ref.id, ref.revision]));
   async function showMaterialOptions(beforeId) {
     const page = await api("library/list", beforeId ? {before_id: beforeId} : {});
     if (!page.items.length) return;
     more.replaceChildren();
     for (const item of page.items) {
-      const box = input(item.title + " · v" + item.revision, options, field => {
+      const chosenRevision = revisions.get(item.id);
+      const box = input(item.title + " · v" + (chosenRevision || item.revision), options, field => {
         field.type = "checkbox"; field.checked = picked.has(item.id);
       });
-      if (picked.has(item.id)) revisions.set(item.id, item.revision);
+      if (picked.has(item.id) && !revisions.has(item.id)) revisions.set(item.id, item.revision);
+      const previous = revisions.get(item.id);
+      if (picked.has(item.id) && previous !== item.revision) {
+        const notice = node("div");
+        notice.append(node("p", translate("保留原引用") + " · v" + previous + " → v" + item.revision));
+        actions(notice, button("查看两个版本", async () => {
+          const results = await Promise.all([previous, item.revision].map(revision => api("library/detail", {id: item.id, revision})));
+          notice.append(...results.map(version => inquiryText("v" + version.revision + "\n" + version.content)));
+        }), button("改用新版", () => {
+          revisions.set(item.id, item.revision);
+          box.parentElement.firstChild.nodeValue = item.title + " · v" + item.revision;
+          notice.remove();
+        }));
+        options.append(notice);
+      }
       box.addEventListener("change", () => {
         if (box.checked) {
           picked.add(item.id);
           revisions.set(item.id, item.revision);
+          box.parentElement.firstChild.nodeValue = item.title + " · v" + item.revision;
         } else {
           picked.delete(item.id);
           revisions.delete(item.id);
@@ -453,14 +476,14 @@ async function draftCourse(sid, workflow = null) {
   const {job, storage} = workflow || {};
   const materials = courseMaterials.get(job?.id) || [];
   for (const ref of job?.materialRefs || []) {
-    const current = await api("library/detail", {id: ref.id});
-    if (current.revision !== ref.revision || current.archived) {
+    const current = await api("library/detail", {id: ref.id, revision: ref.revision});
+    if (current.archived) {
       throw new Error(translate("资料版本已变化，请调整学习起点并重新选择资料。"));
     }
   }
   const request = {session_id: sid, method_execution: true, ...(materials.length ? {materials} : {}),
     ...(job?.subjects?.length ? {subjects: job.subjects} : {}),
-    ...(job?.materialIds?.length ? {material_ids: job.materialIds} : {})};
+    ...(job?.materialRefs?.length ? {material_refs: job.materialRefs} : {})};
   const id = job ? "draft-" + await requestHash([job.id, job.revision, request]) : undefined;
   let draft;
   try {
@@ -488,6 +511,8 @@ function showCourseDraft(sid, draft, workflow) {
   const list = node("ol", "", "path-bands");
   for (const band of draft.outline) list.append(node("li", band.name + " · " + band.skills.join("、")));
   result.append(list);
+  if (draft.material_refs?.length) result.append(node("p", translate("本草案引用版本") + " · " +
+    draft.material_refs.map(ref => ref.id + " v" + ref.revision).join("、"), "line-note"));
   courseMaterialNote(job);
   if (draft.prior_ability_candidates?.length) {
     const prior = section("可用于诊断的既有能力");
@@ -496,7 +521,11 @@ function showCourseDraft(sid, draft, workflow) {
     }
     result.append(prior);
   }
-  actions(result, button("开始第一节", async () => {
+  if (draft.exercise_pending) result.append(node("p", "课程结构已保存，首练待核验。可只重试首练。", "line-note"));
+  actions(result, draft.exercise_pending ? button("只重试首练", async () => {
+    const repaired = await api("plans/generate", {session_id: sid, repair_draft_id: draft.draft_id});
+    showCourseDraft(sid, repaired, workflow);
+  }, true) : button("开始第一节", async () => {
     await api("plans/publish", {draft_id: draft.draft_id});
     if (storage) clearCourseJob(storage, sid);
     await openCourse(sid);
@@ -535,29 +564,55 @@ document.querySelectorAll("[data-mode]").forEach(control => control.addEventList
 
 function homeDraftKey() { return state.sessionKey && state.sessionKey + ":home"; }
 
+function rememberActivity(activity) {
+  if (state.sessionKey) sessionStorage.setItem(state.sessionKey + ":activity", JSON.stringify(activity));
+}
+
 function saveHomeDraft() {
   const key = homeDraftKey();
   if (!key) return;
   const question = $("#question").value, materials = $("#materials").value;
-  if (question.trim() || materials.trim() || state.mode !== "auto") {
-    sessionStorage.setItem(key, JSON.stringify({question, materials, mode: state.mode}));
+  const cacheExcerpt = $("#cache-excerpt").checked;
+  const attachmentCount = stagedMaterials.length + missingAttachmentCount;
+  if (question.trim() || materials.trim() || state.mode !== "auto" || attachmentCount || missingExcerpt) {
+    sessionStorage.setItem(key, JSON.stringify({question, ...(cacheExcerpt && {materials}), cacheExcerpt,
+      needsExcerpt: missingExcerpt || !cacheExcerpt && Boolean(materials.trim()), attachmentCount, mode: state.mode}));
   } else sessionStorage.removeItem(key);
 }
 
+function readHomeDraft() {
+  const key = homeDraftKey();
+  const raw = key && sessionStorage.getItem(key);
+  if (!raw) return null;
+  const draft = JSON.parse(raw);
+  if (draft.cacheExcerpt !== true && Object.hasOwn(draft, "materials")) {
+    draft.needsExcerpt = Boolean(draft.needsExcerpt || draft.materials?.trim());
+    delete draft.materials;
+    sessionStorage.setItem(key, JSON.stringify(draft));
+  }
+  return draft;
+}
+
 function restoreHomeDraft() {
-  const raw = homeDraftKey() && sessionStorage.getItem(homeDraftKey());
-  if (!raw) return false;
-  const {question, materials, mode} = JSON.parse(raw);
-  $("#question").value = question;
-  clearIntake(materials ? [{content: materials}] : []);
-  $("#material-row").open = Boolean(materials);
-  setEntryMode(mode);
+  const draft = readHomeDraft();
+  if (!draft) return false;
+  const {question, materials, cacheExcerpt, needsExcerpt, attachmentCount, mode} = draft;
+  $("#cache-excerpt").checked = cacheExcerpt === true;
+  $("#question").value = question || "";
+  clearIntake(cacheExcerpt && materials ? [{content: materials}] : []);
+  missingAttachmentCount = attachmentCount || 0;
+  missingExcerpt = Boolean(needsExcerpt || !cacheExcerpt && materials);
+  showMissingAttachments();
+  $("#material-row").open = Boolean(materials || missingExcerpt || missingAttachmentCount);
+  setEntryMode(mode || "auto");
+  saveHomeDraft();
   return true;
 }
 
 $("#entry").addEventListener("input", saveHomeDraft);
+$("#cache-excerpt").addEventListener("change", saveHomeDraft);
 
-async function runEntry(mode, content, materials = currentMaterials(), count = 3) {
+async function runEntry(mode, content, materials = currentMaterials(), count = 3, scenario) {
   const key = homeDraftKey();
   const original = key && sessionStorage.getItem(key);
   if (mode === "learn") {
@@ -567,7 +622,7 @@ async function runEntry(mode, content, materials = currentMaterials(), count = 3
       ...(materials.length ? {materials: materialPayload(materials)} : {})});
     drawInquiry(content, data.answer, data.knowledge_id, [], {mode: "answer"}, data, materials);
     await recent();
-    await openQuiz(data.knowledge_id, inquiryTitle(content), undefined, undefined, {count});
+    await openQuiz(data.knowledge_id, inquiryTitle(content), undefined, undefined, {count, scenario});
   } else {
     await answer(content, {mode}, materials);
   }
@@ -584,7 +639,8 @@ async function runEntry(mode, content, materials = currentMaterials(), count = 3
 function chooseEntry(mode, content, materials) {
   if (mode !== "memory") return runEntry(mode, content, materials);
   show("选择自测题量");
-  actions(result, button("快速 · 1 题", () => runEntry(mode, content, materials, 1)),
+  actions(result, button("按原题核对 · 1 题", () => runEntry(mode, content, materials, 1, "original")),
+    button("快速 · 1 题", () => runEntry(mode, content, materials, 1)),
     button("标准 · 3 题", () => runEntry(mode, content, materials), true),
     button("返回学习首页", () => showHome()));
   focusLearningResult();
@@ -594,6 +650,11 @@ $("#entry").addEventListener("submit", event => {
   event.preventDefault();
   const content = $("#question").value.trim();
   if (!content) return;
+  if (missingAttachmentCount || missingExcerpt) {
+    $("#material-row").open = true;
+    $("#missing-attachments").focus();
+    return;
+  }
   const materials = currentMaterials();
   perform(async () => {
     const mode = state.mode === "auto" ? (await api("knowledge/intent", {question: content})).mode : state.mode;
@@ -631,6 +692,7 @@ function resetWorkspace(token) {
   studyPage("home");
   for (const id of ["#recent", "#usage-info", "#status"]) $(id).replaceChildren();
   for (const id of ["#question", "#materials"]) $(id).value = "";
+  $("#cache-excerpt").checked = false;
   setEntryMode("auto");
   clearIntake();
   for (const id of ["#go", "#refresh", "#usage"]) { $(id).disabled = false; $(id).removeAttribute("aria-busy"); }
@@ -653,6 +715,7 @@ function showHome(materials = []) {
   courseMaterials.clear();
   clearIntake(materials);
   studyPage("home");
+  rememberActivity({type: "home"});
   if (!materials.length) restoreHomeDraft();
 }
 $("#home").addEventListener("click", () => showHome());
@@ -670,6 +733,7 @@ $("#usage").addEventListener("click", () => perform(async () => {
 }, $("#usage")));
 async function restoreWorkspace() {
   state.sessionKey = await workspaceKey("session");
+  readHomeDraft();
   const storage = await workspaceKey("course");
   const job = readCourseJob(storage);
   sessionStorage.removeItem(await workspaceKey("material-intake"));
@@ -680,7 +744,17 @@ async function restoreWorkspace() {
     return examDesk(state.session, assessment.paper.node_code, assessment);
   }
   const history = await recent();
-  if (restoreHomeDraft()) return;
+  const activity = JSON.parse(sessionStorage.getItem(state.sessionKey + ":activity") || "null");
+  if (activity?.type === "home") { restoreHomeDraft(); return; }
+  const resume = async action => {
+    try { await action(); return true; }
+    catch (error) { if (error.code !== "E_NOTFOUND") throw error; return false; }
+  };
+  if (activity?.type === "course" && await resume(() => openCourse(activity.id))) return;
+  if (activity?.type === "quiz" && await resume(() => openQuiz(activity.id, activity.title))) return;
+  if (activity?.type === "inquiry" && await resume(() => openInquiry(activity.id))) return;
+  if (activity?.type === "recall" && await resume(resumeRecall)) return;
+  if (!activity && restoreHomeDraft()) return;
   const quiz = sessionStorage.getItem(state.sessionKey + ":quiz");
   const previousQuiz = history.history.find(entry => entry.kind === "inquiry" && entry.id === quiz);
   if (previousQuiz) return openQuiz(quiz, previousQuiz.title);
@@ -698,7 +772,8 @@ async function restoreWorkspace() {
   if (job && !job.sessionId) return showPendingJob(job, storage);
   if (history.pending_course) return openCourse(history.pending_course.id);
   const sid = sessionStorage.getItem(state.sessionKey);
-  if (sid && history.history.some(entry => entry.kind === "course" && entry.id === sid)) await openCourse(sid);
+  if (sid && await resume(() => openCourse(sid))) return;
+  restoreHomeDraft();
 }
 async function connectOnLoad() {
   if (accountMode) {
@@ -790,6 +865,11 @@ $("#logout").addEventListener("click", () => perform(async () => {
   leaveAccount(false);
 }, $("#logout")));
 let accountOperation;
+let accountPasswordMinimum = 8;
+if (accountMode) loadPasswordMinimum().then(minimum => {
+  accountPasswordMinimum = minimum;
+  for (const id of ["#account-new", "#account-confirm"]) $(id).minLength = minimum;
+});
 function showAccountDialog(operation, title) {
   accountOperation = operation;
   $("#settings-menu").open = false;
@@ -830,7 +910,9 @@ $("#account-form").addEventListener("submit", async event => {
   } catch (error) {
     const message = ({E_AUTH: "当前密码不正确或登录已过期。", E_PASSWORD_POLICY: "请使用不同且不易猜测的 8 字符以上密码。",
       E_RATE_LIMIT: "尝试过于频繁，请稍后再试。"})[error.message] || "暂时无法完成，请稍后重试。";
-    labelText($("#account-message"), message);
+    if (error.message === "E_PASSWORD_POLICY") $("#account-message").textContent =
+      translate(message).replace("8", String(accountPasswordMinimum));
+    else labelText($("#account-message"), message);
   } finally {
     controls.forEach(control => { control.disabled = false; });
     current.value = replacement.value = confirmation.value = "";

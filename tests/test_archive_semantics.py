@@ -148,7 +148,7 @@ class ArchiveSemanticsTests(TestCase):
             paper = expect(call, "exam/prepare", {**target, "track": "math"})["paper"]
             paper = expect(call, "exam/start", {"paper_id": paper["id"]})["paper"]
             scored = expect(call, "exam/submit", {"paper_id": paper["id"], "revision": paper["revision"],
-                                                  "answers": [], "independent": True})["paper"]
+                                          "answers": [], "independent": True, "confirm_blank": True})["paper"]
             reviewed_item = scored["score"]["items"][0]
             expect(call, "exam/appeal", {"paper_id": paper["id"], "item_id": reviewed_item["id"], "reason": "核对答案"})
             archive = backup(root / "alpha", root / "backups")

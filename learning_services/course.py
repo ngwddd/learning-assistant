@@ -299,10 +299,20 @@ def prepare_model(app, route, args):
         if args.get("bilingual"):
             instructions += ("\n用同一次生成返回两种语言。answer 字段先写中文，再另起一行写 <<EN>>，然后写内容相同的英文。"
                              "保留公式与专有名词。followups 保持提问语言。")
+        branch_limit = 3
+        if mode == "explore":
+            size = re.search(r"(?:只(?:给|要|列|生成)|恰好|exactly\s+|only\s+)([一两二三123]|one|two|three)\s*(?:条|个|支|branches?)",
+                             args["question"], re.I)
+            if size:
+                branch_limit = {"一": 1, "两": 2, "二": 2, "三": 3, "1": 1, "2": 2, "3": 3,
+                                "one": 1, "two": 2, "three": 3}[size[1].lower()]
+                instructions += f" 正文分支与 followups 均为 {branch_limit} 条，主题一一对应。"
         answer, usage = app._model("knowledge_answer", instructions, context, schema,
                                    2700 if practice else 2200 if args.get("bilingual") else 1200)
         if mode in ("answer", "memory"):
             answer["followups"] = []
+        elif mode == "explore":
+            answer["followups"] = answer["followups"][:branch_limit]
 
         direct_source = bool(args.get("materials"))
 
@@ -451,6 +461,8 @@ def prepare_model(app, route, args):
         segment = prompts.replan_segment(answer, active["spec"]["launch"]["first_session_minutes"])
     elif route == "learning/next_exercise":
         instructions = prompts.TRANSFER if transfer else prompts.PRACTICE
+        if transfer:
+            context["practice_role"] = "transfer"
         if diagnostic:
             context["prior_ability_candidate"] = diagnostic
             instructions += " 用不同情境诊断旧能力在当前节点的应用，要求独立作答。旧课程记录仅作为出题线索。"
@@ -460,6 +472,8 @@ def prepare_model(app, route, args):
                              "保留必要条件，不能只重述原题或照搬讲解例题。")
         answer, usage = app.generate_checked_exercises("practice_question", instructions, context,
             prompts.TRANSFER_SCHEMA if transfer else prompts.EXERCISE_SCHEMA, 1250, lambda value: (value,))
+        if transfer and (example_prompt := (context["lesson"].get("example") or {}).get("prompt")) and same_problem(answer["prompt"], example_prompt):
+            raise ToolError("E_EXERCISE_ALIGNMENT", "迁移题须与讲解例题采用不同情境")
         if previous:
             example = context["lesson"].get("example", {}).get("prompt", "")
             if any(text and same_problem(answer["prompt"], text)

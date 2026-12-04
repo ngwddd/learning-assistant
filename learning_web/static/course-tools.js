@@ -229,6 +229,9 @@ function methodSteps(values, sid) {
     return block;
   }
   block.append(node("h4", next.label));
+  if (values.method === "example" && next.id === "apply") {
+    block.append(node("p", "此方法步骤需要你提供一题独立变式。请写出题面、变更条件和独立作答。提交只记录过程，仍需核对。", "line-note"));
+  }
   let read;
   if (next.case === "alternating") {
     const proof = proofForm();

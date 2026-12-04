@@ -32,11 +32,14 @@ const copy = {
 let language = localStorage.getItem("study-locale") === "en" ? 1 : 0;
 let theme = localStorage.getItem("study-theme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
 let mode = "signIn", session, message, retryUntil = 0, cooldown;
+let passwordMinimum = 8;
 const form = field("login-form");
 const submitLogin = form.querySelector("[type=submit]");
 const username = field("login-name"), secret = field("login-secret"), replacement = field("new-secret");
 const confirmation = field("confirm-secret"), capsNotice = field("caps-notice");
-const t = key => copy[key][language];
+const t = key => ["passwordHelp", "policy"].includes(key)
+  ? copy[key][language].replace("8", String(passwordMinimum)) : copy[key][language];
+loadPasswordMinimum().then(minimum => { passwordMinimum = minimum; paint(); });
 
 function paint() {
   document.documentElement.lang = language ? "en" : "zh-Hans";
@@ -129,7 +132,7 @@ form.onsubmit = async event => {
     paint();
     return;
   }
-  if (mode !== "signIn" && (replacement.value !== confirmation.value || [...replacement.value.trim()].length < 8)) {
+  if (mode !== "signIn" && (replacement.value !== confirmation.value || [...replacement.value.trim()].length < passwordMinimum)) {
     message = replacement.value !== confirmation.value ? "mismatch" : "policy";
     paint();
     (message === "mismatch" ? confirmation : replacement).focus();

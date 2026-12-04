@@ -43,6 +43,22 @@ class DeploymentTest(TestCase):
             self.assertEqual(call("library/extract", {"filename": "broken.docx", "data": "dGVzdA=="})[0], 400)
             self.assertEqual(call("library/list", {})[1]["items"], [])
 
+    def test_intake_preserves_word_table_cells_and_chinese_csv(self):
+        from learning_services.intake import extract
+
+        document = BytesIO()
+        with ZipFile(document, "w") as archive:
+            archive.writestr("word/document.xml",
+                             '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+                             '<w:body><w:tbl><w:tr><w:tc><w:p><w:r><w:t>项目</w:t></w:r></w:p></w:tc>'
+                             '<w:tc><w:p/></w:tc><w:tc><w:p><w:r><w:t>合计</w:t></w:r></w:p></w:tc>'
+                             '</w:tr></w:tbl></w:body></w:document>')
+        args = {"filename": "table.docx", "data": b64encode(document.getvalue()).decode("ascii")}
+        self.assertEqual(extract(args)["content"], "表格第 1 行 | 项目 | （空） | 合计")
+        text = "科目,成绩\n数学,90"
+        args = {"filename": "grades.csv", "data": b64encode(text.encode("gb18030")).decode("ascii")}
+        self.assertEqual(extract(args)["content"], text)
+
     @skipUnless(shutil.which("pdftotext"), "requires the deployed Poppler extractor")
     def test_pdf_text_and_empty_page(self):
         def pdf(text):

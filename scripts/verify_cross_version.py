@@ -79,7 +79,9 @@ def verify(tree_ref, version, *, same_schema, portable=False):
                                        "quiz_erratum_history", "web_inquiry_languages"}
                         assert expected_ui <= set(store.table_names(scope))
                         added -= expected_ui
-                    assert added == ((set() if same_schema else expected) | ({'exam_paper'} if scope == 'main' and version not in ('0.2.7', '0.2.9', '0.3.0', '0.3.2', '0.3.3', '0.3.8', '0.3.9', '0.4.0') else set()))
+                    exam_versions = ('0.2.7', '0.2.9', '0.3.0', '0.3.2', '0.3.3', '0.3.8', '0.3.9', '0.4.0', '0.4.1')
+                    expected_exam = {'exam_paper'} if scope == 'main' and version not in exam_versions else set()
+                    assert added == (set() if same_schema else expected) | expected_exam
                     assert all(not rows for rows in table_rows(after, added).values())
             assert store.judgment_history(completed)[0]["attempt_id"] == attempt_id
             assert store.graduation_history(completed)[0]["basis"]["checkpoints"]["B1"] == checkpoint_id
@@ -131,6 +133,7 @@ with client(dest) as mcp:
 
 
 if __name__ == "__main__":
+    verify("v0.4.1", "0.4.1", same_schema=True, portable=True)
     verify("v0.4.0", "0.4.0", same_schema=True, portable=True)
     verify("v0.3.9", "0.3.9", same_schema=True, portable=True)
     verify("v0.3.8", "0.3.8", same_schema=True, portable=True)

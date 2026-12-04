@@ -2,6 +2,8 @@
 
 from datetime import datetime, timedelta, timezone
 import json
+import re
+from decimal import Decimal
 from random import SystemRandom
 import unicodedata
 from uuid import uuid4
@@ -13,6 +15,7 @@ from teaching_policy import term_key
 from learning_contracts.vocabulary import KINDS
 from learning_policy import EVIDENCE_FRESH_DAYS
 from errors import ToolError
+from answer_verification import _number
 import learning_clock
 from learning_core.lessons import lesson_inventory
 from storage.common import content_digest
@@ -49,7 +52,49 @@ def _normalized(value):
 def matches(given, expected, kind):
     if kind == "strict":
         return given.strip() == expected.strip()
-    return _normalized(given) == _normalized(expected)
+    if _normalized(given) == _normalized(expected):
+        return True
+    value = _quantity(expected)
+    return value is not None and _quantity(given) == value
+
+
+_QUANTITY_PATTERN = re.compile(r"(.+?)\s*(千克|公斤|毫克|克|千米|厘米|毫米|欧姆|伏特|安培|kg|mg|km|cm|mm|Ω|ω|mA|mV|[gmVA])")
+_UNITS = {unit: (base, Decimal(factor)) for base, entries in (
+    ("g", (("g", "1"), ("克", "1"), ("kg", "1000"), ("千克", "1000"), ("公斤", "1000"), ("mg", ".001"), ("毫克", ".001"))),
+    ("m", (("m", "1"), ("km", "1000"), ("千米", "1000"), ("cm", ".01"), ("厘米", ".01"), ("mm", ".001"), ("毫米", ".001"))),
+    ("V", (("V", "1"), ("伏特", "1"), ("mV", ".001"))),
+    ("A", (("A", "1"), ("安培", "1"), ("mA", ".001"))),
+    ("Ω", (("Ω", "1"), ("ω", "1"), ("欧姆", "1"))),
+) for unit, factor in entries}
+
+
+def _quantity(text):
+    text = unicodedata.normalize("NFKC", text).strip()
+    main, marker, alias = text.partition("(")
+    def parse(value):
+        parts = _QUANTITY_PATTERN.fullmatch(value.strip())
+        magnitude = _number(parts[1]) if parts else None
+        if magnitude is not None:
+            unit, factor = _UNITS[parts[2]]
+            return unit, magnitude * factor
+        return None
+    measured = parse(main)
+    if marker and (not alias.endswith(")") or parse(alias[:-1]) != measured):
+        return None
+    return measured
+
+
+def unique_cards(cards):
+    seen = set()
+    result = []
+    for card in cards:
+        kind = card.get("kind", "front_back")
+        front, back = (card[key].strip() if kind == "strict" else _normalized(card[key]) for key in ("front", "back"))
+        key = (kind, front, back)
+        if key not in seen:
+            seen.add(key)
+            result.append(card)
+    return result
 
 
 def source(store, session, node, *, pin_lesson=False):
@@ -182,14 +227,19 @@ def change(db, ident, action, args):
     if action == "edit":
         if state == "archived":
             raise ToolError("E_CONFLICT", "已归档的记忆项不可编辑")
-        edited = {"front": args["front"].strip(), "back": args["back"].strip(),
-                  "kind": args.get("kind", "front_back"), "tag": args.get("tag", ""), "hint": args.get("hint", "")}
+        edited = {"front": args["front"].strip(), "back": args.get("back", item["back"]).strip(),
+                  "kind": args.get("kind", item["kind"]), "tag": args.get("tag", item["tag"]), "hint": args.get("hint", item["hint"])}
         if all(item[key] == value for key, value in edited.items()):
             return {**summary(db, item), "reused": True}
         revision = item["revision"] + 1
         _revision(db, ident, revision, edited)
         supersede(db, item)
         db.execute("UPDATE memory_item SET revision=? WHERE id=?", (revision, ident))
+    elif action == "restore":
+        if state != "archived" or item["merged_into"]:
+            raise ToolError("E_CONFLICT", "仅可恢复未合并的已归档记忆项")
+        scheduled = any(schedule(db, item, name) for name in directions(item))
+        db.execute("UPDATE memory_item SET state=? WHERE id=?", ("paused" if scheduled else "quick", ident))
     elif action in ("pause", "resume", "archive", "promote"):
         transitions = {"pause": {"active": "paused"}, "resume": {"paused": "active"},
                        "archive": {"quick": "archived", "active": "archived", "paused": "archived"},

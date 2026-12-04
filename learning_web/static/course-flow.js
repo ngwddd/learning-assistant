@@ -66,12 +66,16 @@ async function openCourse(sid, focusReview, stage) {
     sessionStorage.removeItem(state.sessionKey + ":quiz");
   }
   const data = await api("learning/state", {session_id: sid});
+  rememberActivity({type: "course", id: sid});
   const title = data.session?.title || "学习路径";
   const {view} = state;
   const storage = stage?.workflow?.storage || await workspaceKey("course");
   view.signal.throwIfAborted();
   const savedJob = stage?.workflow?.job || readCourseJob(storage);
-  const job = savedJob?.sessionId === sid ? savedJob : null;
+  const job = savedJob?.sessionId === sid ? savedJob : !data.path && data.draft ? {
+    id: crypto.randomUUID(), sessionId: sid, goal: data.session.raw_goal,
+    revision: 0, materialRefs: data.draft.material_refs || []
+  } : null;
   const workflow = {job, storage};
   if (!data.path) {
     if (data.draft) return showCourseDraft(sid, data.draft, workflow);
@@ -416,7 +420,9 @@ function courseFeedback(course, scope, feedback, answer, prompt) {
   if (!passed) {
     actions(result, explain, button("换一道题练", () => coursePractice(course, scope.task_id), true));
   } else {
+    result.append(node("p", "本次练习已通过。长期掌握仍以能力档案的独立作答和复测证据为准。", "line-note"));
     actions(result, button("继续学习", () => openCourse(course.sid), true), explain);
+    actions(result, button("返回学习首页", () => showHome()));
   }
   actions(result, button("回看例子", () => readCourseExample(course,
     button("返回作答反馈", () => courseFeedback(course, scope, feedback, answer, prompt)))));

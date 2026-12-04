@@ -13,8 +13,10 @@ ROUTES = {
     "workspace/discard_draft": ({"id": ID}, ["id"]),
     "workspace/hide": ({"id": ID, "kind": {"enum": ["course", "inquiry"]}}, ["id", "kind"]),
     "quiz/state": ({"id": ID}, ["id"]),
+    "quiz/history": ({"id": ID, "retest_id": ID}, ["id", "retest_id"]),
     "quiz/lesson": ({"session_id": ID, "node_code": ID}, ["session_id", "node_code"]),
-    "quiz/prepare": ({"id": ID, "omit_explanation": FLAG, "count": {"enum": [1, 3]}}, ["id"]),
+    "quiz/prepare": ({"id": ID, "omit_explanation": FLAG, "count": {"enum": [1, 3]},
+                      "scenario": {"enum": ["original", "variant"]}}, ["id"]),
     "quiz/retest": ({"id": ID}, ["id"]),
     "quiz/variant": ({"id": ID}, ["id"]),
     "quiz/submit": ({"id": ID, "index": {"type": "integer", "minimum": 0, "maximum": 3},
@@ -41,5 +43,5 @@ ROUTES = {
     "network/course": ({"id": ID, "session_id": ID, "goal": {"type": "string", "maxLength": 3000, "pattern": r"\S"}}, ["id"]),
     "profile/abilities": ({"limit": LIMIT, "before_id": ID}, []),
 }
-READ_ONLY = {"workspace/recent", "quiz/state", "network/list", "network/detail", "profile/abilities", "library/list", "library/detail", "library/versions", "library/extract",
+READ_ONLY = {"workspace/recent", "quiz/state", "quiz/history", "network/list", "network/detail", "profile/abilities", "library/list", "library/detail", "library/versions", "library/extract",
              "profile/preferences", "learning/diagnostics"}

@@ -28,7 +28,7 @@ from learning_services.intake import ENCODED_LIMIT
 from learning_ai.provider import DeepSeekResponses, OpenAIResponses
 from .auth_admin import open_deployed_auth
 from .auth_http import AUTH_FIELDS, PUBLIC_ASSETS, PUBLIC_PAGES, AccountHTTP
-from .auth_service import AuthService
+from .auth_service import AuthService, password_minimum
 from .auth_store import AuthStore, auth_path
 from .workspace_layout import ready, workspace_paths
 from .workspace_registry import WorkspaceRegistry
@@ -330,6 +330,8 @@ def make_server(address, root, credentials, *, provider=None, origins=(), call_l
             self._asset(asset)
 
         def _get_account(self, path):
+            if path == "/v1/auth/policy":
+                return self._response(200, {"minimum_length": password_minimum()})
             if path in PUBLIC_ASSETS:
                 return self._asset(_ASSETS[path])
             if path not in PUBLIC_PAGES and path not in _ASSETS and path not in {"/app", "/versionz", "/v1/auth/session"}:
@@ -406,8 +408,8 @@ def make_server(address, root, credentials, *, provider=None, origins=(), call_l
             if origin and not self._origin_allowed(origin):
                 return self._reject_post(403, "E_ORIGIN")
             login_path = account and path in ("/v1/auth/login", "/v1/auth/activate")
-            budget = ("public-auth",) if login_path else None
-            limit = min(preauth_per_minute, 120) if login_path else preauth_per_minute
+            budget = ("public-auth", path) if login_path else None
+            limit = min(preauth_per_minute, 120 if path.endswith("/login") else 45) if login_path else preauth_per_minute
             if not take_request(budget, limit):
                 return self._reject_post(429, "E_RATE_LIMIT", retry_after_s=max(1, (60 + preauth_per_minute - 1) // preauth_per_minute))
             if account:

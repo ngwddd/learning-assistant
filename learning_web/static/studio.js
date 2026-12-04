@@ -36,7 +36,8 @@ async function examDesk(sid, code, initial) {
       }
     }
     examChoices(sid, code, data, change);
-    actions(result, button("返回课程与讲解", () => openCourse(sid)));
+    actions(result, button("查看已交卷", () => examHistory(sid, code)),
+      button("返回课程与讲解", () => openCourse(sid)));
     return;
   }
   result.append(node("p", (p.purpose === "node" ? "当前知识点" : "额外专项") + " · " + data.tracks[p.track] + " · " + p.objectives.join("、")));
@@ -49,6 +50,16 @@ async function examDesk(sid, code, initial) {
     return;
   }
   activeExam(sid, code, data, change, abort);
+}
+
+async function examHistory(sid, code, before) {
+  const history = await api("exam/history", before ? {before_id: before} : {});
+  show("已交卷记录");
+  for (const item of history.papers) actions(result, button(item.title + " · " + new Date(item.ended_at).toLocaleString(),
+    async () => examDesk(item.session_id, item.node_code, await api("exam/state", {paper_id: item.id}))));
+  if (!history.papers.length) result.append(node("p", "还没有已交卷记录。"));
+  if (history.next) actions(result, button("下一页", () => examHistory(sid, code, history.next)));
+  actions(result, button("返回测评", () => examDesk(sid, code)));
 }
 
 function examChoices(sid, code, data, change) {
@@ -198,21 +209,24 @@ function activeExam(sid, code, data, change, abort) {
   const reconcile = async () => {
     const local = draft();
     const {paper} = await readServer();
-    if (paper.status !== "active" || !sameAnswers(local, paper.items)) {
-      if (paper.status === "active" && !sameAnswers(local, saved) &&
-          !window.confirm("当前页有未保存内容。确认改用服务器草稿？")) return;
-      await examDesk(sid, code, {...data, paper});
-      return;
-    }
+    if (paper.status !== "active" || paper.expired) return examDesk(sid, code, {...data, paper});
+    const server = paper.items.map(({id, answer}) => ({id, answer}));
+    const conflicts = local.flatMap((item, i) => item.answer !== saved[i].answer && server[i].answer !== saved[i].answer
+      && item.answer !== server[i].answer ? [i + 1] : []);
+    if (conflicts.length && !window.confirm("第 " + conflicts.join("、") +
+        " 题在两处同时修改。保留这些题的本地答案，其余自动合并？取消可继续核对现有草稿。")) return;
+    inputs.forEach(([, input], i) => { input.value = local[i].answer === saved[i].answer ? server[i].answer : local[i].answer; });
     revision = paper.revision;
-    saved = local;
+    saved = server;
     updateReloadWarning();
     syncClock(paper);
-    feedback.textContent = "草稿已与服务器同步";
+    feedback.textContent = sameAnswers(draft(), saved) ? "草稿已与服务器同步" : "草稿已合并，尚未保存";
   };
   const finish = async submit => {
     if (finalizing) return;
     if (!submit && !window.confirm("中止后这份试卷将关闭。继续吗？")) return;
+    const unanswered = submit && !expired && remaining() > 0 ? draft().filter(item => !item.answer.trim()).length : 0;
+    if (unanswered && !window.confirm("还有 " + unanswered + " 道未答题。确认交卷？")) return;
     finalizing = true;
     lockFields();
     clearTimeout(dirtyTimer);
@@ -241,7 +255,7 @@ function activeExam(sid, code, data, change, abort) {
         }
       } else {
         await change("submit", {paper_id: p.id, revision, answers: draft(),
-          use_saved: false, independent: independent.checked});
+          use_saved: false, independent: independent.checked, confirm_blank: unanswered === inputs.length});
       }
     } catch (error) {
       failed(error);

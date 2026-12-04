@@ -58,6 +58,10 @@ study-path-http --root ./workspaces
 
 [打开本地工作台 / Open the local workspace](http://127.0.0.1:8770/)
 
+本源码构建的维护内容见 [V0.4.2 版本说明](docs/0.4.2.md)。明示版本的安装命令用于安装 GitHub 已发布版本。
+
+See the [V0.4.2 maintenance notes](docs/0.4.2.md) for this source build. The pinned installation command above selects the GitHub release.
+
 网页和 MCP 共用学习服务，每个工作区通过 SQLite 保存课程、作答和进度。独立托管可用 Railway 或 Render。 [部署手册](docs/DEPLOYMENT.md) · [代码结构](docs/COUPLING.md)
 
 The web and MCP interfaces share learning services. Each workspace stores its courses, answers, and progress in SQLite. Railway and Render are supported deployment targets. [Deployment guide (Chinese)](docs/DEPLOYMENT.md) · [Architecture (Chinese)](docs/COUPLING.md)

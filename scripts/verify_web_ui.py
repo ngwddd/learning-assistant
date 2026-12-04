@@ -52,6 +52,7 @@ def verify(browser, width):
       };
     """)
     page.goto("https://study.test/")
+    page.wait_for_function("state.sessionKey !== null && document.querySelector('#status').textContent === ''")
     page.evaluate(r"""drawInquiry('Database', '# 表和字段\n解释\n<<EN>>\n# Tables and columns\nExplanation', 'test')""")
     result = page.locator("#result").bounding_box()
     rail = page.locator("#learning-points").bounding_box()
@@ -267,6 +268,10 @@ def verify_material_scope(browser):
             submit("问题一")
             assert model.inquiries[-1]["learner_materials"] == ["Pasted excerpt 8453", marker]
             page.locator("#result .current-materials").get_by_text(filename).wait_for()
+            page.locator("#result summary").get_by_text("复习与资料", exact=True).click()
+            page.get_by_role("button", name="相关视频").click()
+            page.get_by_role("button", name="返回记录").click()
+            page.locator("#result .current-materials").get_by_text(filename).wait_for()
             follow("原题追问")
             assert marker in model.inquiries[-1]["learner_materials"]
             page.get_by_role("button", name="带上资料开始新问题").click()
@@ -294,8 +299,16 @@ def verify_material_scope(browser):
             page.locator("#home").click()
             stage()
             page.reload()
-            expect(page.locator("#materials")).to_have_value("Pasted excerpt 8453")
+            expect(page.locator("#missing-attachments")).to_contain_text("刷新后需要重新选择附件")
+            expect(page.locator("#materials")).to_have_value("")
+            assert not page.evaluate("Object.values(sessionStorage).some(value => value.includes('Pasted excerpt 8453'))")
             assert page.locator("#intake-materials").get_by_text(filename).count() == 0
+            page.evaluate("""sessionStorage.setItem(homeDraftKey(), JSON.stringify({
+              question: '旧版草稿', materials: 'Legacy excerpt content', mode: 'answer'
+            }))""")
+            page.reload()
+            expect(page.locator("#question")).to_have_value("旧版草稿")
+            assert not page.evaluate("Object.values(sessionStorage).some(value => value.includes('Legacy excerpt content'))")
             other = context.new_page()
             other.goto(url)
             assert other.locator("#intake-materials .current-materials").is_hidden()
@@ -344,10 +357,12 @@ def verify_account_ui(browser):
             page.locator("#recent li").first.wait_for(state="attached")
             page.locator("#question").fill("Synthetic home draft")
             page.locator("#material-row").evaluate("(details) => {details.open = true;}")
+            page.locator("#cache-excerpt").check()
             page.locator("#materials").fill("A synthetic source excerpt")
             page.locator("#mode-choice").evaluate("(details) => {details.open = true;}")
             page.locator("[data-mode=learn]").click()
             page.reload()
+            page.locator("#recent li").first.wait_for(state="attached")
             expect(page.locator("#question")).to_have_value("Synthetic home draft")
             assert page.locator("#materials").input_value() == "A synthetic source excerpt"
             assert page.locator("[data-mode=learn]").get_attribute("aria-pressed") == "true"

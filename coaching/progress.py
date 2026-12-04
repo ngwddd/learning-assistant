@@ -357,16 +357,19 @@ class LearningProgress:
             explanation_result = explanation.get(code, ({}, None))[1]
             transfer_failed = (failed and latest[code][0]["task_practice_role"] == "transfer") or bool(
                 professional_state and professional_state["reassessment_attempt_id"])
+            latest_row = latest.get(code, ({}, None))[0]
+            transfer_attempt = latest_row if latest_row.get("task_practice_role") == "transfer" else {}
+            delayed_attempt = latest_row if latest_row.get("task_queue_kind") == "review" and not transfer_attempt else {}
+            application_attempt = latest_row if latest_row.get("task_kind") in APPLICATION_TASKS[domain] else {}
             vector = {
                 "R": None,
                 "U": explanation_result == "ok" if explanation_result in ("ok", "fail") else None,
-                "I": True if independent else False if failed else None,
+                "I": True if independent else False if failed and application_attempt else None,
                 "T": True if status == "transfer" else False if transfer_failed else None,
-                "D": True if status in ("delayed", "transfer") else False if failed and latest[code][0].get("task_queue_kind") == "review" else None,
+                "D": True if status in ("delayed", "transfer") else False if failed and delayed_attempt else None,
             }
-            latest_row = latest.get(code, ({}, None))[0]
-            basis = {"U": explanation.get(code, ({}, None))[0], "I": attempts[-1] if attempts else latest_row,
-                     "T": transfer_record or latest_row, "D": delay_record or latest_row}
+            basis = {"U": explanation.get(code, ({}, None))[0], "I": attempts[-1] if attempts else application_attempt,
+                     "T": transfer_record or transfer_attempt, "D": delay_record or delayed_attempt}
             detail = {}
             for key, row in basis.items():
                 value = vector[key]
@@ -374,7 +377,7 @@ class LearningProgress:
                 state = "verified" if value is True else "counterevidence" if value is False else "unmeasured"
                 if value is None and (
                     key == "U" and explanation_result == "partial" or
-                    key == "I" and grade == "partial" or
+                    key == "I" and grade == "partial" and bool(application_attempt) or
                     key == "T" and grade == "partial" and row.get("task_practice_role") == "transfer" or
                     key == "D" and grade == "partial" and row.get("task_queue_kind") == "review"
                 ):
@@ -387,7 +390,8 @@ class LearningProgress:
                 if value is not None and stale:
                     vector[key] = None
                     state = "stale"
-                detail[key] = {"state": state, "last_at": checked, "attempt_id": row.get("id"),
+                detail[key] = {"state": state, "last_at": checked,
+                               "attempt_id": row.get("id"),
                                "task_id": row.get("task_id"),
                                "assurance": assurance(row["evidence"]) if row else None}
             detail["I"].update(structures=structures, declared_families=families,

@@ -1,6 +1,9 @@
 """Contracts shared by quiz generation and workspace recovery."""
 from hashlib import sha256
+from fractions import Fraction
 import json
+from operator import add, mul, sub, truediv
+import re
 from unicodedata import category, normalize
 
 from answer_verification import _number
@@ -8,6 +11,11 @@ from .validation import input_schema
 
 TEXT = {"type": "string", "minLength": 1, "maxLength": 800}
 CHOICE_IDS = ("a", "b", "c", "d")
+OPERATORS = {"+": add, "-": sub, "×": mul, "*": mul, "÷": truediv, "/": truediv}
+ARITHMETIC = re.compile(
+    r"(?:(?:计算|Calculate)\s*)?([+-]?\d{1,12}(?:\.\d{1,8})?)\s*"
+    r"([+×*/÷-])\s*([+-]?\d{1,12}(?:\.\d{1,8})?)(?:\s*=\s*\?)?\??", re.IGNORECASE,
+)
 
 
 def item_key(item):
@@ -37,6 +45,25 @@ def _signature(value):
 
 def _text(value):
     return isinstance(value, str) and 0 < len(value) <= 800 and bool(value.strip())
+
+
+def check_exact_arithmetic(items):
+    """Verify only explicit single-operation questions with plain numeric choices."""
+    for item in items:
+        for lang in ("zh", "en"):
+            prompt = normalize("NFKC", item[lang]).strip().replace("−", "-")
+            match = ARITHMETIC.fullmatch(prompt)
+            if not match:
+                continue
+            options = {option["id"]: _number(option[lang]) for option in item["options"]}
+            if any(value is None for value in options.values()):
+                continue
+            left, operation, right = match.groups()
+            if operation in ("/", "÷") and not Fraction(right):
+                raise ValueError("复习题不能除以零")
+            expected = OPERATORS[operation](Fraction(left), Fraction(right))
+            if Fraction(options[item["correct_id"]]) != expected:
+                raise ValueError("复习题答案与基础算式不符")
 
 
 def validate_quiz(items, answers, *, legacy=True, sizes=(1, 3, 4)):

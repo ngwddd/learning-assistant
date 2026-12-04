@@ -4,17 +4,19 @@ from contextlib import contextmanager
 from hashlib import pbkdf2_hmac
 from http.cookiejar import CookieJar
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
 from unittest import TestCase
+from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import HTTPCookieProcessor, HTTPRedirectHandler, Request, build_opener
 from uuid import uuid4
 
 from learning_web.auth_admin import AccountAdmin, migrate_legacy, open_deployed_auth
-from learning_web.auth_cli import verify_backup
-from learning_web.auth_service import AuthError, AuthService
+from learning_web.auth_cli import backup_set, verify_backup, verify_backup_set
+from learning_web.auth_service import AuthError, AuthService, new_password
 from learning_web.auth_store import AuthStore, auth_path
 from learning_web.http import make_server
 from learning_web.workspace_registry import WorkspaceRegistry
@@ -96,6 +98,31 @@ class AccountTests(TestCase):
         self.assertEqual(migrate_legacy(self.db, *self.legacy)["password_accounts"], 1)
         migrate_legacy(self.db, *self.legacy, apply=True)
         self.auth = AuthService(self.db)
+
+    def test_password_minimum_public_policy(self):
+        with patch.dict(os.environ, {"STUDY_AUTH_MIN_PASSWORD_LENGTH": "15"}):
+            with self.assertRaisesRegex(ValueError, "15"):
+                new_password("zQh4da7L", "original")
+            with account_server(self.registry, self.auth) as origin:
+                code, policy, _ = Client(origin).call("/v1/auth/policy")
+                self.assertEqual((code, policy["minimum_length"]), (200, 15))
+        with patch.dict(os.environ, {"STUDY_AUTH_MIN_PASSWORD_LENGTH": "8"}):
+            self.assertTrue(new_password("zQh4da7L", "original").startswith("pbkdf2_sha256$"))
+
+    def test_coordinated_backup_set_restores_all_bound_workspaces(self):
+        destination = self.root / "private-backup-set"
+        captured = backup_set(self.db, self.registry, destination)
+        self.assertEqual(captured["workspaces"], 2)
+        checked = verify_backup_set(destination, captured["manifest_sha256"])
+        self.assertEqual((checked["workspaces"], checked["manifest_verification"]), (2, "external_digest"))
+        self.assertEqual(verify_backup_set(destination)["manifest_verification"], "internal_only")
+        with self.assertRaisesRegex(ValueError, "external SHA-256"):
+            verify_backup_set(destination, "0" * 64)
+        archive = next(destination.glob("*.tar.gz"))
+        with archive.open("ab") as output:
+            output.write(b"changed")
+        with self.assertRaisesRegex(ValueError, "external SHA-256"):
+            verify_backup_set(destination, captured["manifest_sha256"])
 
     def test_http_cookie_migration_csrf_isolation_and_logout(self):
         with account_server(self.registry, self.auth) as origin:

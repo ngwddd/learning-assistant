@@ -30,8 +30,25 @@ def _word_text(data):
     if "<!DOCTYPE" in xml:
         raise ValueError
     root = ElementTree.fromstring(xml)
-    return "\n".join("".join(node.text or "" for node in row.iter(_WORD + "t"))
-                     for row in root.iter(_WORD + "p"))
+    body = root.find(_WORD + "body")
+    if body is None:
+        body = root
+    lines = []
+    for element in body:
+        if element.tag != _WORD + "tbl":
+            lines.extend("".join(t.text or "" for t in paragraph.iter(_WORD + "t"))
+                         for paragraph in ([element] if element.tag == _WORD + "p" else element.iter(_WORD + "p")))
+            continue
+        for index, row in enumerate(element.findall(_WORD + "tr"), 1):
+            cells = []
+            for cell in row.findall(_WORD + "tc"):
+                cells.append(" ".join("".join(t.text or "" for t in p.iter(_WORD + "t"))
+                                      for p in cell.iter(_WORD + "p")).strip().replace("|", "\\|") or "（空）")
+                span = cell.find(".//" + _WORD + "gridSpan")
+                if span is not None:
+                    cells.extend(["（合并）"] * max(0, min(200, int(span.get(_WORD + "val", "1"))) - 1))
+            lines.append("表格第 " + str(index) + " 行 | " + " | ".join(cells))
+    return "\n".join(lines)
 
 
 def _pdf_text(data):
@@ -88,7 +105,15 @@ def extract(args):
                 _PDF_SLOTS.release()
         else:
             encoding = "utf-16" if data.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig"
-            text = data.decode(encoding)
+            try:
+                text = data.decode(encoding)
+            except UnicodeDecodeError:
+                if suffix not in (".csv", ".tsv") or encoding == "utf-16":
+                    raise
+                try:
+                    text = data.decode("gb18030")
+                except UnicodeDecodeError as error:
+                    raise ToolError("E_SCHEMA", "表格编码无法识别，请在 Excel 另存为 CSV UTF-8 后重新上传") from error
     except (ValueError, KeyError, RuntimeError, BadZipFile, Base64Error, ElementTree.ParseError) as error:
         raise ToolError("E_SCHEMA", "文件无法读取，请检查格式、编码或密码保护") from error
     text = text.strip()

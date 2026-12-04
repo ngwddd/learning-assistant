@@ -58,6 +58,14 @@ def project(p):
 
 def exam(store, route, args):
     db = store.main
+    if route == "exam/history":
+        records.guard(db, False)
+        rows = db.execute("SELECT p.id,p.session_id,p.node_code,p.track,p.ended_at,s.title "
+                          "FROM exam_paper p JOIN session s ON s.id=p.session_id "
+                          "WHERE p.status='scored' AND (? IS NULL OR p.rowid < "
+                          "(SELECT rowid FROM exam_paper WHERE status='scored' AND id=?)) "
+                          "ORDER BY p.rowid DESC LIMIT 21", (args.get("before_id"), args.get("before_id"))).fetchall()
+        return {"papers": list(map(dict, rows[:20])), "next": rows[19]["id"] if len(rows) > 20 else None}
     node_tracks = []
     choices = None
     if route == "exam/state":
@@ -118,6 +126,8 @@ def exam(store, route, args):
             if not expired and not args.get("use_saved", False):
                 p["answers"] = answers
             if route == "exam/submit":
+                if not expired and not any(value.strip() for value in p["answers"].values()) and not args.get("confirm_blank"):
+                    raise ToolError("E_CONFLICT", "试卷尚未作答，交空卷前请明确确认")
                 p.update(status="scored", ended_at=exam_now().isoformat(timespec="milliseconds"),
                          independent=int(args["independent"]))
         elif route == "exam/abort" and p["status"] in ("prepared", "active"):

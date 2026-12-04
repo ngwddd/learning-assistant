@@ -22,7 +22,7 @@ ROUTES = {
                        "material_revision": {"type": "integer", "minimum": 1}, "title": ID, "material_label": ID, "cards":
                        {"type": "array", "minItems": 1, "maxItems": 200, "items": CARD}}, ["title", "cards"]),
     "memory/items": ({"batch": ID}, []),
-    "memory/change": ({"id": ID, "action": {"enum": ["edit", "pause", "resume", "archive", "promote", "merge", "defer"]},
+    "memory/change": ({"id": ID, "action": {"enum": ["edit", "pause", "resume", "archive", "restore", "promote", "merge", "defer"]},
                        **CARD_FIELDS, "until": ID, "other_id": ID}, ["id", "action"]),
     "memory/round": ({"batch": ID, "mode": {"enum": ["quick", "missed", "reinforce", "test", "long"]}}, ["mode"]),
     "memory/start": ({"id": ID, "direction": {"enum": ["forward", "reverse"]},

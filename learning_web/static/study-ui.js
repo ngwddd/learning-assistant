@@ -2,6 +2,45 @@
 
 let studyLocale = localStorage.getItem("study-locale") === "en" ? "en" : "zh";
 const labelsEN = {
+  "在本标签页保留粘贴摘录（包括重新登录）":"Keep pasted notes in this tab, including after signing back in",
+  "默认只在当前页面使用摘录。刷新后需要重新选择附件。":"Pasted notes stay in this page by default. Select attachments again after refreshing.",
+  "刷新后需要重新选择附件":"Select attachments again after refreshing",
+  "上次的摘录未缓存。请重新粘贴，或明确不再使用。":"Paste the missing notes again or choose to continue without them.",
+  "不使用缺少的资料":"Continue without missing materials", "返回上一级问题":"Back to parent question",
+  "保留原引用":"Using the original version", "查看两个版本":"Compare both versions", "改用新版":"Use newer version",
+  "本草案引用版本":"Material versions in this draft", "只重试首练":"Retry first exercise only",
+  "课程结构已保存，首练待核验。可只重试首练。":"The outline is saved. Retry the first exercise separately.",
+  "只保存前 3000 字的摘录。":"Only the first 3,000 characters will be saved.",
+  "只保存已读取的前 12 页以内内容。":"Only content extracted from the first 12 pages will be saved.",
+  "保存摘录到资料库":"Save excerpt to materials", "用此版本提问":"Ask about this version",
+  "已交卷记录":"Submitted exams", "查看已交卷":"View submitted exams", "还没有已交卷记录。":"No submitted exams yet.",
+  "返回测评":"Back to exams", "草稿已合并，尚未保存":"Drafts merged. Save to keep your changes.",
+  "旧记录时区未知":"Legacy time zone unknown", "原题复测":"Original-question retake", "变式复测":"New-scenario retake",
+  "按原题核对 · 1 题":"Check original problem · 1 question", "未答":"Unanswered",
+  "目标或领域已变更，请重新生成候选。":"The goal or subject changed. Generate suggestions again.",
+  "本次练习已通过。长期掌握仍以能力档案的独立作答和复测证据为准。":"You passed this exercise. Long-term mastery uses independent work and retest evidence.",
+  "此方法步骤需要你提供一题独立变式。请写出题面、变更条件和独立作答。提交只记录过程，仍需核对。":"Bring a new problem, state what changed, and submit your independent work. The submission still needs review.",
+  "你选择的变式题面":"Your chosen variant problem",
+  "记忆工作台":"Recall workspace", "导入记忆项":"Import flashcards", "记忆主题":"Deck title",
+  "粘贴资料或卡片":"Paste notes or flashcards", "候选数量":"Number of suggestions",
+  "待确认的卡片":"Cards to review", "每行：问题 [Tab] 答案 [Tab] 类型 [Tab] 分组 [Tab] 提示":"One line per card: question [Tab] answer [Tab] type [Tab] group [Tab] hint",
+  "每行用 Tab 分隔问题和答案":"Separate each question and answer with a tab",
+  "默认答案匹配":"Default answer matching", "常规":"Standard", "区分大小写和符号（标识符、公式）":"Case- and symbol-sensitive",
+  "从资料提取候选卡":"Suggest flashcards", "确认导入":"Import confirmed cards", "候选记忆卡":"Suggested flashcards",
+  "追加候选":"Append suggestions", "替换现有编辑":"Replace current edits",
+  "用新候选替换已编辑的卡片？":"Replace your edited cards with these suggestions?",
+  "重复卡只导入一次，是否继续？":"Duplicates will be imported once. Continue?", "有效记忆卡":"Imported cards",
+  "学习范围":"Study selection", "全部记忆项":"All cards", "本轮项目上限":"Maximum cards this round",
+  "初学与主动回忆":"Learn and recall", "重练错项":"Retry missed cards", "乱序测试":"Shuffle and test",
+  "复习到期项":"Review due cards", "查看回忆结果":"View recall results", "管理记忆项":"Manage flashcards",
+  "新问题":"New question", "新答案（留空保留旧答案）":"New answer (blank keeps current answer)",
+  "记忆类型":"Card type", "严格匹配":"Exact match", "填空":"Fill in the blank", "双向":"Bidirectional", "开放回忆":"Open-ended recall",
+  "另存内容修订":"Save as a new revision", "合并重复项":"Merge duplicate", "并入的重复项":"Merge into",
+  "归档这张卡？可以从管理列表恢复。":"Archive this card? You can restore it from the management list.",
+  "归档":"Archive", "恢复记忆卡":"Restore flashcard", "继续本轮回忆":"Resume this round", "回忆结果":"Recall results",
+  "本轮回忆":"This round", "累计回忆统计":"Cumulative recall", "已处理":"Completed", "返回记忆工作台":"Back to recall workspace",
+  "提交回忆":"Submit recall", "显示提示":"Show hint", "显示答案":"Show answer", "跳过":"Skip", "结束本轮":"End this round",
+  "继续":"Continue", "独立答对":"Correct without help", "本次未通过":"Incorrect", "等待复核":"Awaiting review",
   "修改密码":"Change password","退出登录":"Sign out","退出所有设备":"Sign out all devices",
   "当前密码":"Current password","新密码":"New password","确认":"Confirm",
   "密码已修改，其他设备已退出。":"Password changed. Other devices were signed out.",
@@ -369,7 +408,8 @@ async function openInquiry(id, title) {
   const data = await api("network/open", {id});
   const generation = data.note.generation || {};
   const mode = generation.mode === "explore" ? "explore" : "answer";
-  drawInquiry(data.note.question || title, data.localized_answer || data.note.answer, id, generation.followups || [], {mode}, generation);
+  drawInquiry(data.note.question || title, data.localized_answer || data.note.answer, id, generation.followups || [],
+    {mode, parent_id: data.note.parent_id}, generation);
   focusLearningResult();
 }
 
@@ -379,11 +419,12 @@ async function openLessonQuiz(sid, nodeCode, title) {
   await openQuiz(prepared.id, title, prepared, () => openCourse(sid));
 }
 
-async function openQuiz(id, title, initial, back = () => openInquiry(id), {omitExplanation = false, count = 3} = {}) {
+async function openQuiz(id, title, initial, back = () => openInquiry(id), {omitExplanation = false, count = 3, scenario} = {}) {
   let data = initial || await api("quiz/state", {id});
-  if (!data.items.length) data = await api("quiz/prepare", {id, ...(count === 1 && {count}),
+  if (!data.items.length) data = await api("quiz/prepare", {id, ...(count === 1 && {count}), ...(scenario && {scenario}),
     ...(omitExplanation && {omit_explanation: true})});
   if (state.sessionKey) sessionStorage.setItem(state.sessionKey + ":quiz", id);
+  rememberActivity({type: "quiz", id, title});
   let retest = Boolean(data.retest);
   const activeItems = () => retest ? data.retest.items : data.items;
   function position() {
@@ -460,9 +501,12 @@ async function openQuiz(id, title, initial, back = () => openInquiry(id), {omitE
       const list = node("ul", "", "plain-list");
       records.append(node("summary", "复测记录"), list);
       for (const old of data.retest_history) {
-        const label = old.created_at ? new Date(old.created_at).toLocaleString()
-          : translate("较早记录，时间未知");
-        list.append(node("li", label + " · " + old.correct + " / " + old.total, "line-note"));
+        const label = retestDate(old.created_at);
+        const kind = translate(old.kind === "variant" ? "变式复测" : "原题复测");
+        const row = node("li");
+        row.append(button(label + " · " + kind + " · " + old.correct + " / " + old.total,
+          () => openRetestHistory(id, old.id, title, () => openQuiz(id, title, data, back))));
+        list.append(row);
       }
       panel.append(records);
     }
@@ -481,6 +525,29 @@ async function openQuiz(id, title, initial, back = () => openInquiry(id), {omitE
   }
   localeRendered = {panel, render};
   render();
+  focusLearningResult();
+}
+
+function retestDate(value) {
+  if (!value) return translate("较早记录，时间未知");
+  return /(?:Z|[+-]\d{2}:\d{2})$/.test(value) ? new Date(value).toLocaleString()
+    : value.replace("T", " ") + " · " + translate("旧记录时区未知");
+}
+
+async function openRetestHistory(id, retestId, title, back) {
+  const data = await api("quiz/history", {id, retest_id: retestId});
+  show(title);
+  result.append(node("h3", data.kind === "variant" ? "变式复测" : "原题复测"),
+    node("p", retestDate(data.created_at), "line-note"));
+  for (const item of data.items) {
+    const panel = node("section");
+    panel.append(inquiryText(item[studyLocale]));
+    if (item.selected != null) panel.append(node("p", translate("原作答") + " · " + item["options_" + studyLocale][item.selected]));
+    if (item.retired || item.selected != null) panel.append(inquiryText(item["explanation_" + studyLocale] || ""));
+    else panel.append(node("p", "未答"));
+    result.append(panel);
+  }
+  actions(result, button("返回记录", back));
   focusLearningResult();
 }
 
