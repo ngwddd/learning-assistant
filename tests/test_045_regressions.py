@@ -194,6 +194,13 @@ class ReleaseMaintenanceTests(TestCase):
         self.assertNotEqual(_quantities("20°C"), _quantities("30°C"))
         self.assertNotEqual(_quantities("1 mA"), _quantities("1 MA"))
 
+    def test_short_exam_and_four_week_algebra_intents(self):
+        from learning_services.course import infer_intent
+        self.assertEqual(infer_intent("我要限时测评，3题、5分钟"), "exam")
+        self.assertEqual(infer_intent("A four-week algebra course with one exercise each day"), "learn")
+        self.assertEqual(infer_intent("What is a timed test?"), "answer")
+        self.assertEqual(infer_intent("What is algebra?"), "answer")
+
     def test_exact_symbols_and_numeric_notation(self):
         for expected, answer in (("103", "10³"), ("x2", "x²"), ("H2O", "H₂O")):
             self.assertEqual(check_answer({"type": "exact", "expected": expected}, answer)[0], "fail")

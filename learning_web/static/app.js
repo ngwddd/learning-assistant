@@ -750,6 +750,7 @@ async function createDirectQuiz(question, materials, count, scenario) {
 }
 
 function chooseEntry(mode, content, materials) {
+  if (mode === "exam") return chooseTimedExam(content);
   if (mode !== "memory") return runEntry(mode, content, materials);
   show("选择自测题量");
   actions(result, button("按原题核对 · 1 题", () => runEntry(mode, content, materials, 1, "original")),

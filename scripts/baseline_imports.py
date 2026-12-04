@@ -49,7 +49,8 @@ def reachable(graph, names):
 
 # SQLite boundaries retained for single-transaction operations (ADR 0002/0003).
 STORAGE_EDGES = {
-    "learning_core.agenda": {"storage", "storage.memory"},
+    # Date-window reads and the single workspace-local override share the agenda transaction.
+    "learning_core.agenda": {"storage", "storage.agenda", "storage.memory"},
     "learning_core.domain": {"storage.common", "storage.history"},
     "learning_core.knowledge": {"storage", "storage.common", "storage.knowledge"},
     "learning_core.lessons": {"storage.common"},

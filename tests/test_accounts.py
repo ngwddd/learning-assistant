@@ -271,13 +271,14 @@ class AccountTests(TestCase):
     def test_account_requests_do_not_run_privileged_workspace_migrations(self):
         from errors import ToolError
         from storage.security_gateway import connect
+        from store import RUNTIME_SCHEMA
         path = self.registry.path("Original") / "data" / "study.db"
         with self.registry.application("Original", "unlimited").store() as store:
             self.assertTrue(store.prepared())
         db = connect(path)
         try:
             with db:
-                db.execute("DELETE FROM meta WHERE key=?", ("runtime_schema_1",))
+                db.execute("UPDATE meta SET key='obsolete_runtime_schema' WHERE key=?", (RUNTIME_SCHEMA,))
         finally:
             db.close()
         with patch("store.migrate_main", side_effect=AssertionError("runtime tried migration")):

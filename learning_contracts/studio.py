@@ -12,7 +12,7 @@ ROUTES = {
     "exam/state": ({**SID, **PAPER, "node_code": ID, "include_choices": {"type": "boolean"}}, []),
     "exam/history": ({"before_id": ID}, []),
     "exam/prepare": ({**TARGET, **TRACK, "purpose": {"enum": ["node", "specialty"]},
-                       "size": {"enum": [3, 6]}, "duration_minutes": {"enum": [0, 10, 20]}}, [*TARGET, *TRACK]),
+                       "size": {"enum": [3, 6]}, "duration_minutes": {"enum": [0, 5, 10, 20]}}, [*TARGET, *TRACK]),
     "exam/start": (PAPER, list(PAPER)),
     "exam/save": ({**PAPER, **REV, **ANSWERS}, [*PAPER, *REV, *ANSWERS]),
     "exam/submit": ({**PAPER, **REV, **ANSWERS, "independent": {"type": "boolean"},

@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from learning_core.coach import Coach
 from errors import ToolError
-from storage import memory, practice
+from storage import agenda as records, memory
 from . import cycles, retention
 
 
@@ -19,7 +19,7 @@ def update(db, args):
     if args.get("today_only"):
         _, begin, end = day_window(retention.now(), args.get("timezone_offset", 0), args.get("timezone"))
         override = {key: args[key] for key in ("minutes", "new_cards")}
-        practice.save_daily_budget(db, retention.stamp(begin), retention.stamp(end), override)
+        records.save_daily_budget(db, retention.stamp(begin), retention.stamp(end), override)
         return override
     db.execute("INSERT INTO study_preferences VALUES (1,?,?) ON CONFLICT(id) DO UPDATE "
                "SET minutes=excluded.minutes,new_cards=excluded.new_cards", (args["minutes"], args["new_cards"]))
@@ -100,7 +100,7 @@ def today(store, offset, zone=None):
             deferred.append({**item, "disposition": config["disposition"], "until": config["until"]})
             continue
         ready.append({**item, "priority": config["priority"] if config else 0})
-    prefs = practice.daily_budget(db, retention.stamp(begin), retention.stamp(end)) or preferences(db)
+    prefs = records.daily_budget(db, retention.stamp(begin), retention.stamp(end)) or preferences(db)
     usage = db.execute(
         "SELECT COALESCE(SUM(COALESCE(e.introduced,NOT EXISTS(SELECT 1 FROM recall_event p "
          "WHERE p.item_id=e.item_id AND p.revision=e.revision AND p.direction=e.direction "
@@ -110,7 +110,7 @@ def today(store, offset, zone=None):
         "FROM recall_event e WHERE e.mode='long' AND (e.status='open' OR e.verdict NOT IN ('skipped','superseded')) "
         "AND e.started_at>=? AND e.started_at<=?",
         (retention.stamp(begin), retention.stamp(until_today))).fetchone()
-    practice_minutes, course_minutes = practice.daily_minutes(
+    practice_minutes, course_minutes = records.daily_minutes(
         db, (retention.stamp(begin), retention.stamp(end)),
         tuple(boundary.astimezone().replace(tzinfo=None).isoformat(timespec="seconds") for boundary in (begin, end)),
     )

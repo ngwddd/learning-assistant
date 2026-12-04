@@ -25,7 +25,33 @@ async function showExamResume() {
   if (view === state.view && !view.signal.aborted) renderExamResume(data);
 }
 
-async function examDesk(sid, code, initial) {
+async function chooseTimedExam(request) {
+  const current = await api("exam/state");
+  if (["active", "prepared"].includes(current.paper?.status)) {
+    return examDesk(current.paper.session_id, current.paper.node_code, current);
+  }
+  const count = Number(request.match(/(^|\D)(\d{1,3})\s*(?:道?题|questions?)/i)?.[2] ||
+    ({三: 3, 六: 6})[request.match(/([三六])\s*道?题/)?.[1]] || 3);
+  const duration = Number(request.match(/\b(\d{1,3})\s*(?:分钟|minutes?)/i)?.[1] ||
+    ({五: 5, 十: 10, 二十: 20})[request.match(/(二十|十|五)\s*分钟/)?.[1]] || 5);
+  const history = await api("workspace/recent");
+  show("选择限时测评的课程");
+  result.append(node("p", request, "line-note"));
+  const choices = history.history.filter(item => item.kind === "course" && !item.pending);
+  for (const item of choices) actions(result, button(item.title, async () => {
+    const state = await api("learning/state", {session_id: item.id});
+    show("选择测评知识点");
+    for (const skill of state.path?.spec?.nodes || []) {
+      actions(result, button(skill.name, () => examDesk(item.id, skill.code, undefined, {count, duration})));
+    }
+    actions(result, button("返回课程选择", () => chooseTimedExam(request)));
+  }));
+  if (!choices.length) result.append(node("p", "先建立包含该主题的学习课程，再选择匹配的测评题库。"));
+  actions(result, button("返回学习首页", () => showHome()));
+  focusLearningResult();
+}
+
+async function examDesk(sid, code, initial, request) {
   const active = initial?.paper && ["prepared", "active"].includes(initial.paper.status);
   const data = active ? initial :
     {...await api("exam/state", {session_id: sid, node_code: code, include_choices: true}),
@@ -68,7 +94,7 @@ async function examDesk(sid, code, initial) {
         result.append(node("p", review.action + " · " + review.reason + source));
       }
     }
-    examChoices(sid, code, data, change);
+    examChoices(sid, code, data, change, request);
     actions(result, button("查看已交卷", () => examHistory(sid, code)),
       button("返回课程与讲解", () => openCourse(sid)));
     return;
@@ -103,11 +129,18 @@ async function examHistory(sid, code, before, previous = []) {
   actions(result, button("返回测评", () => examDesk(sid, code)));
 }
 
-function examChoices(sid, code, data, change) {
+function examChoices(sid, code, data, change, request) {
   const clock = node("select");
-  for (const [label, value] of [["不限时", "0"], ["10 分钟", "10"], ["20 分钟", "20"]]) {
+  for (const [label, value] of [["不限时", "0"], ["5 分钟", "5"], ["10 分钟", "10"], ["20 分钟", "20"]]) {
     clock.add(new Option(translate(label), value));
   }
+  if (request && [5, 10, 20].includes(request.duration)) clock.value = String(request.duration);
+  else if (request) {
+    clock.value = "5";
+    result.append(node("p", "该时限暂不可用，请选择 5、10 或 20 分钟。", "line-note"));
+  }
+  const matching = Object.values(data.choices).some(track => request ? track.node.includes(request.count) : track.node.length);
+  if (!matching) result.append(node("p", "当前知识点没有匹配题量的已审核试题，可以返回课程练习。", "line-note"));
   const clockLabel = node("label", "作答时限");
   clockLabel.append(clock);
   result.append(clockLabel);
@@ -116,6 +149,7 @@ function examChoices(sid, code, data, change) {
     const options = [];
     for (const [purpose, title] of [["node", "当前知识点"], ["specialty", "专项"]]) {
       for (const size of choices[purpose]) {
+        if (request && (purpose !== "node" || size !== request.count)) continue;
         options.push(button(translate(title) + " · " + translate(label) + " · " + size + (studyLocale === "en" ? " questions" : " 题"),
           () => change("prepare", {session_id: sid, node_code: code, track, purpose, size,
             duration_minutes: Number(clock.value)}), purpose === "node"));

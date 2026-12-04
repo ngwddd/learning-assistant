@@ -47,6 +47,13 @@ def _read_draft(store, ident):
 
 
 def infer_intent(question):
+    exam = re.search(r"限时.{0,10}(?:测评|测验|考试|试卷)|timed\s+(?:test|exam|quiz)", question, re.I)
+    if exam and not re.search(r"^\s*(?:what is|what are|how does)\b|(?:是什么|什么意思)[？?。]?\s*$", question, re.I):
+        return "exam"
+    if re.search(r"(?:study|learning|learn|course|curriculum).{0,70}(?:daily practice|practice daily|exercise (?:each|every) day)"
+                 r"|(?:four|4)[ -]weeks?.{0,48}(?:course|curriculum|study|learn)|(?:course|study|learn).{0,60}(?:four|4)[ -]weeks?",
+                 question, re.I):
+        return "learn"
     if re.search(r"(是什么|什么意思|有什么区别|区别是什么)[？?。]?\s*$", question):
         return "answer"
     if re.search(r"记忆卡|闪卡|帮我记|记住|背诵|背下|flashcards?|memorize", question, re.IGNORECASE):
