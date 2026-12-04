@@ -7,7 +7,7 @@ import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Thread
+from threading import Event, Thread
 from unittest import TestCase
 from unittest.mock import patch
 from urllib.error import HTTPError
@@ -20,6 +20,7 @@ from learning_web.auth_service import AuthError, AuthService, new_password
 from learning_web.auth_store import AuthStore, auth_path
 from learning_web.http import make_server
 from learning_web.workspace_registry import WorkspaceRegistry
+from tests.test_phase2 import WebModel
 
 
 OLD_PASSWORD = "synthetic old 4.0 password"
@@ -159,6 +160,35 @@ class AccountTests(TestCase):
             self.assertTrue(pending["deletion_request"]["request_id"])
             self.assertIsNone(first.call("/v1/privacy/cancel-delete", {"current_password": OLD_PASSWORD})[1]["deletion_request"])
 
+    def test_revoked_session_cannot_commit_inflight_model_result(self):
+        entered, release = Event(), Event()
+
+        class DelayedModel(WebModel):
+            def generate(self, *args, **kwargs):
+                generated = super().generate(*args, **kwargs)
+                entered.set()
+                if not release.wait(5):
+                    raise TimeoutError("Test did not release provider")
+                return generated
+
+        with account_server(self.registry, self.auth, provider=DelayedModel()) as origin:
+            learner = Client(origin)
+            learner.login("Original")
+            token = next(iter(learner.jar)).value
+            replies = []
+            worker = Thread(target=lambda: replies.append(learner.call("/v1/knowledge/answer", {"question": "A topic"})[0]))
+            worker.start()
+            try:
+                self.assertTrue(entered.wait(5))
+                self.auth.logout(self.auth.load(token))
+            finally:
+                release.set()
+                worker.join(7)
+            self.assertEqual(replies, [401])
+        with self.registry.application("Original", "unlimited").store() as store:
+            self.assertEqual(store.main.execute("SELECT count(*) FROM knowledge_note").fetchone()[0], 0)
+            self.assertEqual(store.main.execute("SELECT status FROM web_model_run").fetchone()[0], "ok")
+
     def test_coordinated_backup_set_restores_all_bound_workspaces(self):
         destination = self.root / "private-backup-set"
         captured = backup_set(self.db, self.registry, destination)
@@ -170,7 +200,7 @@ class AccountTests(TestCase):
         alias.mkdir()
         with TemporaryDirectory(dir=self.root) as scratch:
             noncanonical = alias / ".." / Path(scratch).name
-            with patch("learning_web.auth_cli.TemporaryDirectory", return_value=nullcontext(noncanonical)):
+            with patch("learning_web.account_backup.TemporaryDirectory", return_value=nullcontext(noncanonical)):
                 checked = verify_backup_set(destination, captured["manifest_sha256"])
                 self.assertEqual(checked["workspaces"], 2)
         with self.assertRaisesRegex(ValueError, "external SHA-256"):

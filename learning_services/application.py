@@ -1,5 +1,6 @@
 """Private web use cases over the same learning services used by MCP."""
 
+from contextlib import nullcontext
 import json
 import re
 from pathlib import Path
@@ -87,7 +88,8 @@ class Application:
             raise ToolError("E_NOTFOUND", "接口不存在")
         check_arguments(args, schema)
         if authorize:
-            authorize()
+            with authorize():
+                pass
         if route == "library/extract":
             with self.store() as store:
                 studio.guard(store, route)
@@ -195,9 +197,8 @@ class Application:
             return code, public_result(route, result) if code == 200 else result
 
     def _commit(self, route, key, digest, finalize, authorize=None):
-        with self.store() as store, transaction(store.main, immediate=True):
-            if authorize:
-                authorize()
+        with self.store() as store, (authorize(write=True) if authorize else nullcontext()), \
+                transaction(store.main, immediate=True):
             cached = self._cached(store, route, key, digest)
             if cached is not None:
                 return cached

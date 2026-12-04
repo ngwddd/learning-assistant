@@ -1,6 +1,7 @@
 """HTTP service for local workspaces and standalone HTTPS hosting."""
 
 import argparse
+from contextlib import contextmanager
 from uuid import uuid4
 from project_version import SERVER_VERSION
 from learning_web.backup import ISOLATED_MARKER
@@ -455,9 +456,11 @@ def make_server(address, root, credentials, *, provider=None, origins=(), call_l
                     app = registry.application(session.user["workspace_key"], session.user["quota_policy"])
                 except (OSError, ValueError, sqlite3.Error):
                     return self._reject_post(503, "E_BUSY", retry_after_s=2)
-                def authorize():
-                    with auth.store.connect() as db:
+                @contextmanager
+                def authorize(*, write=False):
+                    with auth.store.connect(write=write) as db:
                         account_profile.require_active(db, session, auth.clock)
+                        yield
                 return self._business_post(path, session.user["workspace_key"], app, authorize)
             scheme, _, supplied = self.headers.get("Authorization", "").partition(" ")
             name = None
