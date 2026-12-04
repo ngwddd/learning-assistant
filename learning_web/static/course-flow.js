@@ -76,6 +76,7 @@ async function openCourse(sid, focusReview, stage) {
     id: crypto.randomUUID(), sessionId: sid, goal: data.session.raw_goal,
     revision: 0, materialRefs: data.draft.material_refs || []
   } : null;
+  if (job && !job.goal) job.goal = data.session.raw_goal;
   const workflow = {job, storage};
   if (!data.path) {
     if (data.draft) return showCourseDraft(sid, data.draft, workflow);
@@ -301,13 +302,13 @@ function courseExercise(course, task, saved = "", assist = "") {
   const field = input("你的答案", result, input => {
     input.rows = 3;
     input.maxLength = 8000;
-    input.value = draftKey ? sessionStorage.getItem(draftKey) ?? saved : saved;
+    input.value = readSensitiveDraft(draftKey) ?? saved;
   }, "textarea");
   if (draftKey) field.addEventListener("input", () => {
-    if (field.value) sessionStorage.setItem(draftKey, field.value);
-    else sessionStorage.removeItem(draftKey);
+    writeSensitiveDraft(draftKey, field.value || null);
   });
-  if (accountMode) result.append(node("p", "未提交的作答可在本标签页刷新后继续。", "line-note"));
+  if (accountMode) result.append(node("p", sensitiveDraftAllowed() ? "未提交作答在本标签页保留最多 30 分钟。" :
+    "未提交作答仅保留在当前页面会话。可在账号与隐私中启用刷新恢复。", "line-note"));
   if (task.answer_unit) result.append(node("p", translate("答案单位") + " · " + task.answer_unit, "line-note"));
   else if (task.verification_type === "numeric") result.append(node("p", "填写最终数值", "line-note"));
   const feedback = node("p", assist, "practice-hint");
@@ -331,7 +332,7 @@ function courseExercise(course, task, saved = "", assist = "") {
       feedback.hidden = false;
       feedback.textContent = reply.verification_note || translate("请按题目要求填写答案。");
     } else {
-      if (draftKey) sessionStorage.removeItem(draftKey);
+      writeSensitiveDraft(draftKey, null);
       if (reply.evidence === "pending-judge") await checkCourseAnswer(course, scope, reply.attempt_id, answer, task.prompt);
       else courseFeedback(course, scope, reply, answer, task.prompt);
     }

@@ -250,3 +250,4 @@ button[aria-busy=true]::after, .status[data-study-label="处理中…"]::before 
 .table-scroll { max-width: 100%; overflow-x: auto; }
 .table-scroll table { width: 100%; border-collapse: collapse; }
 .table-scroll :is(th, td) { border: 1px solid currentColor; padding: .5rem .7rem; text-align: start; }
+.entry textarea::placeholder, .entry input::placeholder { color: var(--muted); opacity: 1; }

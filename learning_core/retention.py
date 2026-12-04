@@ -54,6 +54,14 @@ def matches(given, expected, kind):
         return given.strip() == expected.strip()
     if _normalized(given) == _normalized(expected):
         return True
+    def count(text):
+        value = _normalized(text)
+        if value == "零个":
+            return 0
+        return _number(value.removesuffix("个"))
+    value = count(expected)
+    if value is not None and count(given) == value:
+        return True
     value = _quantity(expected)
     return value is not None and _quantity(given) == value
 

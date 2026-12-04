@@ -9,7 +9,7 @@ import socket
 import time
 from typing import Protocol
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, build_opener, HTTPRedirectHandler
+from urllib.request import Request, build_opener, HTTPRedirectHandler, ProxyHandler
 
 from errors import ToolError
 from validate import validate
@@ -41,6 +41,10 @@ _NETWORK_LIMIT = 8
 _NETWORK_SLOTS = BoundedSemaphore(_NETWORK_LIMIT)
 _NETWORK_LOCK = Lock()
 _NETWORK_STATE = {"active": 0, "past_deadline": 0}
+VENDOR_ENDPOINTS = {
+    "openai": "https://api.openai.com/v1/responses",
+    "deepseek": "https://api.deepseek.com/responses",
+}
 
 
 def network_status():
@@ -84,7 +88,10 @@ class OpenAIResponses:
         format = {"type": "json_object"} if json_mode else {"type": "json_schema", "name": task, "schema": schema}
         data = {"model": self.model, "instructions": instructions, "input": json.dumps(context, ensure_ascii=False, separators=(",", ":")),
                 "text": {"format": format}, "max_output_tokens": max_output_tokens, **self.options(format)}
-        request = Request(self.url, method="POST", data=json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode(),
+        endpoint = VENDOR_ENDPOINTS.get(self.name)
+        if not endpoint or self.url != endpoint:
+            raise ToolError("E_MODEL_CONFIG", "未批准的模型服务端点")
+        request = Request(endpoint, method="POST", data=json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode(),
                           headers={"Authorization": "Bearer " + self._api_key, "Content-Type": "application/json"})
         reply, request_id = self._request(request, deadline, on_request, rate_retry=rate_retry)
         if not isinstance(reply, dict) or reply.get("status") != "completed":
@@ -101,7 +108,7 @@ class OpenAIResponses:
         return Generation(value, request_id or reply.get("id", ""), *tokens, model_reported=reply.get("model"))
 
     def _request(self, request, deadline, on_request, *, rate_retry=True):
-        opener = build_opener(_NoRedirect())
+        opener = build_opener(ProxyHandler({}), _NoRedirect())
         for attempt in range(2 if rate_retry else 1):
             remaining = deadline - time.monotonic()
             if remaining <= 0:

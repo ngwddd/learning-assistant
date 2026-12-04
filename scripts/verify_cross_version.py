@@ -67,7 +67,12 @@ def verify(tree_ref, version, *, same_schema, portable=False):
                 with closing(sqlite3.connect(original.as_uri() + "?mode=ro", uri=True)) as before:
                     tables = [row[0] for row in before.execute(
                         "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
-                    assert table_rows(before, tables) == table_rows(after, tables)
+                    before_rows, after_rows = table_rows(before, tables), table_rows(after, tables)
+                    if scope == "main":
+                        marker = ("quiz_prompt_fingerprint_v1", "1")
+                        assert marker in after_rows["meta"]
+                        after_rows["meta"].remove(marker)
+                    assert before_rows == after_rows
                     added = set(store.table_names(scope)) - set(tables)
                     expected = ({"web_receipt", "web_draft", "web_model_run", "web_memory", "memory_item", "memory_content", "recall_event",
                                       "memory_schedule", "practice_plan", "practice_cycle", "practice_slot",
@@ -79,9 +84,10 @@ def verify(tree_ref, version, *, same_schema, portable=False):
                                        "quiz_erratum_history", "web_inquiry_languages"}
                         assert expected_ui <= set(store.table_names(scope))
                         added -= expected_ui
-                    exam_versions = ('0.2.7', '0.2.9', '0.3.0', '0.3.2', '0.3.3', '0.3.8', '0.3.9', '0.4.0', '0.4.1')
+                    exam_versions = ('0.2.7', '0.2.9', '0.3.0', '0.3.2', '0.3.3', '0.3.8', '0.3.9', '0.4.0', '0.4.1', '0.4.2')
                     expected_exam = {'exam_paper'} if scope == 'main' and version not in exam_versions else set()
-                    assert added == (set() if same_schema else expected) | expected_exam
+                    added_v43 = {"learner_material_scope", "quiz_prompt_fingerprint"} if scope == "main" else set()
+                    assert added == (set() if same_schema else expected) | expected_exam | added_v43
                     assert all(not rows for rows in table_rows(after, added).values())
             assert store.judgment_history(completed)[0]["attempt_id"] == attempt_id
             assert store.graduation_history(completed)[0]["basis"]["checkpoints"]["B1"] == checkpoint_id
@@ -133,6 +139,7 @@ with client(dest) as mcp:
 
 
 if __name__ == "__main__":
+    verify("v0.4.2", "0.4.2", same_schema=True, portable=True)
     verify("v0.4.1", "0.4.1", same_schema=True, portable=True)
     verify("v0.4.0", "0.4.0", same_schema=True, portable=True)
     verify("v0.3.9", "0.3.9", same_schema=True, portable=True)

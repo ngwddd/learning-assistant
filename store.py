@@ -1,7 +1,6 @@
 """SQLite connection lifecycle and stable Store facade."""
 
 import os
-import sqlite3
 from pathlib import Path
 
 from local_inputs import _local_path, input_path
@@ -15,12 +14,26 @@ from storage.templates import TemplateRecords
 from storage.backups import BackupRecords
 from storage.lessons import LessonRecords
 from storage.workspace_lock import workspace_lock
+from storage.security_gateway import connect, query_deadline, restrict
+
+
+STUDY_TABLES = frozenset("""
+meta session goal term note node edge path gate task attempt review eval
+dig artifact research manual_pass manual_pass_by_path knowledge_note memory_contact knowledge_course
+learner_preference learner_material learner_material_content learner_material_scope course_diagnostic
+web_receipt web_draft web_memory web_inquiry_languages web_hidden_course
+web_quiz web_quiz_retest quiz_prompt_fingerprint quiz_erratum quiz_erratum_history web_model_run
+memory_item memory_content recall_event memory_schedule practice_plan practice_cycle
+practice_slot practice_observation practice_cycle_change study_agenda study_preferences exam_paper
+""".split())
 
 
 class Store(SessionRecords, PlanRecords, PracticeRecords, AssessmentRecords, EvidenceRecords, TemplateRecords,
             BackupRecords, LessonRecords):
-    def __init__(self, root, *, input_roots=(), schema_cache=None):
+    def __init__(self, root, *, input_roots=(), schema_cache=None, runtime=False, create=True):
         self._schema_cache = schema_cache
+        self._runtime = runtime
+        self._mode = "rwc" if create else "rw"
         self.root = Path(root).resolve()
         configured = [part for part in os.environ.get("STUDY_PATH_INPUT_ROOTS", "").split(os.pathsep) if part]
         self.input_roots = {self.root: self.root, Path(root).absolute(): self.root}
@@ -52,9 +65,7 @@ class Store(SessionRecords, PlanRecords, PracticeRecords, AssessmentRecords, Evi
         return input_path(value, self.input_roots, self.input_exclusions)
 
     def open(self):
-        self.main = sqlite3.connect(str(self.main_path))
-        self.main.row_factory = sqlite3.Row
-        self.main.execute("PRAGMA foreign_keys=ON")
+        self.main = connect(self.main_path, mode=self._mode)
         if self._known_schema(self.main_path, self.main):
             import_legacy_cards(self.main)
         else:
@@ -67,12 +78,16 @@ class Store(SessionRecords, PlanRecords, PracticeRecords, AssessmentRecords, Evi
             self._remember_schema(self.main_path, self.main)
         migrate_web_ledger(self.main, self.data_dir / 'web' / 'ledger.db')
 
-        self.tpl = sqlite3.connect(str(self.tpl_path))
-        self.tpl.row_factory = sqlite3.Row
+        self.tpl = connect(self.tpl_path, mode=self._mode)
         if not self._known_schema(self.tpl_path, self.tpl):
             apply_schema(self.tpl, TPL_DDL)
             self._migrate_tpl()
             self._remember_schema(self.tpl_path, self.tpl)
+        if self._runtime:
+            restrict(self.main, STUDY_TABLES)
+            restrict(self.tpl, frozenset({"template", "tpl_review"}))
+            for db in (self.main, self.tpl):
+                query_deadline(db, 15)
         return self
 
     @staticmethod

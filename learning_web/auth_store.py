@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import sqlite3
 from time import time
+from storage.security_gateway import connect, restrict
 
 
 SCHEMA = """
@@ -45,6 +46,23 @@ CREATE TABLE IF NOT EXISTS auth_settings(key TEXT PRIMARY KEY, value TEXT NOT NU
 """
 
 USERS = "SELECT u.*, b.workspace_key, b.quota_policy FROM users u JOIN workspace_bindings b ON b.user_id=u.id"
+AUTH_VERSION = 2
+PROFILE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS user_profile(
+    user_id TEXT PRIMARY KEY REFERENCES users(id), display_name TEXT NOT NULL,
+    locale TEXT NOT NULL CHECK(locale IN ('zh','en')), timezone TEXT NOT NULL,
+    draft_policy TEXT NOT NULL CHECK(draft_policy IN ('off','same_tab_explicit')),
+    revision INTEGER NOT NULL CHECK(revision>0), updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS data_requests(
+    user_id TEXT PRIMARY KEY REFERENCES users(id), request_id TEXT NOT NULL UNIQUE,
+    requested_at INTEGER NOT NULL
+);
+"""
+IDENTITY_TABLES = frozenset({
+    "schema_migrations", "users", "workspace_bindings", "auth_sessions", "auth_throttle",
+    "auth_events", "legacy_imports", "auth_activation", "auth_settings", "user_profile", "data_requests",
+})
 
 
 def auth_path(root, configured=None):
@@ -63,11 +81,11 @@ class AuthStore:
             raise ValueError("Account database must use its own physical path")
 
     @contextmanager
-    def connect(self, *, mode="rw", write=False):
-        db = sqlite3.connect(self.path.as_uri() + "?mode=" + mode, uri=True, timeout=2)
-        db.row_factory = sqlite3.Row
+    def connect(self, *, mode=None, write=False, maintenance=False):
+        db = connect(self.path, mode=mode or ("rw" if write else "ro"), timeout=2)
         try:
-            db.execute("PRAGMA foreign_keys=ON")
+            if not maintenance:
+                restrict(db, IDENTITY_TABLES)
             if write:
                 db.execute("BEGIN IMMEDIATE")
             with db:
@@ -84,20 +102,37 @@ class AuthStore:
         except FileExistsError:
             if not self.ready():
                 raise ValueError("Existing account DB is invalid or has an unsupported version") from None
+            self.upgrade()
             return
         os.close(fd)
-        with self.connect() as db:
+        with self.connect(mode="rw", maintenance=True) as db:
             if db.execute("PRAGMA journal_mode=WAL").fetchone()[0] != "wal":
                 raise ValueError("Account volume does not support SQLite WAL")
             db.executescript("BEGIN IMMEDIATE;\n" + SCHEMA)
             db.execute("INSERT INTO schema_migrations VALUES (1,?)", (int(time()),))
+        self.upgrade()
+
+    def upgrade(self):
+        with self.connect(write=True, maintenance=True) as db:
+            version = db.execute("SELECT max(version) FROM schema_migrations").fetchone()[0]
+            if version == 1:
+                for statement in PROFILE_SCHEMA.strip().rstrip(";").split(";"):
+                    db.execute(statement)
+                # Revalidate pre-upgrade passwords at the next successful sign-in.
+                db.execute("DELETE FROM auth_sessions")
+                db.execute("INSERT OR IGNORE INTO schema_migrations VALUES (?,?)", (AUTH_VERSION, int(time())))
+            elif version != AUTH_VERSION:
+                raise ValueError("Unsupported account database version")
 
     def ready(self):
         try:
-            with self.connect() as db:
-                return db.execute("SELECT max(version) FROM schema_migrations").fetchone()[0] == 1
+            return self.version() in (1, AUTH_VERSION)
         except (sqlite3.Error, OSError):
             return False
+
+    def version(self):
+        with self.connect() as db:
+            return db.execute("SELECT max(version) FROM schema_migrations").fetchone()[0]
 
     def backup(self, destination):
         destination = Path(destination).absolute()
@@ -108,7 +143,7 @@ class AuthStore:
         os.close(fd)
         try:
             target = AuthStore(destination)
-            with self.connect(mode="ro") as db, target.connect() as copy:
+            with self.connect(mode="ro") as db, target.connect(mode="rw", maintenance=True) as copy:
                 db.backup(copy)
                 copy.execute("DELETE FROM auth_sessions")
                 copy.execute("DELETE FROM auth_throttle")

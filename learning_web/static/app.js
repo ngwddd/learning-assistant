@@ -214,7 +214,10 @@ async function answer(question, context = {}, materials = []) {
   const parameters = {...context};
   delete parameters.returnTo;
   const request = {question, ...parameters, bilingual: true, with_practice: context.mode === "answer"};
-  if (materials.length) request.materials = materialPayload(materials);
+  const sources = materials.filter(item => item.reference);
+  if (sources.length) request.material_refs = sources.map(item => item.reference);
+  const excerpts = materials.filter(item => !item.reference);
+  if (excerpts.length) request.materials = materialPayload(excerpts);
   const data = await api("knowledge/answer", request);
   drawInquiry(question, data.answer, data.knowledge_id, data.followups, context, data, materials);
   await recent();
@@ -230,6 +233,10 @@ function drawInquiry(question, response, knowledgeId, followups = [], context = 
   const answerBlock = inquiryLanguages(response);
   answerBlock.dataset.inquiryOutline = "true";
   result.append(answerBlock, node("p", "模型回答 · 来源未核验", "line-note"));
+  for (const source of reading.material_versions || []) {
+    result.append(node("p", translate("使用的资料版本") + " · " + (source.title || source.id) +
+      " · v" + source.revision, "line-note"));
+  }
   renderInquiryPoints(answerBlock);
   if (reading.inquiry_practice?.prompt_zh && reading.inquiry_practice?.prompt_en &&
       reading.inquiry_practice?.solution_zh && reading.inquiry_practice?.solution_en) {
@@ -309,7 +316,7 @@ async function newCourse(goal, knowledgeId, materials = []) {
     job.hadTemporary = true;
     courseMaterials.set(job.id, materialPayload(materials));
   }
-  sessionStorage.setItem(storage, JSON.stringify(job));
+  saveCourseJob(storage, job);
   await resumeJob(job, storage);
 }
 
@@ -321,7 +328,7 @@ async function resumeJob(job, storage) {
     : await api("goals/open", {raw_goal: job.goal, title: inquiryTitle(job.goal)}, undefined, suffix("open"));
   const sid = opened.session_id;
   job.sessionId = sid;
-  sessionStorage.setItem(storage, JSON.stringify(job));
+  saveCourseJob(storage, job);
   state.session = sid;
   if (state.sessionKey) sessionStorage.setItem(state.sessionKey, sid);
   return openCourse(sid, undefined, {workflow: {job, storage}, generate: true});
@@ -388,7 +395,7 @@ async function prepareCourse(sid, job, storage) {
     if (value !== (job.baseline || "")) {
       await api("goals/confirm", {session_id: sid, terminal: job.goal, constraints: {baseline: value}});
       job.baseline = value;
-      sessionStorage.setItem(storage, JSON.stringify(job));
+      saveCourseJob(storage, job);
     }
   };
   actions(result, button("生成学习路径", async () => {
@@ -401,7 +408,7 @@ async function prepareCourse(sid, job, storage) {
         ...(baseline.value.trim() ? {baseline_evidence: baseline.value.trim()} : {})});
     }
     job.started = true;
-    sessionStorage.setItem(storage, JSON.stringify(job));
+    saveCourseJob(storage, job);
     await draftCourse(sid, {job, storage});
   }, true), button("分析学习起点", async () => {
     await confirm();
@@ -412,18 +419,27 @@ async function prepareCourse(sid, job, storage) {
       if (suggested.baseline_suggestion) baseline.value = suggested.baseline_suggestion;
       job.subjects = suggested.subjects.map(item => item.slice(0, 80).trim()).filter(Boolean).slice(0, 6);
       job.confirmedLevel = suggested.level;
-      sessionStorage.setItem(storage, JSON.stringify(job));
+      saveCourseJob(storage, job);
     }));
   }));
   result.append(researchForm(data.profile, data.research, sid, confirm));
 }
 
+function saveCourseJob(storage, job) {
+  writeSensitiveDraft(storage + ":content", job);
+  const {id, sessionId, revision, materialRefs, hadTemporary, configure, started, knowledgeId} = job;
+  sessionStorage.setItem(storage, JSON.stringify({id, sessionId, revision, materialRefs, hadTemporary,
+    configure, started, knowledgeId, expires: Date.now() + draftLifetime}));
+}
+
 function readCourseJob(storage) {
+  const full = readSensitiveDraft(storage + ":content");
+  if (full) return full;
   const job = JSON.parse(sessionStorage.getItem(storage) || "null");
-  if (job && Object.hasOwn(job, "materials")) {
-    job.hadTemporary = Boolean(job.hadTemporary || job.materials?.length);
-    delete job.materials;
-    sessionStorage.setItem(storage, JSON.stringify(job));
+  if (!job) return null;
+  if (!job.expires || job.expires <= Date.now() || !job.sessionId) {
+    sessionStorage.removeItem(storage);
+    return null;
   }
   return job;
 }
@@ -446,6 +462,7 @@ function clearCourseJob(storage, sid) {
   const current = readCourseJob(storage);
   if (current && current.sessionId === sid) {
     courseMaterials.delete(current.id);
+    writeSensitiveDraft(storage + ":content", null);
     sessionStorage.removeItem(storage);
   }
 }
@@ -495,7 +512,7 @@ async function draftCourse(sid, workflow = null) {
     courseMaterialNote(job);
     actions(result, button("重新生成草案", () => {
       job.revision += 1;
-      sessionStorage.setItem(storage, JSON.stringify(job));
+      saveCourseJob(storage, job);
       return draftCourse(sid, workflow);
     }, true), button("调整学习起点", () => prepareCourse(sid, job, storage)),
     button("放弃草案", () => discardCourse(job, storage)));
@@ -532,7 +549,7 @@ function showCourseDraft(sid, draft, workflow) {
   }, true), ...(job ? [button("调整学习起点", () => prepareCourse(sid, job, storage))] : []), button("重新生成草案", async () => {
     if (job) {
       job.revision += 1;
-      sessionStorage.setItem(storage, JSON.stringify(job));
+      saveCourseJob(storage, job);
     }
     await draftCourse(sid, workflow);
   }));
@@ -573,10 +590,12 @@ function saveHomeDraft() {
   if (!key) return;
   const question = $("#question").value, materials = $("#materials").value;
   const cacheExcerpt = $("#cache-excerpt").checked;
-  const attachmentCount = stagedMaterials.length + missingAttachmentCount;
-  if (question.trim() || materials.trim() || state.mode !== "auto" || attachmentCount || missingExcerpt) {
+  const references = stagedMaterials.filter(item => item.reference).map(item => item.reference);
+  const attachmentCount = stagedMaterials.filter(item => !item.reference).length + missingAttachmentCount;
+  if (question.trim() || materials.trim() || state.mode !== "auto" || attachmentCount || missingExcerpt || references.length) {
     sessionStorage.setItem(key, JSON.stringify({question, ...(cacheExcerpt && {materials}), cacheExcerpt,
-      needsExcerpt: missingExcerpt || !cacheExcerpt && Boolean(materials.trim()), attachmentCount, mode: state.mode}));
+      needsExcerpt: missingExcerpt || !cacheExcerpt && Boolean(materials.trim()), attachmentCount, references, mode: state.mode,
+      expires: Date.now() + 30 * 60_000}));
   } else sessionStorage.removeItem(key);
 }
 
@@ -585,6 +604,10 @@ function readHomeDraft() {
   const raw = key && sessionStorage.getItem(key);
   if (!raw) return null;
   const draft = JSON.parse(raw);
+  if (draft.expires && draft.expires <= Date.now()) {
+    sessionStorage.removeItem(key);
+    return null;
+  }
   if (draft.cacheExcerpt !== true && Object.hasOwn(draft, "materials")) {
     draft.needsExcerpt = Boolean(draft.needsExcerpt || draft.materials?.trim());
     delete draft.materials;
@@ -593,18 +616,32 @@ function readHomeDraft() {
   return draft;
 }
 
-function restoreHomeDraft() {
+async function restoreHomeDraft() {
   const draft = readHomeDraft();
   if (!draft) return false;
-  const {question, materials, cacheExcerpt, needsExcerpt, attachmentCount, mode} = draft;
+  const {question, materials, cacheExcerpt, needsExcerpt, attachmentCount, mode, references = []} = draft;
   $("#cache-excerpt").checked = cacheExcerpt === true;
   $("#question").value = question || "";
   clearIntake(cacheExcerpt && materials ? [{content: materials}] : []);
   missingAttachmentCount = attachmentCount || 0;
   missingExcerpt = Boolean(needsExcerpt || !cacheExcerpt && materials);
   showMissingAttachments();
-  $("#material-row").open = Boolean(materials || missingExcerpt || missingAttachmentCount);
+  $("#material-row").open = Boolean(materials || missingExcerpt || missingAttachmentCount || references.length);
   setEntryMode(mode || "auto");
+  const view = state.view;
+  for (const reference of references.slice(0, 3)) {
+    try {
+      const item = await api("library/detail", reference);
+      view.signal.throwIfAborted();
+      if (item.archived) throw new Error("Archived");
+      stagedMaterials.push(pinnedMaterial(item));
+    } catch (error) {
+      if (error.name === "AbortError") throw error;
+      missingAttachmentCount += 1;
+    }
+  }
+  renderStagedMaterials();
+  showMissingAttachments();
   saveHomeDraft();
   return true;
 }
@@ -618,11 +655,7 @@ async function runEntry(mode, content, materials = currentMaterials(), count = 3
   if (mode === "learn") {
     await newCourse(content, undefined, materials);
   } else if (mode === "memory") {
-    const data = await api("knowledge/answer", {question: content, mode: "memory", bilingual: true,
-      ...(materials.length ? {materials: materialPayload(materials)} : {})});
-    drawInquiry(content, data.answer, data.knowledge_id, [], {mode: "answer"}, data, materials);
-    await recent();
-    await openQuiz(data.knowledge_id, inquiryTitle(content), undefined, undefined, {count, scenario});
+    await createDirectQuiz(content, materials, count, scenario);
   } else {
     await answer(content, {mode}, materials);
   }
@@ -634,6 +667,22 @@ async function runEntry(mode, content, materials = currentMaterials(), count = 3
     }
   }
   focusLearningResult();
+}
+
+async function createDirectQuiz(question, materials, count, scenario) {
+  show("正在准备自测");
+  result.append(node("p", "作答后才会显示答案。", "line-note"));
+  try {
+    const quiz = await api("quiz/prepare", {question, count, ...(scenario && {scenario}),
+      ...(materials.length ? {materials: materialPayload(materials)} : {})});
+    await openQuiz(quiz.id, inquiryTitle(question), quiz, () => showHome());
+    await recent();
+  } catch (error) {
+    if (error.name === "AbortError") throw error;
+    actions(result, button("用原设置重试", () => runEntry("memory", question, materials, count, scenario), true),
+      button("返回学习首页", () => showHome(materials)));
+    throw error;
+  }
 }
 
 function chooseEntry(mode, content, materials) {
@@ -678,6 +727,7 @@ $("#entry").addEventListener("submit", event => {
 $("#connect").addEventListener("click", () => $("#access-dialog").showModal());
 $("#cancel-access").addEventListener("click", () => $("#access-dialog").close());
 function resetWorkspace(token) {
+  tabDrafts.clear();
   state.workspace.abort();
   state.workspace = new AbortController();
   state.token = token;
@@ -716,7 +766,7 @@ function showHome(materials = []) {
   clearIntake(materials);
   studyPage("home");
   rememberActivity({type: "home"});
-  if (!materials.length) restoreHomeDraft();
+  if (!materials.length) return perform(restoreHomeDraft);
 }
 $("#home").addEventListener("click", () => showHome());
 $("#history-page").addEventListener("click", () => {
@@ -745,7 +795,7 @@ async function restoreWorkspace() {
   }
   const history = await recent();
   const activity = JSON.parse(sessionStorage.getItem(state.sessionKey + ":activity") || "null");
-  if (activity?.type === "home") { restoreHomeDraft(); return; }
+  if (activity?.type === "home") return restoreHomeDraft();
   const resume = async action => {
     try { await action(); return true; }
     catch (error) { if (error.code !== "E_NOTFOUND") throw error; return false; }
@@ -754,7 +804,7 @@ async function restoreWorkspace() {
   if (activity?.type === "quiz" && await resume(() => openQuiz(activity.id, activity.title))) return;
   if (activity?.type === "inquiry" && await resume(() => openInquiry(activity.id))) return;
   if (activity?.type === "recall" && await resume(resumeRecall)) return;
-  if (!activity && restoreHomeDraft()) return;
+  if (!activity && await restoreHomeDraft()) return;
   const quiz = sessionStorage.getItem(state.sessionKey + ":quiz");
   const previousQuiz = history.history.find(entry => entry.kind === "inquiry" && entry.id === quiz);
   if (previousQuiz) return openQuiz(quiz, previousQuiz.title);
@@ -782,9 +832,22 @@ async function connectOnLoad() {
     if (!active) return;
     resetWorkspace("account:" + active.workspace_namespace);
     state.account = active;
+    state.profile = await identityRequest("profile/me");
+    for (const key of Object.keys(sessionStorage)) {
+      if (!key.startsWith("study-web:account:" + active.workspace_namespace + ":")) continue;
+      if (/:(?:answer:|practice:|recall:answer$)/.test(key)) {
+        if (sensitiveDraftAllowed()) readSensitiveDraft(key);
+        else sessionStorage.removeItem(key);
+      }
+      if (key.endsWith(":recall")) {
+        try {
+          if (!JSON.parse(sessionStorage.getItem(key))?.expires) sessionStorage.removeItem(key);
+        } catch { sessionStorage.removeItem(key); }
+      }
+    }
     clearOldBrowserState("study-web:" + state.token);
     $("#account-name").textContent = active.user.username;
-    for (const id of ["#account-name", "#logout", "#logout-all", "#change-password"]) $(id).hidden = false;
+    for (const id of ["#account-name", "#logout", "#logout-all", "#change-password", "#privacy-center"]) $(id).hidden = false;
     $("#connect").hidden = true;
     document.body.hidden = false;
     return perform(restoreWorkspace);
@@ -815,6 +878,7 @@ function clearOldBrowserState(keep = "") {
 
 function leaveAccount(expired) {
   document.body.hidden = true;
+  clearSensitiveDrafts();
   if (!expired) clearOldBrowserState();
   resetWorkspace("");
   state.account = null;
@@ -852,6 +916,10 @@ async function checkAccount() {
 if (accountMode) {
   accountChannel?.addEventListener("message", event => {
     if (event.data === "logout") clearOldBrowserState();
+    if (event.data === "privacy" && state.account) identityRequest("profile/me").then(profile => {
+      state.profile = profile;
+      if (!sensitiveDraftAllowed()) clearSensitiveDrafts();
+    }).catch(() => {});
     checkAccount();
   });
   window.addEventListener("focus", checkAccount);
@@ -865,7 +933,8 @@ $("#logout").addEventListener("click", () => perform(async () => {
   leaveAccount(false);
 }, $("#logout")));
 let accountOperation;
-let accountPasswordMinimum = 8;
+$("#privacy-center").addEventListener("click", () => perform(privacyCenter, $("#privacy-center")));
+let accountPasswordMinimum = 15;
 if (accountMode) loadPasswordMinimum().then(minimum => {
   accountPasswordMinimum = minimum;
   for (const id of ["#account-new", "#account-confirm"]) $(id).minLength = minimum;

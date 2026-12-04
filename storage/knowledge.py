@@ -108,6 +108,7 @@ def set_preferences(db, args):
 def save_material(db, args):
     ident = args.get("id")
     digest = content_digest(args["content"])
+    extraction = args.get("extraction")
     if ident:
         row = db.execute("SELECT m.revision,m.archived,m.title,c.content FROM learner_material m "
                          "JOIN learner_material_content c ON c.material_id=m.id AND c.revision=m.revision "
@@ -116,7 +117,10 @@ def save_material(db, args):
             raise ToolError("E_NOTFOUND", "资料不存在")
         if row["archived"] or row["revision"] != args.get("base_revision"):
             raise ToolError("E_CONFLICT", "资料已归档或版本已更改，请重新打开")
-        if (row["title"], row["content"]) == (args["title"], args["content"]):
+        old_scope = read_material_scope(db, ident, row["revision"])
+        if extraction is None:
+            extraction = old_scope
+        if (row["title"], row["content"]) == (args["title"], args["content"]) and extraction == old_scope:
             return {"id": ident, "revision": row["revision"], "digest": digest}
         revision = row["revision"] + 1
         db.execute("UPDATE learner_material SET title=?,revision=? WHERE id=?", (args["title"], revision, ident))
@@ -125,6 +129,9 @@ def save_material(db, args):
         db.execute("INSERT INTO learner_material (id,title,revision) VALUES (?,?,?)", (ident, args["title"], revision))
     db.execute("INSERT INTO learner_material_content (material_id,revision,content,digest,title) VALUES (?,?,?,?,?)",
                (ident, revision, args["content"], digest, args["title"]))
+    if extraction is not None:
+        db.execute("INSERT INTO learner_material_scope VALUES (?,?,?,?)",
+                   (ident, revision, int(extraction["truncated"]), extraction.get("page_limit")))
     return {"id": ident, "revision": revision, "digest": digest}
 
 def library(db, include_archived=False, before_id=None):
@@ -146,7 +153,17 @@ def read_material(db, ident, revision=None, *, for_planning=False):
     data = dict(row)
     data["title"] = data.pop("saved_title") or (data["current_title"] if data["revision"] == data["current_revision"] else None)
     data.pop("current_title")
+    scope = read_material_scope(db, ident, data["revision"])
+    if scope is not None:
+        data["extraction"] = scope
     return data
+
+
+def read_material_scope(db, ident, revision):
+    row = db.execute("SELECT truncated,page_limit FROM learner_material_scope WHERE material_id=? AND revision=?",
+                     (ident, revision)).fetchone()
+    if row:
+        return {"truncated": bool(row[0]), **({"page_limit": row[1]} if row[1] else {})}
 
 def material_versions(db, ident):
     read_material(db, ident)

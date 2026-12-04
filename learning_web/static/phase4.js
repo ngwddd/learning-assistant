@@ -196,11 +196,21 @@ async function followReviewedRecall(outcome, batch) {
 function recallStorageKey() { return state.sessionKey && state.sessionKey + ":recall"; }
 function savedRound() {
   const key = recallStorageKey();
-  return key ? JSON.parse(sessionStorage.getItem(key) || "null") : null;
+  if (!key) return null;
+  const stored = JSON.parse(sessionStorage.getItem(key) || "null");
+  if (!stored?.expires || stored.expires <= Date.now()) {
+    sessionStorage.removeItem(key);
+    return null;
+  }
+  return {...stored, answer: readSensitiveDraft(key + ":answer") || ""};
 }
 function persistRound(round) {
   const key = recallStorageKey();
-  if (key) sessionStorage.setItem(key, JSON.stringify(round));
+  if (!key) return;
+  const {id, queue, mode, batch, total, results, answer} = round;
+  sessionStorage.setItem(key, JSON.stringify({id, mode, batch, total, results, expires: Date.now() + draftLifetime,
+    queue: queue.map(card => ({id: card.key || card.id, direction: card.direction}))}));
+  writeSensitiveDraft(key + ":answer", answer || null);
 }
 function resumeRecall() {
   const round = savedRound();
@@ -210,7 +220,10 @@ async function recallCard(queue, mode, batch, saved) {
   const round = saved || {id: crypto.randomUUID(), queue, mode, batch, total: queue.length, results: [], answer: ""};
   const finish = () => {
     const key = recallStorageKey();
-    if (key) sessionStorage.removeItem(key);
+    if (key) {
+      sessionStorage.removeItem(key);
+      writeSensitiveDraft(key + ":answer", null);
+    }
     rememberActivity({type: "home"});
     return memoryResults(batch, round);
   };
@@ -260,12 +273,13 @@ async function recallCard(queue, mode, batch, saved) {
   }), button("跳过", () => submit("skip")), button("结束本轮", finish));
 }
 
-function planEditor(host, send, options = [], context) {
+function planEditor(host, send, options = [], context, initialFields) {
   const goal = input("周期目标或调整说明", host);
   const firstDay = input("首个任务日期", host, field => {field.type = "date";});
   const lines = input("每天的实践任务（每行一项）", host, field => {field.rows = 4;}, "textarea");
   const minutes = input("每项预计分钟", host, field => {field.type = "number"; field.min = "1"; field.value = "15";});
   const rest = input("休息与停止条件", host, field => {field.value = translate("根据实际状态安排休息，必要时取消");});
+  const clear = initialFields ? practiceDraft("new", {...initialFields, goal, firstDay, lines, minutes, rest}) : () => {};
   const preview = node("section");
   let basis;
   const signature = () => JSON.stringify([goal.value.trim(), context?.().domain.trim()]);
@@ -293,6 +307,7 @@ function planEditor(host, send, options = [], context) {
     actions(preview, button("采用候选待办", () => {
       if (stale()) return;
       lines.value = draft.tasks.map(translate).join("\n");
+      lines.dispatchEvent(new Event("input", {bubbles:true}));
       preview.replaceChildren();
       lines.focus();
     }), button("取消", () => preview.replaceChildren()));
@@ -314,6 +329,7 @@ function planEditor(host, send, options = [], context) {
     });
     await send({goal: goal.value, tasks, ...(options.length && {replace: replacement.filter(([, box]) => box.checked)
       .map(([task]) => task.id)})});
+    clear();
     await practiceDesk();
   }, true));
 }
@@ -321,16 +337,15 @@ function planEditor(host, send, options = [], context) {
 function practiceDraft(scope, fields) {
   const key = state.sessionKey && state.sessionKey + ":practice:" + scope;
   if (!key) return () => {};
-  const stored = JSON.parse(sessionStorage.getItem(key) || "{}");
+  const stored = readSensitiveDraft(key) || {};
   for (const [name, field] of Object.entries(fields)) {
-    field.value = stored[name] || "";
+    field.value = stored[name] ?? field.value;
     field.addEventListener("input", () => {
       const values = Object.fromEntries(Object.entries(fields).map(([name, field]) => [name, field.value]));
-      if (Object.values(values).some(Boolean)) sessionStorage.setItem(key, JSON.stringify(values));
-      else sessionStorage.removeItem(key);
+      writeSensitiveDraft(key, Object.values(values).some(Boolean) ? values : null);
     });
   }
-  return () => sessionStorage.removeItem(key);
+  return () => writeSensitiveDraft(key, null);
 }
 
 async function practiceDesk(anchor = {}, focus = "") {
@@ -340,7 +355,7 @@ async function practiceDesk(anchor = {}, focus = "") {
   const title = input("计划名称", create);
   const domain = input("实践领域", create, field => {field.placeholder = "例如跑步、乐器、编程项目";});
   planEditor(create, body => api("practice/create", {...anchor, title: title.value, domain: domain.value, ...body}),
-    [], () => ({domain: domain.value}));
+    [], () => ({domain: domain.value}), {title, domain});
   result.append(create);
   for (const plan of data.plans) {
     const panel = section(plan.title);
@@ -432,11 +447,20 @@ async function practiceDesk(anchor = {}, focus = "") {
 async function todayDesk() {
   const data = await api("agenda/today", {timezone_offset: offset()});
   show("今日学习");
-  const controls = section(data.date);
-  const minutes = input("今日时间预算（分钟）", controls, field => {field.type = "number"; field.value = String(data.minutes);});
-  const cards = input("今日推荐的新回忆方向上限", controls, field => {field.type = "number"; field.value = String(data.new_cards);});
+  const controls = node("details");
+  controls.append(node("summary", "调整今日预算"));
+  result.append(node("p", translate("当前生效预算") + " · " + data.minutes + " min", "line-note"));
+  const minutes = input("今日时间预算（分钟）", controls, field => {
+    field.type = "number"; field.min = "1"; field.max = "1440"; field.value = String(data.minutes);
+  });
+  const cards = input("今日推荐的新回忆方向上限", controls, field => {
+    field.type = "number"; field.min = "0"; field.max = "200"; field.value = String(data.new_cards);
+  });
   controls.append(node("p", "今日已开始 " + data.new_memory_introduced + " 项新回忆，待复核计入首次开始当天。", "line-note"));
   actions(controls, button("保存预算", async () => {
+    if (!minutes.value || !cards.value || !minutes.checkValidity() || !cards.checkValidity()) {
+      throw new Error(translate("请在标示范围内填写整数预算。"));
+    }
     await api("agenda/preferences", {minutes: Number(minutes.value), new_cards: Number(cards.value)});
     await todayDesk();
   }));
@@ -454,7 +478,10 @@ async function todayDesk() {
         actions(row, button("恢复", async () => {await disposition("resume"); await todayDesk();}));
       } else {
         actions(row, button("开始", () => item.kind === "memory" ? recallCard([item], "long", item.batch) :
-          item.kind === "practice" ? practiceDesk({}, item.key) : openCourse(item.session_id, item.node_code)),
+          item.kind === "practice" ? practiceDesk({}, item.key) : openCourse(item.session_id, item.node_code), true));
+        const extra = node("details");
+        extra.append(node("summary", "更多操作"));
+        actions(extra,
           button("提高优先级", async () => {await disposition("resume", {priority: 9}); await todayDesk();}),
           button("今日跳过", async () => {await disposition("skip"); await todayDesk();}),
           button("暂停", async () => {await disposition("pause"); await todayDesk();}),
@@ -464,6 +491,7 @@ async function todayDesk() {
             await disposition("defer", {until: later.toISOString()});
             await todayDesk();
           }));
+        row.append(extra);
       }
       panel.append(row);
     }

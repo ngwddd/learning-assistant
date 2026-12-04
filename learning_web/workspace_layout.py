@@ -3,6 +3,7 @@
 from contextlib import closing
 from pathlib import Path
 import sqlite3
+from storage.security_gateway import connect
 
 
 def workspace_paths(root, names):
@@ -27,7 +28,7 @@ def ready(workspaces):
     try:
         for workspace in workspaces:
             for path in databases(workspace):
-                with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, timeout=1)) as db:
+                with closing(connect(path, mode="ro", timeout=1)) as db:
                     db.execute("PRAGMA schema_version").fetchone()
     except (sqlite3.Error, OSError, ValueError):
         return False

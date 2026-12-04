@@ -32,7 +32,7 @@ const copy = {
 let language = localStorage.getItem("study-locale") === "en" ? 1 : 0;
 let theme = localStorage.getItem("study-theme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
 let mode = "signIn", session, message, retryUntil = 0, cooldown;
-let passwordMinimum = 8;
+let passwordMinimum = 15;
 const form = field("login-form");
 const submitLogin = form.querySelector("[type=submit]");
 const username = field("login-name"), secret = field("login-secret"), replacement = field("new-secret");

@@ -18,7 +18,7 @@ ROUNDS = 600_000
 USER = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9_.-]{1,30})[A-Za-z0-9]\Z")
 WORKSPACE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9_-]{0,62})\Z")
 SECRET = re.compile(r"[A-Za-z0-9_-]{43}\Z")
-MIN_PASSWORD_LENGTH = 8
+MIN_PASSWORD_LENGTH = 15
 
 
 def password_minimum():
@@ -26,7 +26,7 @@ def password_minimum():
         minimum = int(os.getenv("STUDY_AUTH_MIN_PASSWORD_LENGTH", str(MIN_PASSWORD_LENGTH)))
     except ValueError:
         minimum = 0
-    if not MIN_PASSWORD_LENGTH <= minimum <= 128:
+    if not 8 <= minimum <= 128:
         raise ValueError("STUDY_AUTH_MIN_PASSWORD_LENGTH must be between 8 and 128")
     return minimum
 
@@ -73,8 +73,8 @@ def _password_bytes(password):
 def _strong(password, key):
     _password_bytes(password)
     value = password.strip().casefold()
-    return (len(value) >= password_minimum() and value not in WEAK
-            and value != key and len(set(value)) >= 4 and not (key * 6).startswith(value))
+    return (len(password) >= password_minimum() and bool(value) and value not in WEAK
+            and value != key and not (key * 43).startswith(value))
 
 
 def new_password(password, key):
@@ -219,6 +219,16 @@ class AuthService:
             db.execute("DELETE FROM auth_sessions WHERE token_digest=?", (session.token_digest,))
             self.store.record(db, session.user["id"], "logout")
 
+    def reauthenticate(self, session, password):
+        try:
+            raw = _password_bytes(password)
+        except (ValueError, UnicodeError, TypeError):
+            raise denied() from None
+        user = session.user
+        if not self._run_kdf("!privacy:" + user["username_key"],
+                             lambda: _matches(raw, user["password_hash"]), partition="account"):
+            raise denied()
+
     def change(self, session, password, replacement=None):
         try:
             raw = _password_bytes(password)
@@ -297,3 +307,11 @@ class AuthService:
         with self.store.connect() as db:
             return [row[0] for row in db.execute(USERS.replace("u.*, b.workspace_key, b.quota_policy", "b.workspace_key")
                                                 + " WHERE u.status IN ('active','pending_activation')")]
+
+    def readiness_batch(self, after, limit=16):
+        with self.store.connect() as db:
+            return [row[0] for row in db.execute(
+                "SELECT b.workspace_key FROM workspace_bindings b JOIN users u ON u.id=b.user_id "
+                "WHERE b.workspace_key>? AND u.status IN ('active','pending_activation') "
+                "ORDER BY b.workspace_key LIMIT ?", (after, limit),
+            )]

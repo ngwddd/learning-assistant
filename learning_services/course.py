@@ -267,16 +267,28 @@ def prepare_model(app, route, args):
             raise ToolError("E_SCHEMA", "请先选择关联的知识或记忆")
         relation = relation or ("followup" if parent_id else "explanation" if memory_id else None)
         context = {"question": args["question"]}
-        if args.get("materials"):
-            context["learner_materials"] = args["materials"]
+        excerpts = list(args.get("materials", ()))
+        references = args.get("material_refs", [])
+        if len(excerpts) + len(references) > 4:
+            raise ToolError("E_SCHEMA", "最多选择四份资料")
+        material_versions = []
         parent_digest = None
         inherited_sources = []
-        material_digests = knowledge_records.material_scope(args.get("materials", ()))
         if relation:
             context["relation"] = relation
         if args.get("parent"):
             context["parent"] = args["parent"]
         with app.store() as store:
+            for ref in references:
+                source = knowledge_records.read_material(store.main, ref["id"], ref["revision"], for_planning=True)
+                material_versions.append({key: source[key] for key in ("id", "revision", "digest", "title")})
+                excerpts.append(source["content"])
+            if excerpts:
+                context["learner_materials"] = excerpts
+            if material_versions:
+                context["learner_material_versions"] = [
+                    {"title": row["title"], "revision": row["revision"]} for row in material_versions]
+            material_digests = knowledge_records.material_scope(excerpts)
             if parent_id:
                 parent = knowledge.get(store.main, parent_id)
                 context["parent"] = {"question": parent["question"]}
@@ -314,9 +326,13 @@ def prepare_model(app, route, args):
         elif mode == "explore":
             answer["followups"] = answer["followups"][:branch_limit]
 
-        direct_source = bool(args.get("materials"))
+        direct_source = bool(excerpts)
 
         def save(store):
+            for source in material_versions:
+                saved = knowledge_records.read_material(store.main, source["id"], source["revision"], for_planning=True)
+                if saved["digest"] != source["digest"]:
+                    raise ToolError("E_CONFLICT", "资料版本已变更，请重新选择")
             if basis:
                 # Viewing an answer and requesting an explanation both expose its content.
                 retention.record_contact(store.main, basis["memory_id"], basis["revision"], "knowledge")
@@ -327,12 +343,13 @@ def prepare_model(app, route, args):
                                                  "model": app.provider.model, "prompt_version": prompts.VERSION,
                                                  "parent_digest": parent_digest, "mode": mode, "used_materials": bool(source_ids),
                                                  "material_sources": source_ids,
+                                                 "material_versions": material_versions,
                                                  "material_digests": sorted(material_digests),
                                                  "material_inherited_from": parent_id if inherited_sources else None,
                                                  "followups": answer["followups"],
                                                  **{key: answer[key] for key in ("title", "inquiry_practice") if key in answer}})
             return {**answer, "knowledge_id": ident, "source_status": "unverified",
-                    "used_materials": bool(source_ids), "usage": usage}
+                    "used_materials": bool(source_ids), "material_versions": material_versions, "usage": usage}
         return save
     sid = args["session_id"]
     if route in ("domain/profile", "domain/research"):

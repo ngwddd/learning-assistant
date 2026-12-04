@@ -109,6 +109,56 @@ class AccountTests(TestCase):
         with patch.dict(os.environ, {"STUDY_AUTH_MIN_PASSWORD_LENGTH": "8"}):
             self.assertTrue(new_password("zQh4da7L", "original").startswith("pbkdf2_sha256$"))
 
+    def test_existing_short_password_can_sign_in_only_to_change(self):
+        with patch.dict(os.environ, {"STUDY_AUTH_MIN_PASSWORD_LENGTH": "8"}):
+            self.admin.add("Earlier", "Fable-24")
+        first = AuthService(self.db)
+        with account_server(self.registry, first) as origin:
+            client = Client(origin)
+            self.assertTrue(client.login("Earlier", "Fable-24")[1]["must_change_password"])
+            self.assertEqual(client.call("/v1/profile/me")[0], 401)
+            self.assertEqual(client.call("/v1/workspace/recent", {})[0], 403)
+            status, session, _ = client.call("/v1/auth/password/change", {
+                "current_password": "Fable-24", "new_password": "river granite bookcase",
+            })
+            self.assertEqual(status, 200)
+            self.assertFalse(session["must_change_password"])
+
+    def test_profile_revisions_session_revocation_and_export_stay_owner_scoped(self):
+        self.admin.add("Another", NEW_PASSWORD)
+        with account_server(self.registry, self.auth) as origin:
+            first, second, device = (Client(origin) for _ in range(3))
+            self.assertEqual(first.login("Original")[0], 200)
+            self.assertEqual(device.login("Original")[0], 200)
+            second.login("Another", NEW_PASSWORD)
+            self.assertEqual(second.call("/v1/auth/password/change", {
+                "current_password": NEW_PASSWORD, "new_password": "quiet bridge between rivers",
+            })[0], 200)
+            value = {"display_name": "My nickname", "locale": "en", "timezone": "UTC",
+                     "draft_policy": "same_tab_explicit", "revision": 0}
+            self.assertEqual(first.call("/v1/profile/update", {**value, "role": "owner"})[0], 400)
+            self.assertEqual(first.call("/v1/profile/update", value)[1]["revision"], 1)
+            self.assertEqual(first.call("/v1/profile/update", value)[0], 409)
+            self.assertEqual(second.call("/v1/profile/me")[1]["display_name"], "")
+            other = next(row for row in first.call("/v1/auth/sessions")[1]["sessions"] if not row["current"])
+            self.assertEqual(second.call("/v1/auth/session/revoke", {
+                "session_id": other["id"], "current_password": "quiet bridge between rivers",
+            })[0], 404)
+            self.assertEqual(first.call("/v1/auth/session/revoke", {
+                "session_id": other["id"], "current_password": OLD_PASSWORD,
+            })[0], 200)
+            self.assertEqual(device.call("/v1/profile/me")[0], 401)
+            status, export, headers = first.call("/v1/privacy/export", {"current_password": OLD_PASSWORD})
+            self.assertEqual((status, headers["Cache-Control"]), (200, "no-store"))
+            self.assertEqual(export["study"]["courses"]["records"][0]["id"], self.original)
+            self.assertNotIn("password", json.dumps(export))
+            self.assertNotIn("token_digest", json.dumps(export))
+            pending = first.call("/v1/privacy/delete-request", {
+                "current_password": OLD_PASSWORD, "confirmation": "DELETE",
+            })[1]
+            self.assertTrue(pending["deletion_request"]["request_id"])
+            self.assertIsNone(first.call("/v1/privacy/cancel-delete", {"current_password": OLD_PASSWORD})[1]["deletion_request"])
+
     def test_coordinated_backup_set_restores_all_bound_workspaces(self):
         destination = self.root / "private-backup-set"
         captured = backup_set(self.db, self.registry, destination)
@@ -130,6 +180,23 @@ class AccountTests(TestCase):
             output.write(b"changed")
         with self.assertRaisesRegex(ValueError, "external SHA-256"):
             verify_backup_set(destination, captured["manifest_sha256"])
+
+    def test_production_upgrade_rehearses_backup_before_revoking_old_sessions(self):
+        with self.db.connect(write=True, maintenance=True) as db:
+            db.execute("DROP TABLE user_profile")
+            db.execute("DROP TABLE data_requests")
+            db.execute("DELETE FROM schema_migrations WHERE version=2")
+        token, existing = self.auth.login("Original", OLD_PASSWORD)
+        self.assertTrue(self.auth.load(token))
+        self.db.path.with_name(".initialized").touch()
+        archives = self.root / "safe-preflight"
+        with patch.dict(os.environ, {"STUDY_AUTH_UPGRADE_BACKUPS": str(archives)}):
+            open_deployed_auth(self.db, self.registry, migrate=False)
+        self.assertEqual(self.db.version(), 2)
+        self.assertIsNone(self.auth.load(token))
+        self.assertEqual(self.auth.login("Original", OLD_PASSWORD)[1].user["id"], existing.user["id"])
+        saved, = archives.iterdir()
+        self.assertEqual(verify_backup_set(saved)["workspaces"], 2)
 
     def test_http_cookie_migration_csrf_isolation_and_logout(self):
         with account_server(self.registry, self.auth) as origin:
@@ -212,7 +279,7 @@ class AccountTests(TestCase):
             self.assertEqual(account.call("/v1/auth/password/change", {
                 "current_password": OLD_PASSWORD, "new_password": "password"})[1]["code"], "E_PASSWORD_POLICY")
             status, updated, _ = account.call("/v1/auth/password/change", {
-                "current_password": OLD_PASSWORD, "new_password": "Navo-724"})
+                "current_password": OLD_PASSWORD, "new_password": "Navo-seven-24-Fox"})
             self.assertEqual(status, 200)
             self.assertFalse(updated["must_change_password"])
             self.assertEqual(account.call("/v1/workspace/recent", {})[0], 200)

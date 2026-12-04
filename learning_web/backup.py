@@ -1,7 +1,7 @@
 """Create a single workspace archive with consistent SQLite snapshots."""
 
 import argparse
-from contextlib import closing
+from contextlib import closing, nullcontext
 from datetime import datetime, timezone
 import gzip
 from hashlib import sha256
@@ -103,7 +103,7 @@ def _check_manifest(raw, inventory):
         raise ValueError("Workspace manifest does not match format or file digests")
 
 
-def backup(workspace, destination):
+def backup(workspace, destination, *, locked=False):
     workspace = Path(workspace).resolve(strict=True)
     destination = Path(destination).resolve()
     if destination.is_relative_to(workspace):
@@ -113,7 +113,7 @@ def backup(workspace, destination):
     archive_name = f"{workspace.name}-{date}-{uuid4().hex}.tar.gz"
     with TemporaryDirectory(dir=destination) as temp:
         temp = Path(temp)
-        with workspace_lock(workspace / "data" / ".mcp.lock"):
+        with nullcontext() if locked else workspace_lock(workspace / "data" / ".mcp.lock"):
             for name in DATABASES:
                 source = workspace / "data" / name
                 with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as db:

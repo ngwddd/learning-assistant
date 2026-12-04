@@ -17,7 +17,7 @@ ROUTES = {
     "exam/save": ({**PAPER, **REV, **ANSWERS}, [*PAPER, *REV, *ANSWERS]),
     "exam/submit": ({**PAPER, **REV, **ANSWERS, "independent": {"type": "boolean"},
                      "use_saved": {"type": "boolean"}, "confirm_blank": {"type": "boolean"}},
-                    [*PAPER, *REV, *ANSWERS, "independent"]),
+                    [*PAPER, *REV, *ANSWERS]),
     "exam/abort": ({**PAPER, **REV}, [*PAPER, *REV]),
     "exam/appeal": ({**PAPER, "item_id": ID, "reason": TEXT}, [*PAPER, "item_id", "reason"]),
     "media/list": (TARGET, list(TARGET)),

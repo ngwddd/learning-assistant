@@ -6,6 +6,7 @@ import json
 import sqlite3
 
 from .auth_service import AuthError
+from . import account_profile
 
 
 AUTH_FIELDS = {
@@ -20,9 +21,10 @@ PUBLIC_PAGES = {"/", "/login"}
 
 
 class AccountHTTP:
-    def __init__(self, service, origins, *, development=False):
+    def __init__(self, service, origins, *, development=False, registry=None):
         self.service, self.origins, self.development = service, frozenset(origins), development
         self.cookie_name = "study_dev_session" if development else "__Host-study_session"
+        self.registry = registry
 
     def origin(self, handler):
         origin = handler.headers.get("Origin")
@@ -65,7 +67,10 @@ class AccountHTTP:
             if not 2 <= size <= 4096 or handler.headers.get("Transfer-Encoding"):
                 return handler._reject_post(413, "E_SIZE")
             args = json.loads(handler.rfile.read(size).decode("utf-8"))
-            if not isinstance(args, dict) or args.keys() != AUTH_FIELDS[path] or not all(isinstance(v, str) for v in args.values()):
+            fields = AUTH_FIELDS.get(path) if path in AUTH_FIELDS else account_profile.WRITE_FIELDS[path]
+            if (not isinstance(args, dict) or args.keys() != fields or
+                    not all(isinstance(v, str) or path == "/v1/profile/update" and k == "revision"
+                            for k, v in args.items())):
                 return handler._response(400, {"code": "E_SCHEMA"})
             if path == "/v1/auth/login":
                 token, session = self.service.login(args["username"], args["password"])
@@ -79,6 +84,12 @@ class AccountHTTP:
                     return handler._response(401, {"code": "E_AUTH"})
                 if not self.csrf(handler, session):
                     return handler._response(403, {"code": "E_CSRF"})
+                if path in account_profile.WRITE_FIELDS:
+                    if session.user["must_change_password"]:
+                        return handler._response(403, {"code": "E_PASSWORD_CHANGE_REQUIRED"})
+                    value = account_profile.write(self.service, session, path, args, registry=self.registry)
+                    cookie = self.cookie("", revoke=True) if value.get("revoked_current") else None
+                    return handler._response(200, value, cookie=cookie)
                 if path == "/v1/auth/logout":
                     self.service.logout(session)
                     return handler._response(204, cookie=self.cookie("", revoke=True))
@@ -93,6 +104,6 @@ class AccountHTTP:
         except (json.JSONDecodeError, UnicodeError, RecursionError):
             return handler._response(400, {"code": "E_SCHEMA"})
         except ValueError:
-            return handler._response(400, {"code": "E_PASSWORD_POLICY"})
+            return handler._response(400, {"code": "E_SCHEMA" if path in account_profile.WRITE_FIELDS else "E_PASSWORD_POLICY"})
         except (sqlite3.Error, OSError):
             return handler._response(503, {"code": "E_BUSY", "retry_after_s": 2})

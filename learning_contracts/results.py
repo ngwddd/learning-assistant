@@ -172,6 +172,7 @@ def _phase2(route, value):
                         "model_configured requests metered_tokens estimated_cost_usd active past_deadline capacity call_limit token_limit knowledge_id")
     if route == "knowledge/answer":
         info.update(_pick(value, "title used_materials"))
+        info["material_versions"] = [_pick(item, "id revision digest title") for item in value.get("material_versions", [])]
         if "inquiry_practice" in value:
             info["inquiry_practice"] = _pick(value["inquiry_practice"],
                                               "prompt_zh prompt_en solution_zh solution_en")

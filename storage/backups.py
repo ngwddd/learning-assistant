@@ -156,7 +156,8 @@ def validate_workspace_snapshot(conn, scope):
             required.discard("exam_paper")  # Portable archives predating 0.2.7.
         if scope == "main":
             required -= {"web_hidden_course", "web_quiz", "web_quiz_retest", "quiz_erratum",
-                         "quiz_erratum_history", "web_inquiry_languages"} - _tables(conn)
+                         "quiz_erratum_history", "web_inquiry_languages", "learner_material_scope",
+                         "quiz_prompt_fingerprint"} - _tables(conn)
         _check_database(conn, required, reference)
 
 def _has_material_revision(conn, ident, revision, digest):

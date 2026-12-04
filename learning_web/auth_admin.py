@@ -3,6 +3,7 @@
 from getpass import getpass
 import json
 import os
+from pathlib import Path
 import re
 import shutil
 import sys
@@ -13,6 +14,7 @@ from secrets import token_urlsafe
 from storage.workspace_lock import workspace_lock
 from .auth_service import PUBLIC_FIELDS, digest, legacy_hash, new_password, username_key
 from .auth_store import USERS
+from .account_backup import backup_set, verify_backup_set
 
 
 def legacy_config():
@@ -82,12 +84,22 @@ def open_deployed_auth(store, registry, *, migrate):
     """Bootstrap once into a verified persistent layout, never recreate a lost identity DB."""
     store.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with workspace_lock(store.path.parent / ".auth-init.lock", timeout=10):
+        def upgrade():
+            directory = os.environ.get("STUDY_AUTH_UPGRADE_BACKUPS")
+            if directory and store.version() == 1:
+                target = Path(directory) / ("identity-v2-preflight-" + uuid4().hex)
+                captured = backup_set(store, registry, target)
+                verify_backup_set(target, captured["manifest_sha256"])
+                print("Account migration backup verified:", captured["manifest_sha256"], flush=True)
+            store.upgrade()
+
         marker = store.path.parent / ".initialized"
         if marker.is_symlink():
             raise ValueError("Account initialization marker must be a regular file")
         if marker.exists():
             if not store.ready():
                 raise ValueError("Account database missing or invalid after initialization")
+            upgrade()
             return
         if not store.path.exists():
             if not migrate:
@@ -96,6 +108,7 @@ def open_deployed_auth(store, registry, *, migrate):
             if not legacy_entries(registry, *config):
                 raise ValueError("No verified legacy accounts available to migrate")
             store.initialize()
+        upgrade()
         if migrate:
             migrate_legacy(store, registry, *legacy_config(), apply=True)
         if not store.ready():

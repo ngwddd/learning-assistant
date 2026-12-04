@@ -91,7 +91,8 @@ function renderStagedMaterials() {
     if (partial) row.append(node("p", item.truncated ? "只保存前 3000 字的摘录。" : "只保存已读取的前 12 页以内内容。", "line-note"));
     const save = button(item.saved ? "已保存" : partial ? "保存摘录到资料库" : "保存到资料库", async () => {
       const title = partial ? item.filename.slice(0, 90) + (item.truncated ? " · 前 3000 字摘录" : " · PDF 前 12 页以内") : item.filename;
-      await api("library/save", {title, content: item.content}, undefined, item.id + "-save");
+      const extraction = {truncated: Boolean(item.truncated), ...(item.page_limit && {page_limit: item.page_limit})};
+      await api("library/save", {title, content: item.content, extraction}, undefined, item.id + "-save");
       item.saved = true;
       if (stagedMaterials.includes(item)) renderStagedMaterials();
     });

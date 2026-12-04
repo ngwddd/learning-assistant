@@ -55,6 +55,19 @@ class ReviewFlowTest(TestCase):
         with self.assertRaisesRegex(ValueError, "基础算式"):
             check_exact_arithmetic([{**item, "correct_id": "b"}])
 
+    def test_direct_quiz_withholds_answers_and_creates_no_answer_note(self):
+        with TemporaryDirectory() as root, running(root, QuizModel()) as call:
+            quiz = expect(call, "quiz/prepare", {"question": "Which concept describes stored data?", "count": 1,
+                                                 "scenario": "original"})
+            ident = quiz["id"]
+            self.assertNotIn("correct", quiz["items"][0])
+            self.assertNotIn("explanation_zh", quiz["items"][0])
+            opened = expect(call, "network/open", {"id": ident})
+            self.assertEqual(opened["note"]["answer"], "")
+            self.assertTrue(opened["note"]["generation"]["quiz_only"])
+            result = expect(call, "quiz/submit", {"id": ident, "index": 0, "option": 0})
+            self.assertIn("explanation_zh", result["items"][0])
+
     def test_quick_quiz_variant_and_stable_history_page(self):
         with TemporaryDirectory() as root, running(root, QuizModel()) as call:
             with closing(Store(Path(root) / "alpha")) as store, store.main:

@@ -38,7 +38,7 @@ class WorkspaceRegistry:
         self.repair(key)
 
     def repair(self, key):
-        with self.application(key, "default", provisioning=True).store():
+        with WorkspaceRepository(self.path(key)).open():
             pass
         if not self.ready([key]):
             raise ValueError("The learning databases could not be opened")
@@ -49,18 +49,18 @@ class WorkspaceRegistry:
         except ValueError:
             return False
 
-    def application(self, key, quota, *, provisioning=False):
+    def application(self, key, quota):
         path = self.path(key)
-        if not provisioning and not all(file.is_file() for file in databases(path)):
+        if not all(file.is_file() for file in databases(path)):
             raise ValueError("The assigned learning databases are missing")
         with self.lock:
             marker = path / ISOLATED_MARKER
-            provider = self.provider if not provisioning and not (marker.exists() or marker.is_symlink()) else None
+            provider = self.provider if not (marker.exists() or marker.is_symlink()) else None
             cache_key = (key, quota, provider is not None)
             if cache_key not in self.cache:
                 repo = self.repositories.get(key)
                 if repo is None:
-                    repo = self.repositories[key] = WorkspaceRepository(path)
+                    repo = self.repositories[key] = WorkspaceRepository(path, create=False)
                 unlimited = quota == "unlimited"
                 self.cache[cache_key] = Application(
                     path, provider, call_limit=None if unlimited else self.call_limit,

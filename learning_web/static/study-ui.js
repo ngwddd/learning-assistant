@@ -2,6 +2,27 @@
 
 let studyLocale = localStorage.getItem("study-locale") === "en" ? "en" : "zh";
 const labelsEN = {
+  "补练辅助及证据不足项":"Retry assisted and inconclusive items","选择":"Select",
+  "正在准备自测":"Preparing the quiz","作答后才会显示答案。":"Answers appear after you respond.",
+  "用原设置重试":"Retry with the same settings","查看更早复测":"Earlier retests",
+  "使用的资料版本":"Material version used","未声明独立完成":"No independence declaration",
+  "调整今日预算":"Edit today's budget","当前生效预算":"Current budget","更多操作":"More actions",
+  "请在标示范围内填写整数预算。":"Use whole numbers within the listed limits.",
+  "账号与隐私":"Account and privacy","个人资料":"Profile","昵称":"Display name","语言":"Language",
+  "时区（IANA）":"Time zone (IANA)","敏感草稿":"Sensitive drafts","仅在当前页面会话中使用":"Keep in this page session",
+  "允许同标签恢复，最长 30 分钟":"Allow same-tab recovery for up to 30 minutes",
+  "模型服务会收到当前问题及你选择使用的资料。昵称和登录信息不用于生成。":"The model receives your question and selected materials. Display names and login details are excluded.",
+  "保存设置":"Save settings","登录会话":"Sign-in sessions","当前会话":"Current session","撤销这个会话":"Revoke this session",
+  "请输入当前密码":"Enter your current password","无法完成账号操作":"Unable to complete the account action",
+  "设置已更新，请重新打开":"Settings changed. Reopen this page.",
+  "查看账号数据导出":"View account data export","撤回删除请求":"Withdraw deletion request","提交账号删除请求":"Request account deletion",
+  "下载账号资料":"Download account data",
+  "提交人工处理的账号删除请求？":"Submit an account deletion request for manual processing?",
+  "删除请求待维护者处理，可以撤回。":"Your request is pending administrator review. You can withdraw it.",
+  "未提交作答在本标签页保留最多 30 分钟。":"Unsubmitted answers stay in this tab for up to 30 minutes.",
+  "未提交作答仅保留在当前页面会话。可在账号与隐私中启用刷新恢复。":"Unsubmitted answers stay in this page session. Enable same-tab recovery in Account and privacy.",
+  "此版本保存的是前 3000 字摘录。":"This version contains only the first 3,000 characters.",
+  "此版本资料仅来自 PDF 前 12 页以内。":"This version contains text from up to the first 12 PDF pages.",
   "在本标签页保留粘贴摘录（包括重新登录）":"Keep pasted notes in this tab, including after signing back in",
   "默认只在当前页面使用摘录。刷新后需要重新选择附件。":"Pasted notes stay in this page by default. Select attachments again after refreshing.",
   "刷新后需要重新选择附件":"Select attachments again after refreshing",
@@ -407,6 +428,7 @@ function inquiryPractice(practice) {
 async function openInquiry(id, title) {
   const data = await api("network/open", {id});
   const generation = data.note.generation || {};
+  if (generation.quiz_only) return openQuiz(id, title || inquiryTitle(data.note.question), undefined, () => showHome());
   const mode = generation.mode === "explore" ? "explore" : "answer";
   drawInquiry(data.note.question || title, data.localized_answer || data.note.answer, id, generation.followups || [],
     {mode, parent_id: data.note.parent_id}, generation);
@@ -419,7 +441,7 @@ async function openLessonQuiz(sid, nodeCode, title) {
   await openQuiz(prepared.id, title, prepared, () => openCourse(sid));
 }
 
-async function openQuiz(id, title, initial, back = () => openInquiry(id), {omitExplanation = false, count = 3, scenario} = {}) {
+async function openQuiz(id, title, initial, back = () => showHome(), {omitExplanation = false, count = 3, scenario} = {}) {
   let data = initial || await api("quiz/state", {id});
   if (!data.items.length) data = await api("quiz/prepare", {id, ...(count === 1 && {count}), ...(scenario && {scenario}),
     ...(omitExplanation && {omit_explanation: true})});
@@ -500,7 +522,7 @@ async function openQuiz(id, title, initial, back = () => openInquiry(id), {omitE
       const records = node("details", "", "secondary-tools");
       const list = node("ul", "", "plain-list");
       records.append(node("summary", "复测记录"), list);
-      for (const old of data.retest_history) {
+      function addRound(old) {
         const label = retestDate(old.created_at);
         const kind = translate(old.kind === "variant" ? "变式复测" : "原题复测");
         const row = node("li");
@@ -508,6 +530,14 @@ async function openQuiz(id, title, initial, back = () => openInquiry(id), {omitE
           () => openRetestHistory(id, old.id, title, () => openQuiz(id, title, data, back))));
         list.append(row);
       }
+      data.retest_history.forEach(addRound);
+      if (data.retest_next) actions(records, button("查看更早复测", async () => {
+        const page = await api("quiz/rounds", {id, before_id: data.retest_next});
+        data.retest_history = [...data.retest_history, ...page.retest_history];
+        data.retest_next = page.retest_next;
+        render();
+        panel.querySelector("details").open = true;
+      }));
       panel.append(records);
     }
     actions(panel, button("返回记录", () => {

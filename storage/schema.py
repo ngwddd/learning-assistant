@@ -7,6 +7,7 @@ import sqlite3
 from storage.exam_records import DDL as EXAM_DDL
 from storage.common import transaction
 from storage.phase4_schema import DDL as PHASE4_DDL
+from storage.quiz_fingerprints import backfill as backfill_quiz_fingerprints
 
 WEB_MIGRATION = "web_ledger_merged"
 
@@ -189,6 +190,10 @@ CREATE TABLE IF NOT EXISTS learner_material (
 CREATE TABLE IF NOT EXISTS learner_material_content (
  material_id TEXT NOT NULL REFERENCES learner_material(id), revision INTEGER NOT NULL, content TEXT NOT NULL,
  digest TEXT NOT NULL, PRIMARY KEY(material_id, revision));
+CREATE TABLE IF NOT EXISTS learner_material_scope (
+ material_id TEXT NOT NULL, revision INTEGER NOT NULL, truncated INTEGER NOT NULL CHECK(truncated IN (0,1)),
+ page_limit INTEGER CHECK(page_limit IS NULL OR page_limit=12), PRIMARY KEY(material_id,revision),
+ FOREIGN KEY(material_id,revision) REFERENCES learner_material_content(material_id,revision));
 CREATE TABLE IF NOT EXISTS course_diagnostic (
  task_id TEXT PRIMARY KEY REFERENCES task(id), target_path TEXT NOT NULL REFERENCES path(id),
  source_path TEXT NOT NULL REFERENCES path(id), source_node TEXT NOT NULL, source_assurance TEXT NOT NULL);
@@ -220,6 +225,9 @@ CREATE TABLE IF NOT EXISTS web_quiz_retest (
  kind TEXT NOT NULL DEFAULT 'repeat' CHECK(kind IN ('repeat','variant'))
 );
 CREATE INDEX IF NOT EXISTS idx_web_quiz_retest_note ON web_quiz_retest(note_id);
+CREATE TABLE IF NOT EXISTS quiz_prompt_fingerprint (
+ note_id TEXT NOT NULL REFERENCES knowledge_note(id), digest TEXT NOT NULL CHECK(length(digest)=64),
+ PRIMARY KEY(note_id,digest));
 CREATE TABLE IF NOT EXISTS quiz_erratum(
  fingerprint TEXT PRIMARY KEY, note_id TEXT NOT NULL REFERENCES web_quiz(note_id),
  item_index INTEGER NOT NULL CHECK(item_index>=0), reason TEXT NOT NULL, replacement TEXT NOT NULL, created_at TEXT NOT NULL
@@ -319,6 +327,7 @@ def migrate_main(conn):
         if name not in model_columns:
             conn.execute(f"ALTER TABLE web_model_run ADD COLUMN {name} TEXT")
     with conn:
+        backfill_quiz_fingerprints(conn)
         conn.execute("CREATE INDEX IF NOT EXISTS idx_item_knowledge ON memory_item(json_extract(source,'$.knowledge_id'))")
         for table, column in (("memory_contact", "channel"), ("learner_material_content", "title"),
                               ("course_diagnostic", "source_digest"), ("web_quiz_retest", "created_at")):

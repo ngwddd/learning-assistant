@@ -10,7 +10,14 @@ async function knowledgeNetwork(parentId, beforeId, archived = false, query = ""
     ...(beforeId && {before_id: beforeId}), include_archived: archived, ...(query && {query})});
   show(parentId ? "探索分支" : "知识网络");
   const search = input("搜索问题或回答", result, field => {field.value = query; field.maxLength = 200;});
-  actions(result, button("搜索", () => knowledgeNetwork(parentId, undefined, archived, search.value.trim())));
+  const runSearch = () => knowledgeNetwork(parentId, undefined, archived, search.value.trim());
+  actions(result, button("搜索", runSearch));
+  search.addEventListener("keydown", event => {
+    if (event.key === "Enter" && !event.isComposing) {
+      event.preventDefault();
+      perform(runSearch);
+    }
+  });
   if (!data.nodes.length) result.append(node("p", query ? "未找到匹配的知识记录。" : "还没有知识记录。", "line-note"));
   for (const entry of data.nodes) {
     actions(result, button((relationLabels[entry.relation] ? relationLabels[entry.relation] + " · " : "") + entry.question + (entry.archived ? " · 已归档" : ""), () => {
@@ -166,8 +173,15 @@ async function materialLibrary(archived = false, beforeId) {
   if (data.next) actions(result, button("下一页", () => materialLibrary(archived, data.next)));
 }
 
+function pinnedMaterial(item) {
+  return {id: item.id + "-v" + item.revision, filename: (item.title || translate("学习资料")) + " · v" + item.revision,
+    content: item.content, saved: true, reference: {id: item.id, revision: item.revision}};
+}
+
 function materialEditor(item) {
   show(item ? (item.title || "未保存历史标题") + " · v" + item.revision : "新增资料");
+  if (item?.extraction?.truncated) result.append(node("p", "此版本保存的是前 3000 字摘录。", "line-note"));
+  if (item?.extraction?.page_limit) result.append(node("p", "此版本资料仅来自 PDF 前 12 页以内。", "line-note"));
   const historical = item && item.revision !== item.current_revision;
   if (item?.archived || historical) {
     result.append(node("p", item.content, "answer"));
@@ -184,8 +198,7 @@ function materialEditor(item) {
     {material_id: item.id, material_revision: item.revision})),
     button("查看资料版本", () => materialVersions(item.id)));
   if (item && !item.archived) actions(result, button("用此版本提问", () => {
-    showHome([{id: item.id + "-v" + item.revision, filename: (item.title || translate("学习资料")) + " · v" + item.revision,
-      content: item.content, saved: true}]);
+    showHome([pinnedMaterial(item)]);
     $("#material-row").open = true;
     saveHomeDraft();
     $("#question").focus();
@@ -201,7 +214,7 @@ function materialEditor(item) {
     }
     actions(comparison, button("恢复为新版本", async () => {
       await api("library/save", {id: item.id, base_revision: current.revision, title: item.title || current.title,
-        content: item.content});
+        content: item.content, ...(item.extraction && {extraction: item.extraction})});
       await materialEditor(await api("library/detail", {id: item.id}));
     }, true));
     comparison.scrollIntoView({block: "nearest"});

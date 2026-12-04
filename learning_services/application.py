@@ -71,7 +71,7 @@ class Application:
     def store(self):
         return self.repository.open()
 
-    def execute(self, route, args, key):
+    def execute(self, route, args, key, *, authorize=None):
         if route in _SERVICES:
             name, function = _SERVICES[route]
             schema = input_schema(*_OPERATION_INPUTS[name], allow_extensions=False)
@@ -86,6 +86,8 @@ class Application:
         else:
             raise ToolError("E_NOTFOUND", "接口不存在")
         check_arguments(args, schema)
+        if authorize:
+            authorize()
         if route == "library/extract":
             with self.store() as store:
                 studio.guard(store, route)
@@ -105,24 +107,24 @@ class Application:
                     return cached
                 studio.media(store, 'media/list', args)
             checked = studio.video.inspect_resource(args['resource_id'])
-            return self._commit(route, key, digest, lambda store: studio.media(store, route, args, checked))
+            return self._commit(route, key, digest, lambda store: studio.media(store, route, args, checked), authorize)
         if route == "exam/start":
             # The same cross-process lease covers provider work and exam activation.
             with workspace_lock(self.model_lock, timeout=0, model=True):
                 if network_status()["past_deadline"]:
                     raise ToolError("E_MODEL_BUSY", "模型请求仍在结束，请稍后开始测评")
-                return self._commit(route, key, digest, lambda store: self._mutate(store, route, args))
+                return self._commit(route, key, digest, lambda store: self._mutate(store, route, args), authorize)
         recall = route == "learning/lesson" and args.get("activity", {}).get("action") == "recall"
         linked_media = route == "media/record" and args.get("action") == "recall" and args.get("activity_revision")
         if route in _MODEL_ROUTES or (recall or linked_media) and self.provider is not None:
             try:
-                return self._model_request(route, args, key, digest, recall, linked_media)
+                return self._model_request(route, args, key, digest, recall, linked_media, authorize)
             except ToolError as error:
                 if not (recall or linked_media) or error.code != "E_MODEL_BUSY":
                     raise
-        return self._commit(route, key, digest, lambda store: self._mutate(store, route, args))
+        return self._commit(route, key, digest, lambda store: self._mutate(store, route, args), authorize)
 
-    def _model_request(self, route, args, key, digest, recall, linked_media):
+    def _model_request(self, route, args, key, digest, recall, linked_media, authorize):
         # The operation lock spans inference. The learning database lock does not.
         with workspace_lock(self.model_lock, timeout=0, model=True):
             with self.store() as store:
@@ -147,7 +149,7 @@ class Application:
                 finalize = course.prepare_model(self, route, args)
             else:
                 finalize = self.generate(args) if route == "plans/generate" else self.evaluate(args)
-            return self._commit(route, key, digest, finalize)
+            return self._commit(route, key, digest, finalize, authorize)
 
     def _guided_recall(self, args):
         command = args["activity"]
@@ -192,8 +194,10 @@ class Application:
                 result = studio.exam(store, 'exam/state', {'paper_id': result['paper']['id']})
             return code, public_result(route, result) if code == 200 else result
 
-    def _commit(self, route, key, digest, finalize):
+    def _commit(self, route, key, digest, finalize, authorize=None):
         with self.store() as store, transaction(store.main, immediate=True):
+            if authorize:
+                authorize()
             cached = self._cached(store, route, key, digest)
             if cached is not None:
                 return cached

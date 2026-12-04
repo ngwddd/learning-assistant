@@ -31,7 +31,10 @@ class GovernanceTest(TestCase):
                 store.main.execute("INSERT INTO web_memory(front,back) VALUES ('Q','A')")
             with repository.open() as store:
                 self.assertEqual(store.main.execute("SELECT back FROM memory_content").fetchone()[0], "A")
-                store.main.execute("DROP INDEX idx_recall_long_submitted")
+                with self.assertRaisesRegex(sqlite3.DatabaseError, "not authorized"):
+                    store.main.execute("DROP INDEX idx_recall_long_submitted")
+            with closing(Store(root)) as maintenance, maintenance.operation():
+                maintenance.main.execute("DROP INDEX idx_recall_long_submitted")
             with repository.open() as store:
                 self.assertIsNotNone(store.main.execute(
                     "SELECT 1 FROM sqlite_master WHERE name='idx_recall_long_submitted'").fetchone())

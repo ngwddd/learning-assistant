@@ -13,6 +13,7 @@ from hmac import compare_digest, digest as hmac_digest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
+import re
 import ssl
 from pathlib import Path
 from time import monotonic
@@ -28,7 +29,8 @@ from learning_services.intake import ENCODED_LIMIT
 from learning_ai.provider import DeepSeekResponses, OpenAIResponses
 from .auth_admin import open_deployed_auth
 from .auth_http import AUTH_FIELDS, PUBLIC_ASSETS, PUBLIC_PAGES, AccountHTTP
-from .auth_service import AuthService, password_minimum
+from .auth_service import AuthError, AuthService, password_minimum
+from . import account_profile
 from .auth_store import AuthStore, auth_path
 from .workspace_layout import ready, workspace_paths
 from .workspace_registry import WorkspaceRegistry
@@ -125,8 +127,8 @@ def make_server(address, root, credentials, *, provider=None, origins=(), call_l
         raise ValueError("Development cookies require a loopback HTTP listener")
     if auth and not development_auth and (not origins or any(not origin.startswith("https://") for origin in origins)):
         raise ValueError("Account mode requires an explicit HTTPS origin")
-    account = AccountHTTP(auth, origins, development=development_auth) if auth else None
     registry = WorkspaceRegistry(root, provider, call_limit=call_limit, token_limit=token_limit, prices=prices) if auth else None
+    account = AccountHTTP(auth, origins, development=development_auth, registry=registry) if auth else None
     password_hashes = {} if password_hashes is None else password_hashes
     if (not isinstance(credentials, dict) or not isinstance(password_hashes, dict) or
             not (credentials or password_hashes or auth) or credentials.keys() & password_hashes.keys() or
@@ -154,17 +156,19 @@ def make_server(address, root, credentials, *, provider=None, origins=(), call_l
     request_budget = {}
     verified_logins = {}
     cache_key = os.urandom(32)
-    storage_probe = {"expires": 0.0, "ok": False}
+    storage_probe = {"expires": 0.0, "ok": False, "after": ""}
     storage_probe_lock = Lock()
 
     def deployment_ready():
         if not auth:
             return ready(workspaces.values())
-        if not auth.store.ready():
-            return False
         with storage_probe_lock:
             if monotonic() >= storage_probe["expires"]:
-                storage_probe["ok"] = registry.ready(auth.workspaces())
+                if not auth.store.ready():
+                    return False
+                users = auth.readiness_batch(storage_probe["after"])
+                storage_probe["ok"] = registry.ready(users)
+                storage_probe["after"] = users[-1] if len(users) == 16 else ""
                 storage_probe["expires"] = monotonic() + 10
             return storage_probe["ok"]
 
@@ -211,6 +215,9 @@ def make_server(address, root, credentials, *, provider=None, origins=(), call_l
         def send_response(self, code, message=None):
             super().send_response(code, message)
             self.send_header("X-Request-ID", self.request_id)
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("X-Frame-Options", "DENY")
             if account and not development_auth:
                 self.send_header("Strict-Transport-Security", "max-age=31536000")
 
@@ -289,6 +296,8 @@ def make_server(address, root, credentials, *, provider=None, origins=(), call_l
             return None
 
         def do_GET(self):
+            if not self._valid_headers():
+                return self._response(400, {"code": "E_SCHEMA"})
             path = self.path.partition("?")[0]
             if path == "/healthz":
                 return self._response(200, {"ok": True})
@@ -334,7 +343,8 @@ def make_server(address, root, credentials, *, provider=None, origins=(), call_l
                 return self._response(200, {"minimum_length": password_minimum()})
             if path in PUBLIC_ASSETS:
                 return self._asset(_ASSETS[path])
-            if path not in PUBLIC_PAGES and path not in _ASSETS and path not in {"/app", "/versionz", "/v1/auth/session"}:
+            if (path not in PUBLIC_PAGES and path not in _ASSETS and path not in account_profile.READ_ROUTES
+                    and path not in {"/app", "/versionz", "/v1/auth/session"}):
                 return self._response(404, {"code": "E_NOTFOUND"})
             if not take_request(("public-account-get",), preauth_per_minute):
                 return self._response(429, {"code": "E_RATE_LIMIT", "retry_after_s": 1})
@@ -356,6 +366,13 @@ def make_server(address, root, credentials, *, provider=None, origins=(), call_l
                 return self._response(401, {"code": "E_AUTH"})
             if path == "/versionz":
                 return self._response(200, {"version": SERVER_VERSION})
+            if path in account_profile.READ_ROUTES:
+                try:
+                    return self._response(200, account_profile.read(auth, session, path))
+                except ToolError:
+                    return self._response(401, {"code": "E_AUTH"})
+                except (sqlite3.Error, OSError):
+                    return self._response(503, {"code": "E_BUSY", "retry_after_s": 2})
             return self._asset(_ASSETS["/" if path == "/app" else path])
 
         def _asset(self, asset):
@@ -365,8 +382,6 @@ def make_server(address, root, credentials, *, provider=None, origins=(), call_l
             self.send_header("Content-Type", mime + "; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Referrer-Policy", "no-referrer")
             self.send_header("Permissions-Policy", "microphone=(self)")
             self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; "
                              "connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
@@ -402,7 +417,18 @@ def make_server(address, root, credentials, *, provider=None, origins=(), call_l
                     self.request.settimeout(15)
             return self._response(status, {"code": code, **details})
 
+        def _valid_headers(self):
+            single = ("Host", "Content-Length", "Content-Type", "Authorization", "Cookie", "Origin",
+                      "Idempotency-Key", "X-CSRF-Token", "X-Study-Auth", "X-Study-Workspace")
+            lengths = self.headers.get_all("Content-Length") or []
+            valid_length = not lengths or bool(re.fullmatch(r"[0-9]{1,9}", lengths[0]))
+            return (not self.headers.get_all("Transfer-Encoding") and valid_length
+                    and all(len(self.headers.get_all(name) or ()) <= 1 for name in single))
+
         def do_POST(self):
+            if not self._valid_headers():
+                self.close_connection = True
+                return self._response(400, {"code": "E_SCHEMA"})
             path = self.path.partition("?")[0]
             origin = self.headers.get("Origin")
             if origin and not self._origin_allowed(origin):
@@ -413,7 +439,7 @@ def make_server(address, root, credentials, *, provider=None, origins=(), call_l
             if not take_request(budget, limit):
                 return self._reject_post(429, "E_RATE_LIMIT", retry_after_s=max(1, (60 + preauth_per_minute - 1) // preauth_per_minute))
             if account:
-                if path in AUTH_FIELDS:
+                if path in AUTH_FIELDS or path in account_profile.WRITE_FIELDS:
                     return account.post(self, path)
                 try:
                     session = None if account.mixed_identity(self) else account.session(self, touch=False)
@@ -429,7 +455,10 @@ def make_server(address, root, credentials, *, provider=None, origins=(), call_l
                     app = registry.application(session.user["workspace_key"], session.user["quota_policy"])
                 except (OSError, ValueError, sqlite3.Error):
                     return self._reject_post(503, "E_BUSY", retry_after_s=2)
-                return self._business_post(path, session.user["workspace_key"], app)
+                def authorize():
+                    with auth.store.connect() as db:
+                        account_profile.require_active(db, session, auth.clock)
+                return self._business_post(path, session.user["workspace_key"], app, authorize)
             scheme, _, supplied = self.headers.get("Authorization", "").partition(" ")
             name = None
             if scheme == "Bearer" and supplied.isascii():
@@ -443,7 +472,7 @@ def make_server(address, root, credentials, *, provider=None, origins=(), call_l
                 return self._reject_post(401, "E_AUTH")
             return self._business_post(path, name, app)
 
-        def _business_post(self, path, name, app):
+        def _business_post(self, path, name, app, authorize=None):
             if not take_request(name, requests_per_minute):
                 return self._reject_post(429, "E_RATE_LIMIT", retry_after_s=max(1, (60 + requests_per_minute - 1) // requests_per_minute))
             if not path.startswith("/v1/"):
@@ -459,7 +488,9 @@ def make_server(address, root, credentials, *, provider=None, origins=(), call_l
                 if len(raw) != size:
                     return self._response(400, {"code": "E_SCHEMA"})
                 args = json.loads(raw.decode("utf-8"), parse_constant=_invalid_constant)
-                status, data = app.execute(path[4:], args, self.headers.get("Idempotency-Key"))
+                status, data = app.execute(path[4:], args, self.headers.get("Idempotency-Key"), authorize=authorize)
+            except AuthError:
+                status, data = 401, {"ok": False, "code": "E_AUTH"}
             except (ValueError, UnicodeError, RecursionError, ToolError, SchemaError) as error:
                 status, data = error_response(error)
             except (OSError, TimeoutError):

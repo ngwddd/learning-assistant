@@ -16,7 +16,7 @@ async function examDesk(sid, code, initial) {
     if (p?.status === "scored") {
       const score = p.score;
       result.append(node("h3", score.possible ? score.correct + " / " + score.possible : "本卷全部题目已作废 · 证据不足"),
-        node("p", p.independent ? "自报独立完成" : "已使用外部帮助"));
+        node("p", p.independent ? "自报独立完成" : "未声明独立完成"));
       if (p.original_score) {
         result.append(node("p", "作废前按原判分规则计 " + p.original_score.correct + " / " + p.original_score.possible));
       }
@@ -55,8 +55,12 @@ async function examDesk(sid, code, initial) {
 async function examHistory(sid, code, before) {
   const history = await api("exam/history", before ? {before_id: before} : {});
   show("已交卷记录");
-  for (const item of history.papers) actions(result, button(item.title + " · " + new Date(item.ended_at).toLocaleString(),
+  for (const item of history.papers) {
+    actions(result, button(translate(item.subject) + " · " + translate(item.purpose === "node" ? "当前知识点" : "专项") +
+      " · " + item.correct + "/" + item.possible,
     async () => examDesk(item.session_id, item.node_code, await api("exam/state", {paper_id: item.id}))));
+    result.append(node("p", item.title + " · " + new Date(item.ended_at).toLocaleString(), "line-note"));
+  }
   if (!history.papers.length) result.append(node("p", "还没有已交卷记录。"));
   if (history.next) actions(result, button("下一页", () => examHistory(sid, code, history.next)));
   actions(result, button("返回测评", () => examDesk(sid, code)));
@@ -107,6 +111,13 @@ function activeExam(sid, code, data, change, abort) {
   });
   const independent = node("input");
   independent.type = "checkbox";
+  const declaration = state.sessionKey && state.sessionKey + ":exam-declaration:" + p.id;
+  independent.checked = Boolean(declaration && sessionStorage.getItem(declaration) === "true");
+  independent.addEventListener("change", () => {
+    if (declaration && independent.checked) sessionStorage.setItem(declaration, "true");
+    else if (declaration) sessionStorage.removeItem(declaration);
+  });
+  const selfReport = () => independent.checked ? {independent: true} : {};
   const statement = node("label", "我独立完成了本卷（自报）");
   statement.prepend(independent);
   result.append(statement, feedback);
@@ -251,11 +262,11 @@ function activeExam(sid, code, data, change, abort) {
         const count = paper.items.filter(item => item.answer.trim()).length;
         if (window.confirm("服务器最后保存的版本已作答 " + count + " 题。确认用此版本交卷？")) {
           await change("submit", {paper_id: p.id, revision: paper.revision, answers: [],
-            use_saved: true, independent: independent.checked});
+            use_saved: true, ...selfReport()});
         }
       } else {
         await change("submit", {paper_id: p.id, revision, answers: draft(),
-          use_saved: false, independent: independent.checked, confirm_blank: unanswered === inputs.length});
+          use_saved: false, ...selfReport(), confirm_blank: unanswered === inputs.length});
       }
     } catch (error) {
       failed(error);

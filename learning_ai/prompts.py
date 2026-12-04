@@ -4,7 +4,7 @@ from answer_verification import validate_key
 from errors import ToolError
 from plan_contracts import PRACTICE_CRITERIA
 
-VERSION = "0.4.2"
+VERSION = "0.4.3"
 TASK_MARKING = """若只核对一个最终数值，answer_type 用 numeric，expected 只含十进制数字，unit 单写题面已指定的单位符号（无单位留空）。
 若要求公式、步骤、解释、多个结果、单位换算或证明，answer_type 用 open。exact 仅用于一个固定文本。
 criteria 在出题时列出每一项题面必做要求，不加入题面没要求的内容。逐项写明可验证标准，数值或单项结果用 result，步骤、公式和解释用 reasoning。"""

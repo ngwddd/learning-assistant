@@ -15,6 +15,8 @@ def generate(store_scope, provider, task, instructions, context, schema, output_
     instructions, provenance = policy.compile_task(
         task, instructions, schema, context, compact="compact_task_policy" in provider.capabilities)
     estimated_input = len(records.encoded([instructions, context, schema]).encode()) + 512
+    if estimated_input > 192 * 1024:
+        raise ToolError("E_MODEL_OUTPUT", "学习资料超出单次模型请求的大小限制，请减少摘录")
     tokens = estimated_input + output_tokens
     with store_scope() as store, transaction(store.main, immediate=True):
         run = records.start_model(store.main, task, provider, prompts.VERSION, tokens, provenance)

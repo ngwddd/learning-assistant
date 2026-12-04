@@ -20,6 +20,7 @@ readOnlyRoutes.add("library/extract");
 readOnlyRoutes.add("learning/feedback");
 readOnlyRoutes.add("exam/history");
 readOnlyRoutes.add("quiz/history");
+readOnlyRoutes.add("quiz/rounds");
 
 async function workspaceNamespace(token) {
   if (token.startsWith("account:")) return "study-web:" + token;
