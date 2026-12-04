@@ -4,7 +4,7 @@ import json
 from uuid import uuid4
 
 from errors import ToolError
-from storage import agenda as schedule_store
+import storage.agenda as schedule_store
 from .retention import now, parse_time, source, stamp
 from .disposition import is_blocked
 

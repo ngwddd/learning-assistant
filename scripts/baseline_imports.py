@@ -51,6 +51,8 @@ def reachable(graph, names):
 STORAGE_EDGES = {
     # Date-window reads and the single workspace-local override share the agenda transaction.
     "learning_core.agenda": {"storage", "storage.agenda", "storage.memory"},
+    # Cycle corrections must append audit records in the same transaction as their replacement slots.
+    "learning_core.cycles": {"storage.agenda"},
     "learning_core.domain": {"storage.common", "storage.history"},
     "learning_core.knowledge": {"storage", "storage.common", "storage.knowledge"},
     "learning_core.lessons": {"storage.common"},
