@@ -169,11 +169,12 @@ $("#material-library").addEventListener("click", () => perform(() => materialLib
 async function materialLibrary(archived = false, beforeId) {
   const data = await api("library/list", {include_archived: archived, ...(beforeId && {before_id: beforeId})});
   show("学习资料库");
-  actions(result, button("新增资料", () => materialEditor()), button(archived ? "隐藏归档" : "含归档资料",
+  const returnTo = () => materialLibrary(archived, beforeId);
+  actions(result, button("新增资料", () => materialEditor(undefined, returnTo)), button(archived ? "隐藏归档" : "含归档资料",
     () => materialLibrary(!archived)));
   for (const item of data.items) {
     actions(result, button(item.title + " · v" + item.revision + (item.archived ? " · 已归档" : ""),
-      async () => materialEditor(await api("library/open", {id: item.id}))));
+      async () => materialEditor(await api("library/open", {id: item.id}), returnTo)));
   }
   if (data.next) actions(result, button("下一页", () => materialLibrary(archived, data.next)));
 }
@@ -183,10 +184,13 @@ function pinnedMaterial(item) {
     content: item.content, saved: true, reference: {id: item.id, revision: item.revision}};
 }
 
-function materialEditor(item) {
+function materialEditor(item, returnTo = materialLibrary) {
   show(item ? (item.title || "未保存历史标题") + " · v" + item.revision : "新增资料");
   if (item?.extraction?.truncated) result.append(node("p", "此版本保存的是前 3000 字摘录。", "line-note"));
   if (item?.extraction?.page_limit) result.append(node("p", "此版本资料仅来自 PDF 前 12 页以内。", "line-note"));
+  if (item?.content.includes("〔Word 公式未完整提取〕")) {
+    result.append(node("p", "部分 Word 公式无法完整提取，请对照原文件。", "line-note"));
+  }
   const historical = item && item.revision !== item.current_revision;
   if (item?.archived || historical) {
     result.append(node("p", item.content, "answer"));
@@ -215,19 +219,19 @@ function materialEditor(item) {
         await api("library/save", {title: title.value.trim(), content: content.value,
           ...(item && {id: item.id, base_revision: item.revision})});
         draftCache.write(key, null);
-        await materialLibrary();
+        await returnTo();
       } finally {
         title.readOnly = content.readOnly = false;
       }
     }), button("放弃未保存的修改", () => {
       if (!changed() || !confirm(translate("放弃未保存的资料草稿？"))) return;
       draftCache.write(key, null);
-      materialEditor(item);
+      materialEditor(item, returnTo);
     }));
   }
   if (item) actions(result, button("从此版本制卡", () => memoryDesk(item.content,
     {material_id: item.id, material_revision: item.revision})),
-    button("查看资料版本", () => materialVersions(item.id)));
+    button("查看资料版本", () => materialVersions(item.id, returnTo)));
   if (item && !item.archived) actions(result, button("用此版本提问", () => {
     showHome([pinnedMaterial(item)]);
     $("#material-row").open = true;
@@ -246,28 +250,29 @@ function materialEditor(item) {
       comparison.append(view);
     }
     actions(comparison, button("恢复为新版本", async () => {
+      if (!confirm(translate("将此历史版本设为当前版本？其他版本仍会保留。"))) return;
       await api("library/save", {id: item.id, base_revision: current.revision, title: item.title || current.title,
         content: item.content, ...(item.extraction && {extraction: item.extraction})});
-      await materialEditor(await api("library/detail", {id: item.id}));
+      await materialEditor(await api("library/detail", {id: item.id}), returnTo);
     }, true));
     comparison.scrollIntoView({block: "nearest"});
   }));
   if (item && !historical) actions(result, button(item.archived ? "恢复资料" : "归档资料", async () => {
     if (!item.archived && !confirm(translate("归档这份资料？可以从归档列表恢复。"))) return;
     await api("library/archive", {id: item.id, archive: !item.archived});
-    await materialLibrary();
+    await returnTo();
   }));
-  actions(result, button("返回资料库", () => materialLibrary()));
+  actions(result, button("返回资料库", returnTo));
 }
 
-async function materialVersions(id) {
+async function materialVersions(id, returnTo = materialLibrary) {
   const data = await api("library/versions", {id});
   show("资料历史版本");
   for (const entry of data.versions) {
     actions(result, button("v" + entry.revision + " · " + (entry.title || "未保存历史标题"),
-      async () => materialEditor(await api("library/open", {id, revision: entry.revision}))));
+      async () => materialEditor(await api("library/open", {id, revision: entry.revision}), returnTo)));
   }
-  actions(result, button("返回资料库", () => materialLibrary()));
+  actions(result, button("返回资料库", returnTo));
 }
 
 async function learningPreferences() {

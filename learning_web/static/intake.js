@@ -96,10 +96,12 @@ function renderStagedMaterials() {
     }
     if (item.page_limit) preview.append(node("p", "只读取 PDF 的前 12 页。", "line-note"));
     row.append(preview);
-    const partial = item.truncated || item.page_limit;
-    if (partial) row.append(node("p", item.truncated ? "只保存前 3000 字的摘录。" : "只保存已读取的前 12 页以内内容。", "line-note"));
+    const partial = item.truncated || item.page_limit || item.warnings?.length;
+    if (partial) row.append(node("p", item.truncated ? "只保存前 3000 字的摘录。" :
+      item.page_limit ? "只保存已读取的前 12 页以内内容。" : "提取内容不完整，原文件不会保存。", "line-note"));
     const save = button(item.saved ? "已保存" : partial ? "保存摘录到资料库" : "保存到资料库", async () => {
-      const title = partial ? item.filename.slice(0, 90) + (item.truncated ? " · 前 3000 字摘录" : " · PDF 前 12 页以内") : item.filename;
+      const title = partial ? item.filename.slice(0, 90) + (item.truncated ? " · 前 3000 字摘录" :
+        item.page_limit ? " · PDF 前 12 页以内" : " · Word 摘录") : item.filename;
       const extraction = {truncated: Boolean(item.truncated), ...(item.page_limit && {page_limit: item.page_limit})};
       await api("library/save", {title, content: item.content, extraction}, undefined, item.id + "-save");
       item.saved = true;
@@ -139,10 +141,15 @@ async function stageFiles(files) {
       if (Array.from(file.name).length > 120) throw new Error("文件名最多 120 个字符");
       const data = await readUpload(file);
       if (!isCurrent()) return;
+      const digest = await requestHash(data);
+      if (stagedMaterials.some(item => item.digest === digest)) {
+        messages.push(file.name + " · " + translate("此附件已暂存。"));
+        continue;
+      }
       const excerpt = await api("library/extract", {filename: file.name, data});
       if (!isCurrent()) return;
       if (stagedMaterials.length >= 3) throw new Error("暂存区已满");
-      stagedMaterials.push({id: crypto.randomUUID(), filename: file.name, ...excerpt});
+      stagedMaterials.push({id: crypto.randomUUID(), filename: file.name, digest, ...excerpt});
       if (missingAttachmentCount) missingAttachmentCount -= 1;
       showMissingAttachments();
       renderStagedMaterials();

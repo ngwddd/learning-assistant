@@ -15,7 +15,7 @@ from learning_core.plans import get_learning_state, publish_plan
 from learning_core.practice import check_task_session, record_feedback, start_day, submit_attempt
 from learning_core.teaching import get_lesson
 from storage.common import transaction
-from storage.workspace_lock import workspace_lock
+from storage.workspace_lock import workspace_lifecycle, workspace_lock
 from storage.workspace import WorkspaceRepository
 from learning_contracts.workspace import WorkspaceAccess
 from learning_contracts.operations import operation_inputs
@@ -63,7 +63,9 @@ class Application:
         self.workspace = Path(workspace)
         self.repository = repository if repository is not None else WorkspaceRepository(self.workspace)
         self.model_lock = self.workspace / "data" / "web" / "model.lock"
-        self.model_lock.parent.mkdir(parents=True, exist_ok=True)
+        self.workspace.parent.mkdir(parents=True, exist_ok=True)
+        with workspace_lifecycle(self.workspace.resolve()):
+            self.model_lock.parent.mkdir(parents=True, exist_ok=True)
         self.provider = provider
         self.call_limit = call_limit
         self.token_limit = token_limit

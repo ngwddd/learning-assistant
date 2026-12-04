@@ -87,14 +87,19 @@ def _load_blocklist(location, expected):
     return entries
 
 
-def _strong(password, key):
-    _password_bytes(password)
-    value = normalize("NFKC", password).strip().casefold()
+def configured_blocklist():
     blocklist = os.getenv("STUDY_AUTH_PASSWORD_BLOCKLIST", "")
     blocklist_digest = os.getenv("STUDY_AUTH_PASSWORD_BLOCKLIST_SHA256", "")
-    if blocklist or blocklist_digest:
-        if sha256(value.encode("utf-8")).hexdigest().encode("ascii") in _load_blocklist(blocklist, blocklist_digest):
-            return False
+    return _load_blocklist(blocklist, blocklist_digest) if blocklist or blocklist_digest else frozenset()
+
+
+def _strong(password, key, blocked=None):
+    _password_bytes(password)
+    value = normalize("NFKC", password).strip().casefold()
+    if blocked is None:
+        blocked = configured_blocklist()
+    if blocked and sha256(value.encode("utf-8")).hexdigest().encode("ascii") in blocked:
+        return False
     word = re.sub(r"[\W_\d]+", "", value)
     account = re.sub(r"[\W_]+", "", key)
     if not value or value in WEAK or word and word in WEAK:
@@ -107,8 +112,8 @@ def _strong(password, key):
             and not (account and word == account))
 
 
-def new_password(password, key):
-    if not _strong(password, key):
+def new_password(password, key, blocked=None):
+    if not _strong(password, key, blocked):
         raise ValueError(f"请使用至少 {password_minimum()} 个字符且不易猜测的新密码")
     salt = bytes.fromhex(token_hex(16))
     raw = _password_bytes(password)
@@ -152,6 +157,7 @@ class AuthService:
             raise ValueError("Invalid authentication session expiration")
         self.store, self.idle, self.lifetime, self.clock = store, idle, lifetime, clock
         password_minimum()
+        self.blocked = configured_blocklist()
         self.public_slots = BoundedSemaphore(2)
         self.activation_slot = BoundedSemaphore(1)
         self.account_slot = BoundedSemaphore(1)
@@ -177,13 +183,17 @@ class AuthService:
                 db.execute("INSERT INTO auth_throttle VALUES (?,1,?) ON CONFLICT(key) DO UPDATE SET count=count+1",
                            (ident, now + window))
 
-    def _run_kdf(self, key, action, *, partition="login"):
+    def _run_kdf(self, key, action, *, partition="login", clear_on_success=False):
         slots = {"login": self.public_slots, "activate": self.activation_slot, "account": self.account_slot}[partition]
         if not slots.acquire(blocking=False):
             raise AuthError(503, "E_BUSY", "登录服务繁忙，请稍后再试。", 2)
         try:
             self._throttle(key, partition=partition)
-            return action()
+            result = action()
+            if clear_on_success and result:
+                with self.store.connect(write=True) as db:
+                    db.execute("DELETE FROM auth_throttle WHERE key=?", (key,))
+            return result
         finally:
             slots.release()
 
@@ -216,7 +226,7 @@ class AuthService:
             current = self._user(db, key)
             if matches and current and current["status"] == "active" and current["password_hash"] == encoded:
                 db.execute("DELETE FROM auth_throttle WHERE key=?", (key,))
-                require_change = current["must_change_password"] or not _strong(password, key)
+                require_change = current["must_change_password"] or not _strong(password, key, self.blocked)
                 db.execute("UPDATE users SET last_login_at=?,must_change_password=? WHERE id=?",
                            (int(self.clock()), int(require_change), current["id"]))
                 current["must_change_password"] = require_change
@@ -256,7 +266,7 @@ class AuthService:
             raise denied() from None
         user = session.user
         if not self._run_kdf("!privacy:" + user["username_key"],
-                             lambda: _matches(raw, user["password_hash"]), partition="account"):
+                             lambda: _matches(raw, user["password_hash"]), partition="account", clear_on_success=True):
             raise denied()
 
     def change(self, session, password, replacement=None):
@@ -273,7 +283,7 @@ class AuthService:
             if replacement is not None:
                 if replacement == password:
                     raise ValueError("新密码应与当前密码不同")
-                return new_password(replacement, key)
+                return new_password(replacement, key, self.blocked)
             return None
 
         change_key = "!change:" + key
@@ -316,7 +326,7 @@ class AuthService:
                 raise denied()
             if password == code:
                 raise ValueError("激活凭据不能作为新密码")
-            return new_password(password, key)
+            return new_password(password, key, self.blocked)
 
         activation_key = "!activate:" + key
         encoded = self._run_kdf(activation_key, verify_and_hash, partition="activate")

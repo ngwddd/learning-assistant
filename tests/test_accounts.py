@@ -129,7 +129,24 @@ class AccountTests(TestCase):
             self.assertTrue(new_password("another private synthetic passphrase", "original"))
         with patch.dict(os.environ, {**configuration, "STUDY_AUTH_PASSWORD_BLOCKLIST_SHA256": "0" * 64}):
             with self.assertRaisesRegex(ValueError, "digest"):
+                AuthService(self.db)
+            with self.assertRaisesRegex(ValueError, "digest"):
                 new_password("another private synthetic passphrase", "original")
+
+    def test_correct_privacy_reauthentication_keeps_the_global_budget(self):
+        token, session = self.auth.login("Original", OLD_PASSWORD)
+        for _ in range(6):
+            self.auth.reauthenticate(session, OLD_PASSWORD)
+        with self.db.connect() as db:
+            self.assertIsNone(db.execute("SELECT count FROM auth_throttle WHERE key='!privacy:original'").fetchone())
+            self.assertEqual(db.execute("SELECT count FROM auth_throttle WHERE key='!account-action'").fetchone()[0], 6)
+        for _ in range(5):
+            with self.assertRaises(AuthError):
+                self.auth.reauthenticate(session, "Not the account password")
+        with self.assertRaises(AuthError) as problem:
+            self.auth.reauthenticate(session, OLD_PASSWORD)
+        self.assertEqual(problem.exception.status, 429)
+        self.assertIsNotNone(self.auth.load(token, touch=False))
 
     def test_existing_short_password_can_sign_in_only_to_change(self):
         self.registry.provision("Earlier")
@@ -199,7 +216,9 @@ class AccountTests(TestCase):
         snapshot = backup_set(self.db, self.registry, captured, rehearse=True)
         ledger = self.root / "isolated-ledger"
         ledger.mkdir()
-        marker = initialize_ledger(ledger, self.registry.root, self.db.path.parent)
+        checkpoint = self.root / "trusted-checkpoints"
+        checkpoint.mkdir()
+        marker = initialize_ledger(ledger, self.registry.root, self.db.path.parent, checkpoint=checkpoint)
         with account_server(self.registry, self.auth) as origin:
             client = Client(origin)
             client.login("Original")
@@ -209,30 +228,45 @@ class AccountTests(TestCase):
         ident = request["request_id"]
         self.admin.approve_deletion("Original", ident)
         args = (self.db, self.registry, "Original", ident, ledger, marker)
+        kwargs = {"checkpoint": checkpoint}
         with self.assertRaisesRegex(ValueError, "retention"):
-            purge_approved(*args)
+            purge_approved(*args, **kwargs)
         with self.db.connect() as db:
             approved = db.execute("SELECT updated_at FROM users WHERE username='Original'").fetchone()[0]
         with patch("learning_web.account_retention.time", return_value=approved + RETENTION_SECONDS):
             with patch("learning_web.account_retention.forget_identity", side_effect=RuntimeError("interrupted")):
                 with self.assertRaisesRegex(RuntimeError, "interrupted"):
-                    purge_approved(*args)
-            self.assertEqual(purge_approved(*args)["state"], "erased")
-            self.assertEqual(purge_approved(*args)["state"], "already_erased")
+                    purge_approved(*args, **kwargs)
+            from store import Store
+            from errors import ToolError
+            with self.assertRaises(ToolError):
+                Store(self.registry.path("Original"))
+            in_progress = backup_set(self.db, self.registry, self.root / "interrupted-backup", rehearse=True)
+            self.assertEqual(in_progress["workspaces"], 1)
+            self.assertEqual(purge_approved(*args, **kwargs)["state"], "erased")
+            self.assertEqual(purge_approved(*args, **kwargs)["state"], "already_erased")
         self.assertFalse(self.registry.path("Original").exists())
         self.assertTrue(self.registry.path("Invite").exists())
         restored = self.root / "restored-isolated"
-        kwargs = {"expected_digest": snapshot["manifest_sha256"], "ledger": ledger, "ledger_id": marker}
+        kwargs = {"expected_digest": snapshot["manifest_sha256"], "ledger": ledger, "ledger_id": marker,
+                  "checkpoint": checkpoint}
         with self.assertRaisesRegex(ValueError, "ledger ID"):
             recover_backup_set(captured, restored, **{**kwargs, "ledger_id": "0" * 32})
         result = recover_backup_set(captured, restored, **kwargs)
         self.assertEqual(result["workspaces"], 1)
+        self.assertTrue(result["production_reconciliation_required"])
         self.assertFalse((restored / "workspaces" / "Original").exists())
         self.assertTrue((restored / "workspaces" / "Invite" / ".model-disabled-restore").is_file())
         target = AuthStore(restored / "workspaces-auth" / "accounts.db")
         with target.connect() as db:
             rows = [tuple(row) for row in db.execute("SELECT username,status,password_hash FROM users")]
         self.assertEqual(rows, [("Invite", "disabled", None)])
+        with self.assertRaisesRegex(ValueError, "reconciliation"):
+            AccountAdmin(target, WorkspaceRegistry(restored / "workspaces")).manage("Invite", "enable")
+        head = json.loads((checkpoint / "deletion-head.json").read_text(encoding="ascii"))
+        (ledger / (head["sha256"] + ".json")).unlink()
+        with self.assertRaisesRegex(ValueError, "ledger record"):
+            recover_backup_set(captured, self.root / "incomplete-recovery", **kwargs)
 
     def test_account_requests_do_not_run_privileged_workspace_migrations(self):
         from errors import ToolError

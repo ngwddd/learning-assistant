@@ -34,6 +34,19 @@ def supersede(db, item):
     db.execute("UPDATE recall_event SET verdict='superseded',status='finished' WHERE item_id=? AND revision=? "
                "AND (verdict='pending' OR status='open')", (item["id"], item["revision"]))
 
+
+def supersede_open_recall(db, ident):
+    db.execute("UPDATE recall_event SET status='finished',verdict='superseded' WHERE id=? AND status='open'", (ident,))
+
+
+def item_revisions(db, batch):
+    if batch:
+        return db.execute(
+            "WITH RECURSIVE selected(id) AS (SELECT id FROM memory_item WHERE batch=? UNION "
+            "SELECT i.id FROM memory_item i JOIN selected s ON i.merged_into=s.id) "
+            "SELECT id,revision,state,merged_into FROM memory_item WHERE id IN (SELECT id FROM selected)", (batch,))
+    return db.execute("SELECT id,revision,state,merged_into FROM memory_item")
+
 def schedule(db, item, direction):
     return db.execute("SELECT * FROM memory_schedule WHERE item_id=? AND revision=? AND direction=?",
                       (item["id"], item["revision"], direction)).fetchone()

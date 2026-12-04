@@ -1,6 +1,7 @@
 """Prototype Web commands over shared learning services."""
 
 import re
+from teaching_policy import corrected_inquiry, flat_turn_topic, FLAT_TURN_GUIDANCE
 from time import time
 
 from learning_core.coach import Coach
@@ -295,7 +296,8 @@ def prepare_model(app, route, args):
                 provenance = _load(parent.get("generation"), {})
                 scope = knowledge_records.source_scope(store.main, parent)
                 if not parent["archived"] and not args.get("omit_parent_answer") and scope is not None and scope <= material_digests:
-                    context["parent"]["previous_model_answer"] = parent["answer"].partition("<<EN>>")[0].rstrip()[:1800]
+                    content = corrected_inquiry(parent["question"], parent["answer"]) or parent["answer"]
+                    context["parent"]["previous_model_answer"] = content.partition("<<EN>>")[0].rstrip()[:1800]
                     inherited_sources = provenance.get("material_sources", [])
                 parent_digest = knowledge.content_digest([parent["question"], parent["answer"]])
             basis = knowledge.memory_basis(store.main, memory_id) if memory_id else None
@@ -304,6 +306,8 @@ def prepare_model(app, route, args):
         mode = args.get("mode")
         instructions = {"answer": prompts.DIRECT_ANSWER, "memory": prompts.DIRECT_ANSWER,
                         "explore": prompts.EXPLORE}.get(mode, prompts.KNOWLEDGE)
+        if flat_turn_topic(args["question"]):
+            instructions += "\n" + FLAT_TURN_GUIDANCE
         practice = args.get("with_practice") and mode == "answer" and args.get("bilingual")
         schema = prompts.READING_SCHEMA if practice else prompts.KNOWLEDGE_SCHEMA
         if practice:
@@ -314,7 +318,7 @@ def prepare_model(app, route, args):
         branch_limit, exact_branches = 3, False
         if mode == "explore":
             instructions += " 正文负责解释主题。不要在正文列探索分支或承诺分支数量；分支仅写在 followups，由界面展示。"
-            size = re.search(r"(?:只(?:给|要|列|生成)(?:我)?|恰好|\bexactly|\bonly)\s*([一两二三123]|one|two|three)\s*(?:条|个|支|branch(?:es)?)",
+            size = re.search(r"(?:只(?:给|要|列|生成|显示|展开|保留)(?:我)?|恰好|\bexactly|\bonly)\s*([一两二三123]|one|two|three)\s*(?:条|个|支|branch(?:es)?)",
                              args["question"], re.I)
             if size:
                 branch_limit = {"一": 1, "两": 2, "二": 2, "三": 3, "1": 1, "2": 2, "3": 3,

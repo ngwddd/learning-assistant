@@ -76,6 +76,22 @@ def verify(browser, width):
     assert page.locator("#result ol").count() == 0
     assert "sinθ = 0." in page.locator("#result .answer").inner_text()
     assert page.locator("#learning-points").is_hidden()
+    formatting = page.evaluate("""() => {
+      const rendered = inquiryText('3. Third\\n   - Child\\n4. Fourth\\nGrade A+\\n1. Check\\n~~~python\\nresult = 12345');
+      const bilingual = inquiryLanguages('中文\\n~~~\\n<<EN>>\\n~~~\\n<<EN>>\\nEnglish answer');
+      return {first: rendered.querySelector('ol').start, nested: rendered.querySelector('ol li ul li')?.textContent,
+        codes: rendered.querySelector('code').textContent,
+        finalList: rendered.querySelectorAll('ol').length,
+        english: bilingual.querySelector('[lang=en]').textContent};
+    }""")
+    assert formatting == {"first": 3, "nested": "Child", "codes": "result = 12345",
+                          "finalList": 2, "english": "English answer"}
+    assert page.evaluate("""() => {
+      const denied = safeBrowserStorage(() => {throw new Error('storage blocked');});
+      const persisted = denied.setItem('test', 'broken-json');
+      return !persisted && denied.getItem('test') === 'broken-json' &&
+        denied.json('test') === null && denied.keys().length === 0;
+    }""")
 
     page.evaluate("""courseExercise({sid:'test', code:'n01', title:'Database', data:{},
         unit:{name:'Tables', practice:'Read a row'}}, {id:'example', prompt:'1）定义 2）举例'})""")

@@ -106,7 +106,7 @@ def export_study(registry, session):
         query_deadline(db, 5)
         db.execute("BEGIN")
         if db.execute("SELECT 1 FROM exam_paper WHERE status='active' LIMIT 1").fetchone():
-            raise AuthError(409, "E_CONFLICT", "Finish the active exam to export learning data")
+            raise AuthError(409, "E_EXPORT_ACTIVE_EXAM", "Finish the active exam to export learning data")
         for name, query in queries.items():
             records, truncated = [], False
             for row in db.execute(query):

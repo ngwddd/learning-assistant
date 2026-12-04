@@ -1,6 +1,7 @@
 """Check a submitted response against a precommitted, data-only answer key."""
 
-from decimal import Decimal, localcontext
+from decimal import Decimal
+from fractions import Fraction
 import re
 from unicodedata import normalize
 
@@ -26,6 +27,8 @@ def _numeric_text(text):
         return match[1] + "e" + match[2].translate(_SUPERSCRIPT)
     if match := re.fullmatch(r"([+-]?)10" + exponent, text):
         return match[1] + "1e" + match[2].translate(_SUPERSCRIPT)
+    if re.fullmatch(r"[+-]?[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]+)?", text):
+        return text.replace(",", "")
     return text
 
 
@@ -33,6 +36,17 @@ def _number(text):
     text = _numeric_text(text)
     if notation := _SCI_NOTATION.fullmatch(text):
         text = notation[1] + "e" + notation[2]
+    if fraction := re.fullmatch(r"([+-]?[0-9]{1,30})\s*/\s*([0-9]{1,30})", text):
+        if int(fraction[2]):
+            return Fraction(int(fraction[1]), int(fraction[2]))
+        return None
+    if power := re.fullmatch(r"([+-]?[0-9]{1,4})(?:\^([+-]?[0-9]{1,3})|([⁺⁻]?[⁰¹²³⁴⁵⁶⁷⁸⁹]{1,3}))", text):
+        base = int(power[1])
+        exponent = int(power[2] or power[3].translate(_SUPERSCRIPT))
+        if abs(exponent) <= 100 and (base or exponent >= 0):
+            factor = Fraction(abs(base)) ** exponent
+            return -factor if base < 0 else factor
+        return None
     match = _NUMBER.fullmatch(text)
     if not match or abs(int(match.group(1) or 0)) > 100:
         return None
@@ -45,7 +59,7 @@ _UNITS = {alias: (dimension, Decimal(factor)) for dimension, entries in (
     ("voltage", (("V", "1"), ("伏特", "1"), ("mV", ".001"), ("毫伏", ".001"), ("MV", "1000000"), ("kV", "1000"))),
     ("current", (("A", "1"), ("安培", "1"), ("mA", ".001"), ("毫安", ".001"), ("MA", "1000000"),
                  ("µA", ".000001"), ("μA", ".000001"), ("微安", ".000001"))),
-    ("resistance", (("Ω", "1"), ("ω", "1"), ("欧姆", "1"))),
+    ("resistance", (("Ω", "1"), ("ω", "1"), ("欧姆", "1"), ("kΩ", "1000"), ("千欧", "1000"), ("MΩ", "1000000"))),
 ) for alias, factor in entries}
 _UNIT_VALUE = re.compile(r"(.+?)\s*(" + "|".join(map(re.escape, sorted(_UNITS, key=len, reverse=True))) + ")")
 
@@ -58,9 +72,7 @@ def quantity(text):
         if number is None:
             return None
         dimension, factor = _UNITS[parts[2]]
-        with localcontext() as context:
-            context.prec = 256
-            return dimension, number * factor
+        return dimension, Fraction(number) * Fraction(factor)
 
     main, marker, alias = width_fold(text).partition("(")
     measured = parse(main)
@@ -92,9 +104,7 @@ def check_answer(rule, answer):
             unit_parts = _UNITS.get(width_fold(unit))
             measured = quantity(numeric) if unit_parts else None
             if measured and measured[0] == unit_parts[0]:
-                with localcontext() as context:
-                    context.prec = 256
-                    observed = measured[1] / unit_parts[1]
+                observed = measured[1] / Fraction(unit_parts[1])
             else:
                 suffix = next((index for index in range(max(0, len(numeric) - 24), len(numeric))
                                if normalize("NFKC", numeric[index:]).replace("·", "*") == normalized_unit), None)
@@ -104,15 +114,13 @@ def check_answer(rule, answer):
         if observed is None:
             return ("undecidable", f"请填写一个数值，可以附上单位 {unit}。" if unit
                     else "本题只核对最终数值，请填写一个数字，例如 4 或 4.0。")
-        with localcontext() as context:
-            context.prec = 256
-            matches = abs(observed - _number(rule["expected"])) <= Decimal(str(rule.get("tolerance", 0)))
+        matches = abs(Fraction(observed) - Fraction(_number(rule["expected"]))) <= Fraction(str(rule.get("tolerance", 0)))
         expected_value = rule["expected"] + (f" {unit}" if unit else "")
         return ("ok", f"最终数值正确：{expected_value}。") if matches else (
             "fail", f"你提交的数值是 {observed}，本题参考值是 {expected_value}。请核对代入和计算。")
     else:
-        observed = normalize("NFKC", answer).strip()
-        expected = normalize("NFKC", rule["expected"]).strip()
+        observed = width_fold(answer).strip()
+        expected = width_fold(rule["expected"]).strip()
         matches = observed == expected if rule.get("case_sensitive", False) else observed.casefold() == expected.casefold()
     return ("ok", "提交的作答符合预设答案键") if matches else ("fail", "提交的作答与预设答案键不一致")
 

@@ -10,7 +10,7 @@ import sys
 from errors import ToolError
 from .account_backup import backup_set, recover_backup_set, verify_backup, verify_backup_set
 from .account_retention import initialize_ledger, purge_approved
-from .auth_admin import AccountAdmin, legacy_config, legacy_entries, migrate_legacy, prompt_password
+from .auth_admin import AccountAdmin, legacy_config, legacy_entries, migrate_legacy, open_deployed_auth, prompt_password
 from .auth_store import AuthStore, auth_path
 from .workspace_registry import WorkspaceRegistry
 
@@ -36,7 +36,10 @@ def main(argv=None):
     recover.add_argument("--expected-sha256", required=True)
     recover.add_argument("--ledger", type=Path, required=True)
     recover.add_argument("--ledger-id", required=True)
-    command.add_parser("init-deletion-ledger").add_argument("ledger", type=Path)
+    recover.add_argument("--checkpoint", type=Path, required=True)
+    ledger = command.add_parser("init-deletion-ledger")
+    ledger.add_argument("ledger", type=Path)
+    ledger.add_argument("--checkpoint", type=Path, required=True)
     users = command.add_parser("user").add_subparsers(dest="operation", required=True)
     users.add_parser("list")
     users.add_parser("deletion-requests")
@@ -48,6 +51,7 @@ def main(argv=None):
     purge.add_argument("request_id")
     purge.add_argument("--ledger", type=Path, required=True)
     purge.add_argument("--ledger-id", required=True)
+    purge.add_argument("--checkpoint", type=Path, required=True)
     for operation in ("add", "reset-password", "disable", "enable", "revoke-sessions",
                       "set-quota", "repair", "issue-activation"):
         item = users.add_parser(operation)
@@ -64,7 +68,7 @@ def main(argv=None):
             return 0
         if args.command == "recover-set":
             print(json.dumps(recover_backup_set(args.directory, args.destination, expected_digest=args.expected_sha256,
-                                                ledger=args.ledger, ledger_id=args.ledger_id)))
+                                                ledger=args.ledger, ledger_id=args.ledger_id, checkpoint=args.checkpoint)))
             return 0
         if not args.root:
             raise ValueError("Set STUDY_WEB_ROOT or pass --root")
@@ -72,16 +76,12 @@ def main(argv=None):
         registry = WorkspaceRegistry(args.root)
         admin = AccountAdmin(store, registry)
         if args.command == "init":
-            if (store.path.parent / ".initialized").exists() and not store.ready():
-                raise ValueError("Restore the previously initialized account DB instead of creating a replacement")
-            store.initialize()
+            open_deployed_auth(store, registry, migrate=False, require_backup=True, create_empty=True)
         elif args.command == "migrate-legacy":
             config = legacy_config()
             if args.apply:
                 legacy_entries(registry, *config)
-                if (store.path.parent / ".initialized").exists() and not store.ready():
-                    raise ValueError("Previously initialized account DB needs recovery")
-                store.initialize()
+                open_deployed_auth(store, registry, migrate=False, require_backup=True, create_empty=True)
             print(json.dumps(migrate_legacy(store, registry, *config, apply=args.apply)))
         elif args.command == "backup":
             if args.destination.absolute().is_relative_to(registry.root):
@@ -91,7 +91,8 @@ def main(argv=None):
         elif args.command == "backup-set":
             print(json.dumps(backup_set(store, registry, args.destination)))
         elif args.command == "init-deletion-ledger":
-            print(json.dumps({"ledger_id": initialize_ledger(args.ledger, registry.root, store.path.parent)}))
+            print(json.dumps({"ledger_id": initialize_ledger(args.ledger, registry.root, store.path.parent,
+                                                            checkpoint=args.checkpoint)}))
         elif args.operation == "list":
             print(json.dumps(admin.list(), ensure_ascii=False))
         elif args.operation == "deletion-requests":
@@ -99,7 +100,8 @@ def main(argv=None):
         elif args.operation == "approve-deletion":
             admin.approve_deletion(args.username, args.request_id)
         elif args.operation == "purge-approved":
-            print(json.dumps(purge_approved(store, registry, args.username, args.request_id, args.ledger, args.ledger_id)))
+            print(json.dumps(purge_approved(store, registry, args.username, args.request_id, args.ledger, args.ledger_id,
+                                            checkpoint=args.checkpoint)))
         elif args.operation == "add":
             admin.add(args.username, prompt_password())
         else:

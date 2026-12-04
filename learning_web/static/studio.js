@@ -127,6 +127,7 @@ function examChoices(sid, code, data, change) {
 function activeExam(sid, code, data, change, abort) {
   const p = data.paper;
   const workspace = state.workspace;
+  rememberActivity({type: "exam", id: p.id});
   const clock = node("p");
   const announcement = node("p", "", "line-note");
   announcement.setAttribute("role", "status");
@@ -149,10 +150,10 @@ function activeExam(sid, code, data, change, abort) {
   const independent = node("input");
   independent.type = "checkbox";
   const declaration = state.sessionKey && state.sessionKey + ":exam-declaration:" + p.id;
-  independent.checked = Boolean(declaration && sessionStorage.getItem(declaration) === "true");
+  independent.checked = Boolean(declaration && tabStorage.getItem(declaration) === "true");
   independent.addEventListener("change", () => {
-    if (declaration && independent.checked) sessionStorage.setItem(declaration, "true");
-    else if (declaration) sessionStorage.removeItem(declaration);
+    if (declaration && independent.checked) tabStorage.setItem(declaration, "true");
+    else if (declaration) tabStorage.removeItem(declaration);
   });
   const selfReport = () => independent.checked ? {independent: true} : {};
   const statement = node("label", "我独立完成了本卷（自报）");
@@ -173,6 +174,19 @@ function activeExam(sid, code, data, change, abort) {
   const draft = () => inputs.map(([id, input]) => ({id, answer: input.value}));
   const sameAnswers = (left, right) =>
     left.length === right.length && left.every((answer, i) => answer.id === right[i].id && answer.answer === right[i].answer);
+  const draftKey = state.sessionKey && state.sessionKey + ":exam-draft:" + p.id;
+  const previousDraft = draftCache.read(draftKey);
+  const restoreDraft = !p.expired && previousDraft?.revision === revision &&
+    previousDraft.answers?.length === inputs.length && previousDraft.answers.every(
+      (answer, index) => answer.id === inputs[index][0] && typeof answer.answer === "string");
+  if (restoreDraft) {
+    inputs.forEach(([, input], index) => {input.value = previousDraft.answers[index].answer;});
+    if (!sameAnswers(draft(), saved)) labelText(feedback, "已恢复本标签页的答案，尚未同步到服务器。");
+    else draftCache.write(draftKey, null);
+  } else if (previousDraft) {
+    draftCache.write(draftKey, null);
+    labelText(feedback, "服务器已更新或时间已到。请核对显示的服务器答案。");
+  }
   const warnOnReload = event => {
     if (current() && !sameAnswers(draft(), saved)) {
       event.preventDefault();
@@ -187,6 +201,7 @@ function activeExam(sid, code, data, change, abort) {
     if (current()) return;
     if (beforeLeavingExam === guardNavigation) beforeLeavingExam = undefined;
     window.removeEventListener("beforeunload", warnOnReload);
+    window.removeEventListener("pagehide", sendOnExit);
     clearTimeout(dirtyTimer);
     observer.disconnect();
   });
@@ -242,6 +257,7 @@ function activeExam(sid, code, data, change, abort) {
       }
       revision = paper.revision;
       saved = answers;
+      if (sameAnswers(draft(), saved)) draftCache.write(draftKey, null);
       updateReloadWarning();
       syncClock(paper);
       feedback.textContent = sameAnswers(draft(), saved) ? "草稿已保存" : "有新修改尚未保存";
@@ -249,6 +265,18 @@ function activeExam(sid, code, data, change, abort) {
     queue = operation;
     return operation;
   }
+  function sendOnExit() {
+    if (!current() || finalizing || expired || remaining() <= 0 || sameAnswers(draft(), saved)) return;
+    clearTimeout(dirtyTimer);
+    const headers = {"Content-Type": "application/json", "Idempotency-Key": crypto.randomUUID()};
+    if (accountMode) headers["X-CSRF-Token"] = state.account.csrf_token;
+    else if (state.token.startsWith("basic:")) headers["X-Study-Workspace"] = state.token.slice(6);
+    else headers.Authorization = "Bearer " + state.token;
+    void fetch("/v1/exam/save", {method: "POST", headers, keepalive: true,
+      body: JSON.stringify({paper_id: p.id, revision, answers: draft()})}).catch(() => {});
+  }
+  window.addEventListener("pagehide", sendOnExit);
+  updateReloadWarning();
   async function guardNavigation() {
     if (!current()) return true;
     if (finalizing) return false;
@@ -271,6 +299,7 @@ function activeExam(sid, code, data, change, abort) {
     if (finalizing || expired) return;
     clearTimeout(dirtyTimer);
     feedback.textContent = "有新修改尚未保存";
+    draftCache.write(draftKey, {revision, answers: draft()});
     updateReloadWarning();
     // Near the deadline avoid waiting for another full debounce interval.
     dirtyTimer = setTimeout(() => flush().catch(failed), remaining() <= 1000 ? 0 : 250);

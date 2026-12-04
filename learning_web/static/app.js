@@ -2,11 +2,11 @@
 
 const $ = selector => document.querySelector(selector);
 const accountMode = window.location.pathname === "/app";
-const state = {mode: "auto", session: null, token: accountMode ? "" : sessionStorage.getItem("study-access") || "", account: null,
+const state = {mode: "auto", session: null, token: accountMode ? "" : tabStorage.getItem("study-access") || "", account: null,
   workspace: new AbortController(), view: new AbortController(), sessionKey: null};
 const sensitiveDraftAllowed = () => !accountMode ||
   state.draftPolicyKnown !== false && state.profile?.draft_policy === "same_tab_explicit";
-const draftCache = createDraftCache(sessionStorage, sensitiveDraftAllowed, {
+const draftCache = createDraftCache(tabStorage, sensitiveDraftAllowed, {
   legacyHome: !accountMode,
   confirmPersistence: accountMode ? refreshDraftPolicy : undefined
 });
@@ -215,8 +215,8 @@ async function recent(before) {
       }
       if (!confirm(translate("从学习记录删除这条记录？"))) return;
       await api("workspace/hide", {id: entry.id, kind: entry.kind});
-      if (entry.kind === "course" && sessionStorage.getItem(state.sessionKey) === entry.id) {
-        sessionStorage.removeItem(state.sessionKey);
+      if (entry.kind === "course" && tabStorage.getItem(state.sessionKey) === entry.id) {
+        tabStorage.removeItem(state.sessionKey);
       }
       const storage = await workspaceKey("course");
       clearCourseJob(storage, entry.id);
@@ -388,7 +388,7 @@ async function resumeJob(job, storage) {
   job.sessionId = sid;
   saveCourseJob(storage, job);
   state.session = sid;
-  if (state.sessionKey) sessionStorage.setItem(state.sessionKey, sid);
+  if (state.sessionKey) tabStorage.setItem(state.sessionKey, sid);
   return openCourse(sid, undefined, {workflow: {job, storage}, generate: true});
 }
 
@@ -486,17 +486,17 @@ async function prepareCourse(sid, job, storage) {
 function saveCourseJob(storage, job) {
   draftCache.write(storage + ":content", job);
   const {id, sessionId, revision, materialRefs, hadTemporary, configure, started, knowledgeId} = job;
-  sessionStorage.setItem(storage, JSON.stringify({id, sessionId, revision, materialRefs, hadTemporary,
+  tabStorage.setItem(storage, JSON.stringify({id, sessionId, revision, materialRefs, hadTemporary,
     configure, started, knowledgeId, expires: Date.now() + draftLifetime}));
 }
 
 function readCourseJob(storage) {
   const full = draftCache.read(storage + ":content");
   if (full) return full;
-  const job = JSON.parse(sessionStorage.getItem(storage) || "null");
+  const job = tabStorage.json(storage);
   if (!job) return null;
   if (!job.expires || job.expires <= Date.now() || !job.sessionId) {
-    sessionStorage.removeItem(storage);
+    tabStorage.removeItem(storage);
     return null;
   }
   return job;
@@ -521,7 +521,7 @@ function clearCourseJob(storage, sid) {
   if (current && current.sessionId === sid) {
     courseMaterials.delete(current.id);
     draftCache.write(storage + ":content", null);
-    sessionStorage.removeItem(storage);
+    tabStorage.removeItem(storage);
   }
 }
 
@@ -529,8 +529,8 @@ async function discardCourse(job, storage) {
   if (!confirm(translate("放弃这份草案？未开始的课程和本次草案设置将从学习记录移除。"))) return;
   if (job.sessionId) {
     await api("workspace/discard_draft", {id: job.sessionId});
-    if (state.sessionKey && sessionStorage.getItem(state.sessionKey) === job.sessionId) {
-      sessionStorage.removeItem(state.sessionKey);
+    if (state.sessionKey && tabStorage.getItem(state.sessionKey) === job.sessionId) {
+      tabStorage.removeItem(state.sessionKey);
     }
   }
   clearCourseJob(storage, job.sessionId);
@@ -640,7 +640,7 @@ document.querySelectorAll("[data-mode]").forEach(control => control.addEventList
 function homeDraftKey() { return state.sessionKey && state.sessionKey + ":home"; }
 
 function rememberActivity(activity) {
-  if (state.sessionKey) sessionStorage.setItem(state.sessionKey + ":activity", JSON.stringify(activity));
+  if (state.sessionKey) tabStorage.setItem(state.sessionKey + ":activity", JSON.stringify(activity));
 }
 
 let homeDraftRevision = 0;
@@ -655,9 +655,10 @@ function saveHomeDraft() {
   const references = stagedMaterials.filter(item => item.reference).map(item => item.reference);
   const attachmentCount = stagedMaterials.filter(item => !item.reference).length + missingAttachmentCount;
   if (question.trim() || materials.trim() || state.mode !== "auto" || attachmentCount || missingExcerpt || references.length) {
-    const draft = {question, materials, cacheExcerpt, needsExcerpt: missingExcerpt,
+    const attachments = stagedMaterials.filter(item => !item.reference);
+    const draft = {question, materials, cacheExcerpt, needsExcerpt: missingExcerpt, attachments,
       attachmentCount, references, mode: state.mode};
-    const stored = {...draft, materials: cacheExcerpt ? materials : "",
+    const {attachments: _inMemoryOnly, ...stored} = {...draft, materials: cacheExcerpt ? materials : "",
       needsExcerpt: missingExcerpt || !cacheExcerpt && Boolean(materials.trim())};
     const write = draftCache.write(key, draft, {persistentValue: stored});
     if (write instanceof Promise) {
@@ -678,11 +679,11 @@ function readHomeDraft() {
 async function restoreHomeDraft() {
   const draft = readHomeDraft();
   if (!draft) return false;
-  const {question, materials, cacheExcerpt, needsExcerpt, attachmentCount, mode, references = []} = draft;
+  const {question, materials, cacheExcerpt, needsExcerpt, attachmentCount, mode, references = [], attachments = []} = draft;
   $("#cache-excerpt").checked = cacheExcerpt === true && sensitiveDraftAllowed();
   $("#question").value = question || "";
-  clearIntake(materials ? [{content: materials}] : []);
-  missingAttachmentCount = attachmentCount || 0;
+  clearIntake([...(materials ? [{content: materials}] : []), ...attachments]);
+  missingAttachmentCount = Math.max(0, (attachmentCount || 0) - attachments.length);
   missingExcerpt = Boolean(needsExcerpt);
   showMissingAttachments();
   $("#material-row").open = Boolean(materials || missingExcerpt || missingAttachmentCount || references.length);
@@ -795,9 +796,9 @@ function resetWorkspace(token) {
   state.profile = null;
   state.draftPolicyKnown = false;
   courseMaterials.clear();
-  if (token && !token.startsWith("basic:") && !accountMode) sessionStorage.setItem("study-access", token);
-  else sessionStorage.removeItem("study-access");
-  sessionStorage.removeItem("study-session");
+  if (token && !token.startsWith("basic:") && !accountMode) tabStorage.setItem("study-access", token);
+  else tabStorage.removeItem("study-access");
+  tabStorage.removeItem("study-session");
   result.replaceChildren();
   $("#learning-points").replaceChildren();
   studyPage("home");
@@ -822,13 +823,14 @@ function showHome(materials = []) {
   $("#learning-points").replaceChildren();
   $("#question").value = "";
   $("#material-row").open = false;
-  if (state.sessionKey) sessionStorage.removeItem(state.sessionKey + ":quiz");
+  if (state.sessionKey) tabStorage.removeItem(state.sessionKey + ":quiz");
   courseMaterials.clear();
   clearIntake(materials);
   studyPage("home");
   rememberActivity({type: "home"});
   return perform(async () => {
     if (!materials.length) await restoreHomeDraft();
+    else saveHomeDraft();
     if (state.sessionKey) await showExamResume();
   });
 }
@@ -849,16 +851,16 @@ async function restoreWorkspace() {
   readHomeDraft();
   const storage = await workspaceKey("course");
   const job = readCourseJob(storage);
-  sessionStorage.removeItem(await workspaceKey("material-intake"));
+  tabStorage.removeItem(await workspaceKey("material-intake"));
   const assessment = await api("exam/state", {});
   renderExamResume(assessment);
   if (["prepared", "active"].includes(assessment.paper?.status)) {
     state.session = assessment.paper.session_id;
-    sessionStorage.setItem(state.sessionKey, state.session);
+    tabStorage.setItem(state.sessionKey, state.session);
     return examDesk(state.session, assessment.paper.node_code, assessment);
   }
   const history = await recent();
-  const activity = JSON.parse(sessionStorage.getItem(state.sessionKey + ":activity") || "null");
+  const activity = tabStorage.json(state.sessionKey + ":activity");
   if (activity?.type === "home") return restoreHomeDraft();
   const resume = async action => {
     try { await action(); return true; }
@@ -869,7 +871,7 @@ async function restoreWorkspace() {
   if (activity?.type === "inquiry" && await resume(() => openInquiry(activity.id))) return;
   if (activity?.type === "recall" && await resume(resumeRecall)) return;
   if (!activity && await restoreHomeDraft()) return;
-  const quiz = sessionStorage.getItem(state.sessionKey + ":quiz");
+  const quiz = tabStorage.getItem(state.sessionKey + ":quiz");
   const previousQuiz = history.history.find(entry => entry.kind === "inquiry" && entry.id === quiz);
   if (previousQuiz) return openQuiz(quiz, previousQuiz.title);
   if (job?.sessionId) {
@@ -885,7 +887,7 @@ async function restoreWorkspace() {
   }
   if (job && !job.sessionId) return showPendingJob(job, storage);
   if (history.pending_course) return openCourse(history.pending_course.id);
-  const sid = sessionStorage.getItem(state.sessionKey);
+  const sid = tabStorage.getItem(state.sessionKey);
   if (sid && await resume(() => openCourse(sid))) return;
   restoreHomeDraft();
 }
@@ -925,9 +927,9 @@ connectOnLoad().catch(error => {
 });
 
 function clearOldBrowserState(keep = "") {
-  for (const key of Object.keys(sessionStorage)) {
+  for (const key of tabStorage.keys()) {
     if ((key.startsWith("study-web:") && (!keep || !key.startsWith(keep + ":"))) ||
-        key === "study-access" || key === "study-session") sessionStorage.removeItem(key);
+        key === "study-access" || key === "study-session") tabStorage.removeItem(key);
   }
 }
 
@@ -1044,9 +1046,9 @@ function theme(value) {
   document.documentElement.dataset.theme = value;
   labelText($("#theme"), value === "dark" ? "浅色" : "深色");
 }
-theme(localStorage.getItem("study-theme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"));
+theme(deviceStorage.getItem("study-theme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"));
 $("#theme").addEventListener("click", () => {
   const mode = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
-  localStorage.setItem("study-theme", mode);
+  deviceStorage.setItem("study-theme", mode);
   theme(mode);
 });

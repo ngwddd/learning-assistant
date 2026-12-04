@@ -90,7 +90,7 @@ def _verified_preflight(store, registry, prefix, *, required):
     return backup_set(store, registry, target, rehearse=True)["manifest_sha256"]
 
 
-def open_deployed_auth(store, registry, *, migrate, require_backup=False):
+def open_deployed_auth(store, registry, *, migrate, require_backup=False, create_empty=False):
     """Bootstrap once into a verified persistent layout, never recreate a lost identity DB."""
     store.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with workspace_lock(store.path.parent / ".auth-init.lock", timeout=10):
@@ -110,10 +110,9 @@ def open_deployed_auth(store, registry, *, migrate, require_backup=False):
             upgrade()
             return
         if not store.path.exists():
-            if not migrate:
+            if not migrate and not create_empty:
                 raise ValueError("Account database not initialized. Run study-path-auth init or a verified legacy migration.")
-            config = legacy_config()
-            if not legacy_entries(registry, *config):
+            if migrate and not legacy_entries(registry, *legacy_config()):
                 raise ValueError("No verified legacy accounts available to migrate")
             store.initialize()
         upgrade()
@@ -198,6 +197,9 @@ class AccountAdmin:
             user = db.execute(USERS + " WHERE username_key=?", (key,)).fetchone()
             if user:
                 _reject_deletion_hold(db, user["id"])
+            if action in ("enable", "issue-activation") and db.execute(
+                    "SELECT 1 FROM auth_settings WHERE key='recovery_hold'").fetchone():
+                raise ValueError("Recovered accounts require identity and usage reconciliation before activation")
         if not user:
             raise ValueError("Account does not exist")
         ident = user["id"]

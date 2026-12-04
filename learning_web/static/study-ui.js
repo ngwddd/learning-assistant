@@ -1,7 +1,23 @@
 "use strict";
 
-let studyLocale = localStorage.getItem("study-locale") === "en" ? "en" : "zh";
+let studyLocale = deviceStorage.getItem("study-locale") === "en" ? "en" : "zh";
 const labelsEN = {
+  "已覆盖":"Covered","未覆盖":"Uncovered","独立测过":"Independently tested",
+  "保持率基于本工作区已记录的知识接触。":"Retention uses recorded study exposures in this workspace.",
+  "即时独立回忆":"Immediate independent recall","首次独立回忆":"First independent recall",
+  "24 小时至 7 天":"24 hours to 7 days","7 至 30 天":"7 to 30 days","30 至 90 天":"30 to 90 days",
+  "90 天以上":"90 days or more","暂无实测":"Unmeasured","预测保持率 · 暂无估计":"Predicted retention · no estimate",
+  "已归档卡片的回忆记录":"Recall events for archived cards",
+  "等值卡片序号":"Equivalent card numbers","此附件已暂存。":"This attachment is already staged.",
+  "提取内容不完整，原文件不会保存。":"This is a partial extract. The original file is not stored.",
+  "将此历史版本设为当前版本？其他版本仍会保留。":"Make this historical version current? Other versions will be retained.",
+  "停止后无法继续该计划。如需稍后恢复，请选择暂停。确认停止？":"Stopping is permanent for this plan. To resume later, choose Pause. Stop now?",
+  "请先交卷或结束当前测评，再导出资料。":"Submit or end the active assessment before exporting.",
+  "操作频繁，请按提示稍后再试。":"Too many operations. Please retry in a moment.",
+  "账号服务暂时繁忙，请稍后再试。":"The account service is temporarily busy. Try again shortly.",
+  "下载结构化学习记录":"Download structured learning records","下载账号资料快照":"Download account snapshot",
+  "已恢复本标签页的答案，尚未同步到服务器。":"Answers recovered from this tab. They are not synced to the server yet.",
+  "服务器已更新或时间已到。请核对显示的服务器答案。":"The server draft changed or the deadline passed. Review the displayed server answers.",
   "这个当地时间不存在，请换一个日期。":"This local time does not exist. Choose another date.",
   "资料超过在线导出上限，请联系维护者。":"This export exceeds the online limit. Contact the administrator.",
   "导出结构化学习记录":"Export structured learning records",
@@ -326,7 +342,7 @@ function setupStudyUI() {
   });
   $("#locale").addEventListener("click", () => {
     studyLocale = studyLocale === "zh" ? "en" : "zh";
-    localStorage.setItem("study-locale", studyLocale);
+    deviceStorage.setItem("study-locale", studyLocale);
     applyStudyLanguage();
   });
   studyPage("home");
@@ -378,7 +394,26 @@ function compactNumberedSteps(line) {
   });
 }
 
-function inquiryText(response, className = "answer") {
+function studyMarkdownBlocks(response) {
+  const blocks = [];
+  let lines = [], fence;
+  for (const line of response.split(/\r?\n/)) {
+    const marker = line.match(/^ {0,3}(\x60{3,}|~{3,})(.*)$/);
+    if (fence && marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2].trim()) {
+      blocks.push({code: true, lines});
+      lines = [];
+      fence = undefined;
+    } else if (!fence && marker) {
+      blocks.push({code: false, lines});
+      lines = [];
+      fence = marker[1];
+    } else lines.push(line);
+  }
+  blocks.push({code: Boolean(fence), lines});
+  return blocks;
+}
+
+function inquiryText(response, className = "answer", blocks = studyMarkdownBlocks(response)) {
   const content = node("div", "", className);
   function inline(el, text) {
     for (const piece of text.split(/(\*\*[^*\n]+\*\*|`[^`\n]+`)/)) {
@@ -387,24 +422,24 @@ function inquiryText(response, className = "answer") {
       else el.append(piece);
     }
   }
-  for (const part of response.split(/(`{3}[\s\S]*?`{3})/g)) {
-    if (part.startsWith("```")) {
+  for (const {code, lines} of blocks) {
+    if (code) {
       const block = node("pre");
-      block.append(node("code", part.slice(3,-3).replace(/^[\w+-]*\r?\n/, "")));
+      block.append(node("code", lines.join("\n")));
       content.append(block);
       continue;
     }
-    let list;
-    const continuousMath = part.replace(/([=+×÷−])[^\S\r\n]*\r?\n[^\S\r\n]*(?=[\d(（])/gu, "$1 ");
-    const rows = continuousMath.split(/\r?\n/).flatMap(line => compactNumberedSteps(line).split("\n"));
+    let lists = [];
+    const text = lines.join("\n").replace(/([=×÷])[^\S\r\n]*\n[^\S\r\n]*(?=[\d(（])/gu, "$1 ");
+    const rows = text.split("\n").flatMap(line => compactNumberedSteps(line).split("\n"));
     for (let i = 0; i < rows.length; i += 1) {
       const raw = rows[i];
       const line = raw.trim();
-      if (!line) { list = null; continue; }
+      if (!line) { lists = []; continue; }
       if (line.includes("|") && rows[i + 1]?.includes("|")) {
         const headers = markdownCells(line), separator = markdownCells(rows[i + 1]);
         if (headers?.length && headers.length === separator?.length && separator.every(cell => /^:?-{3,}:?$/.test(cell))) {
-          list = null;
+          lists = [];
           const wrapper = node("div", "", "table-scroll"), table = node("table");
           const head = node("thead"), body = node("tbody");
           const row = values => {
@@ -428,14 +463,22 @@ function inquiryText(response, className = "answer") {
           continue;
         }
       }
-      const item = line.match(/^(?:(\d{1,2})[）)、](?!\s*\d)|\d{1,2}\.\s+|[①-⑳]|([-*•])\s+)\s*(.+)$/u);
+      const item = line.match(/^(?:(\d{1,3})(?:[）)、](?!\s*\d)|\.\s+)|([①-⑳])|([-*•])\s+)\s*(.+)$/u);
       if (item) {
-        const tag = item[2] ? "ul" : "ol";
-        if (list?.localName !== tag) { list = node(tag); content.append(list); }
-        const li = node("li"); inline(li,item[3]); list.append(li);
+        const tag = item[3] ? "ul" : "ol";
+        const indent = raw.match(/^\s*/)[0].replace(/\t/g, "    ").length;
+        while (lists.length && lists.at(-1).indent > indent) lists.pop();
+        if (lists.at(-1)?.indent === indent && lists.at(-1).list.localName !== tag) lists.pop();
+        if (lists.at(-1)?.indent !== indent) {
+          const list = node(tag);
+          if (tag === "ol") list.start = item[1] ? Number(item[1]) : item[2].codePointAt(0) - 0x2460 + 1;
+          (lists.at(-1)?.list.lastElementChild || content).append(list);
+          lists.push({indent, list});
+        }
+        const li = node("li"); inline(li,item[4]); lists.at(-1).list.append(li);
         continue;
       }
-      list = null;
+      lists = [];
       const mark = className === "grading" && line.match(/^([✓✔?？✗✘])\s*(.+)$/u);
       const el = node(/^#{1,6}\s/.test(line) ? "h3" : "p");
       if (mark) el.className = /[✓✔]/.test(mark[1]) ? "grade-good" : /[?？]/.test(mark[1]) ? "grade-check" : "grade-fix";
@@ -467,11 +510,18 @@ function renderInquiryPoints(answerBlock) {
 }
 
 function inquiryLanguages(response) {
-  const parts = response.split(/\s*<<EN>>\s*/, 2);
-  if (parts.length < 2 || !parts[0] || !parts[1]) return inquiryText(response);
+  const blocks = studyMarkdownBlocks(response);
+  const line = blocks.findLastIndex(block => !block.code && block.lines.some(text => text.trim() === "<<EN>>"));
+  const separator = line >= 0 ? blocks[line].lines.findLastIndex(text => text.trim() === "<<EN>>") : -1;
+  if (separator < 0) return inquiryText(response);
+  const parts = [
+    [...blocks.slice(0, line), {lines: blocks[line].lines.slice(0, separator)}],
+    [{lines: blocks[line].lines.slice(separator + 1)}, ...blocks.slice(line + 1)]
+  ];
+  if (parts.some(part => !part.some(block => block.lines.some(text => text.trim())))) return inquiryText(response);
   const container = node("div");
   for (const [index, language] of ["zh", "en"].entries()) {
-    const block = inquiryText(parts[index]);
+    const block = inquiryText("", "answer", parts[index]);
     block.dataset.contentLanguage = language;
     block.lang = language === "en" ? "en" : "zh-Hans";
     block.hidden = studyLocale !== language;
@@ -518,7 +568,7 @@ async function openQuiz(id, title, initial, back, {omitExplanation = false, coun
   let data = initial || await api("quiz/state", {id});
   if (!data.items.length) data = await api("quiz/prepare", {id, ...(count === 1 && {count}), ...(scenario && {scenario}),
     ...(omitExplanation && {omit_explanation: true})});
-  if (state.sessionKey) sessionStorage.setItem(state.sessionKey + ":quiz", id);
+  if (state.sessionKey) tabStorage.setItem(state.sessionKey + ":quiz", id);
   rememberActivity({type: "quiz", id, title});
   let retest = Boolean(data.retest);
   const activeItems = () => retest ? data.retest.items : data.items;
@@ -628,7 +678,7 @@ async function openQuiz(id, title, initial, back, {omitExplanation = false, coun
       panel.append(records);
     }
     actions(panel, button(back ? "返回记录" : "返回首页", () => {
-      if (state.sessionKey) sessionStorage.removeItem(state.sessionKey + ":quiz");
+      if (state.sessionKey) tabStorage.removeItem(state.sessionKey + ":quiz");
       return back ? back() : showHome();
     }));
     if (focus) {

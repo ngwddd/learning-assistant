@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager
 import os
+from hashlib import sha256
 from time import monotonic, sleep
 
 from errors import ToolError
@@ -44,3 +45,16 @@ def workspace_lock(path, *, timeout=5, model=False):
             yield
         finally:
             _release(stream)
+
+
+@contextmanager
+def workspace_lifecycle(workspace, *, maintenance=False):
+    signature = sha256(os.fsencode(os.path.normcase(str(workspace)))).hexdigest()[:32]
+    lock = workspace.parent / (".study-lifecycle-" + signature)
+    if lock.resolve() != lock:
+        raise ToolError("E_STORAGE", "工作区维护锁无效")
+    with workspace_lock(lock, timeout=10):
+        tombstone = lock.with_suffix(".erased")
+        if not maintenance and (tombstone.exists() or tombstone.is_symlink()):
+            raise ToolError("E_STORAGE", "此工作区已停止使用")
+        yield tombstone

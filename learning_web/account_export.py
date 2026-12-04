@@ -70,7 +70,7 @@ def collect(workspace, read_identity, assert_active):
                 main.execute("BEGIN")
                 tpl.execute("BEGIN")
                 if main.execute("SELECT 1 FROM exam_paper WHERE status='active' LIMIT 1").fetchone():
-                    raise AuthError(409, "E_CONFLICT", "Finish the active exam to export learning data")
+                    raise AuthError(409, "E_EXPORT_ACTIVE_EXAM", "Finish the active exam to export learning data")
                 records = {"identity": account, "study": _tables(main, _STUDY, charge),
                            "templates": _tables(tpl, _TEMPLATES, charge)}
         manifest = {section: sha256(_canonical(value)).hexdigest() for section, value in records.items()}

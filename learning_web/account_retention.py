@@ -1,6 +1,7 @@
 """Operator-controlled erasure and replay from an external deletion ledger."""
 
 from contextlib import ExitStack
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -10,13 +11,15 @@ from tempfile import TemporaryDirectory
 from time import time
 from uuid import uuid4
 
-from storage.workspace_lock import workspace_lock
+from storage.workspace_lock import workspace_lifecycle, workspace_lock
 from .auth_service import username_key
 
 
 RETENTION_SECONDS = 7 * 86400
 _ID = re.compile(r"[0-9a-f]{32}\Z")
 _MARKER = ".learning-assistant-deletion-ledger"
+_HEAD = "deletion-head.json"
+_LIMIT = 16 * 1024**2
 _DEPENDENTS = ("auth_sessions", "auth_activation", "user_profile", "data_requests",
                "legacy_imports", "workspace_bindings", "auth_events")
 
@@ -29,11 +32,15 @@ def _ledger_directory(location, *protected_roots):
     return directory
 
 
-def initialize_ledger(location, *protected_roots):
+def initialize_ledger(location, *protected_roots, checkpoint):
     directory = _ledger_directory(location, *protected_roots)
-    if any(directory.iterdir()):
-        raise ValueError("Initialize the deletion ledger in an empty directory")
-    return _publish(directory, _MARKER, uuid4().hex)
+    trust = _ledger_directory(checkpoint, directory, *protected_roots)
+    with ledger_guard(directory), ledger_guard(trust):
+        if {path.name for path in directory.iterdir()} != {".recovery.lock"} or (trust / _HEAD).exists():
+            raise ValueError("Initialize the deletion ledger and trust root in new directories")
+        ledger_id = _publish(directory, _MARKER, uuid4().hex)
+        seal_ledger(directory, trust, ledger_id, {})
+        return ledger_id
 
 
 def _publish(directory, name, value):
@@ -55,26 +62,50 @@ def _publish(directory, name, value):
     return value
 
 
-def _record(path):
-    if path.is_symlink() or not path.is_file() or path.stat().st_size > 1024:
+def _record(path, limit=1024):
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > limit:
         raise ValueError("Invalid deletion ledger record")
     return path.read_text(encoding="ascii").strip()
 
 
-def ledger_entries(location, ledger_id, *protected_roots):
+def seal_ledger(directory, trust, ledger_id, entries):
+    body = json.dumps({"format": 1, "ledger_id": ledger_id, "sequence": len(entries),
+                       "entries": entries}, sort_keys=True, separators=(",", ":"))
+    if len(body) >= _LIMIT:
+        raise ValueError("Deletion ledger is full")
+    digest = sha256(body.encode("ascii")).hexdigest()
+    # Publish an immutable generation before advancing the independently stored head.
+    # A crash before the head update leaves the previous committed state readable.
+    _publish(directory, digest + ".json", body)
+    _publish(trust, _HEAD, json.dumps({"ledger_id": ledger_id, "sequence": len(entries), "sha256": digest}))
+
+
+def ledger_entries(location, ledger_id, *protected_roots, checkpoint):
     directory = _ledger_directory(location, *protected_roots)
+    trust = _ledger_directory(checkpoint, directory, *protected_roots)
     if not _ID.fullmatch(ledger_id) or _record(directory / _MARKER) != ledger_id:
         raise ValueError("The supplied deletion ledger ID does not match")
-    entries = {}
-    for path in directory.glob("*.json"):
-        if len(entries) >= 100_000 or not _ID.fullmatch(path.stem):
-            raise ValueError("Invalid or oversized deletion ledger")
-        data = json.loads(_record(path))
-        if (not isinstance(data, dict) or data.keys() != {"request_id", "erased_at"} or
-                not isinstance(data["request_id"], str) or not _ID.fullmatch(data["request_id"]) or
-                type(data["erased_at"]) is not int or data["erased_at"] <= 0):
+    if any(_ID.fullmatch(path.stem) for path in directory.glob("*.json")):
+        raise ValueError("Legacy deletion entries require a verified migration before recovery")
+    head = json.loads(_record(trust / _HEAD))
+    if (not isinstance(head, dict) or head.get("ledger_id") != ledger_id or
+            not isinstance(head.get("sha256"), str) or not re.fullmatch(r"[0-9a-f]{64}", head["sha256"]) or
+            type(head.get("sequence")) is not int or head["sequence"] < 0):
+        raise ValueError("Invalid independent deletion checkpoint")
+    body = _record(directory / (head["sha256"] + ".json"), _LIMIT)
+    if sha256(body.encode("ascii")).hexdigest() != head["sha256"]:
+        raise ValueError("Deletion generation does not match the independent checkpoint")
+    data = json.loads(body)
+    if (not isinstance(data, dict) or data.get("format") != 1 or data.get("ledger_id") != ledger_id or
+            data.get("sequence") != head["sequence"] or not isinstance(data.get("entries"), dict) or
+            len(data["entries"]) != head["sequence"]):
+        raise ValueError("Invalid deletion generation")
+    entries = data["entries"]
+    for ident, record in entries.items():
+        if (not _ID.fullmatch(ident) or not isinstance(record, dict) or record.keys() != {"request_id", "erased_at"} or
+                not isinstance(record["request_id"], str) or not _ID.fullmatch(record["request_id"]) or
+                type(record["erased_at"]) is not int or record["erased_at"] <= 0):
             raise ValueError("Invalid deletion ledger entry")
-        entries[path.stem] = data
     return directory, entries
 
 
@@ -95,17 +126,19 @@ def forget_identity(db, ident):
     candidates = (key, "!change:" + key, "!activate:" + key, "!privacy:" + key)
     db.execute("DELETE FROM auth_throttle WHERE key IN (?,?,?,?)", candidates)
     db.execute("DELETE FROM auth_settings WHERE key=?", ("deletion_hold:" + ident,))
+    db.execute("DELETE FROM auth_settings WHERE key=?", ("erasure_pending:" + ident,))
     db.execute("DELETE FROM users WHERE id=?", (ident,))
 
 
-def purge_approved(store, registry, username, request_id, location, ledger_id):
+def purge_approved(store, registry, username, request_id, location, ledger_id, *, checkpoint):
     """Purge only a frozen request past its retention window, and allow interruption recovery."""
     if not _ID.fullmatch(request_id):
         raise ValueError("Invalid deletion request ID")
     root = _ledger_directory(location, registry.root, store.path.parent)
-    with ledger_guard(root), \
+    trust = _ledger_directory(checkpoint, root, registry.root, store.path.parent)
+    with ledger_guard(root), ledger_guard(trust), \
             workspace_lock(store.path.parent / ".auth-init.lock", timeout=10):
-        directory, entries = ledger_entries(location, ledger_id, registry.root, store.path.parent)
+        directory, entries = ledger_entries(location, ledger_id, registry.root, store.path.parent, checkpoint=trust)
         with store.connect() as db:
             account = db.execute(
                 "SELECT u.id,u.status,u.updated_at,b.workspace_key,d.request_id,h.value AS hold "
@@ -140,11 +173,18 @@ def purge_approved(store, registry, username, request_id, location, ledger_id):
                     raise ValueError("Deletion cannot use linked workspace locks")
                 model_lock.parent.mkdir(mode=0o700, exist_ok=True)
                 locks.enter_context(workspace_lock(model_lock, timeout=10))
-                locks.enter_context(workspace_lock(storage_lock, timeout=10))
-                if not marker:
-                    _publish(directory, ident + ".json",
-                             json.dumps({"request_id": request_id, "erased_at": now}, sort_keys=True))
-            source.rename(isolated)
+                with workspace_lifecycle(source, maintenance=True) as tombstone, workspace_lock(storage_lock, timeout=10):
+                    if not marker:
+                        entries[ident] = {"request_id": request_id, "erased_at": now}
+                        seal_ledger(directory, trust, ledger_id, entries)
+                    with store.connect(write=True) as db:
+                        db.execute("INSERT OR REPLACE INTO auth_settings VALUES (?,?)", ("erasure_pending:" + ident, request_id))
+                    if tombstone.is_symlink():
+                        raise ValueError("Invalid workspace deletion marker")
+                    tombstone.touch(mode=0o600, exist_ok=True)
+            # The persistent marker blocks Store and backup opens once the inner Windows handles close.
+            with workspace_lifecycle(source, maintenance=True):
+                source.rename(isolated)
         elif not marker:
             raise ValueError("Workspace missing before deletion was recorded")
         if isolated.exists():

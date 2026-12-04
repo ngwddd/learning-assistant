@@ -20,19 +20,32 @@ ENCODED_LIMIT = 4 * ((FILE_LIMIT + 2) // 3)
 EXCERPT_LIMIT = 3000
 _WORD = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 _MATH = "{http://schemas.openxmlformats.org/officeDocument/2006/math}"
+_MC = "{http://schemas.openxmlformats.org/markup-compatibility/2006}"
 _WORD_SPACING = {"br": "\n", "cr": "\n", "tab": "\t", "noBreakHyphen": "\u2011"}
 _SUPER = str.maketrans("0123456789+-()", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁽⁾")
 _SUB = str.maketrans("0123456789+-()", "₀₁₂₃₄₅₆₇₈₉₊₋₍₎")
 
 
 def _word_paragraph(paragraph, warnings):
-    return "".join(_word_run(child, warnings) for child in paragraph)
+    content = "".join(_word_run(child, warnings) for child in paragraph)
+    if paragraph.find(_WORD + "pPr/" + _WORD + "numPr") is not None:
+        warnings.add("word_numbering")
+        return "〔Word 自动编号〕 " + content
+    return content
+
+
+def _word_branch(element):
+    fallback = element.find(_MC + "Fallback")
+    return fallback if fallback is not None else element.find(_MC + "Choice")
 
 
 def _word_run(element, warnings, depth=0):
     if depth > 48:
         raise ValueError("Word document nesting exceeds extraction limit")
     name = element.tag.split("}", 1)[-1]
+    if element.tag == _MC + "AlternateContent":
+        branch = _word_branch(element)
+        return _word_run(branch, warnings, depth + 1) if branch is not None else ""
     if element.tag in (_WORD + "t", _MATH + "t"):
         return element.text or ""
     if element.tag == _WORD + name and name in _WORD_SPACING:
@@ -43,6 +56,14 @@ def _word_run(element, warnings, depth=0):
         warnings.add("word_notes_omitted")
         return "〔注释见 Word 原件〕"
     if element.tag == _WORD + "r":
+        properties = element.find(_WORD + "rPr")
+        if properties is not None:
+            strike = properties.find(_WORD + "strike")
+            if strike is None:
+                strike = properties.find(_WORD + "dstrike")
+            if strike is not None and strike.get(_WORD + "val") not in ("0", "false", "off"):
+                value = "".join(_word_run(child, warnings, depth + 1) for child in element if child is not properties)
+                return "〔划掉：" + value + "〕" if value else ""
         vertical = element.find(_WORD + "rPr/" + _WORD + "vertAlign")
         if vertical is not None:
             style = vertical.get(_WORD + "val")
@@ -68,18 +89,19 @@ def _word_run(element, warnings, depth=0):
     return "".join(_word_run(child, warnings, depth + 1) for child in element)
 
 
-def _word_rows(table, warnings):
+def _word_rows(table, cell_content, prefix="表格第 "):
     merged = {}
     for index, row in enumerate(table.findall(_WORD + "tr"), 1):
-        cells, nested = [], []
+        before = row.find(_WORD + "trPr/" + _WORD + "gridBefore")
+        blanks = min(200, max(0, int(before.get(_WORD + "val", "0")))) if before is not None else 0
+        cells = ["（空）"] * blanks
         next_merged = {}
         for cell in row.findall(_WORD + "tc"):
-            content = " / ".join(_word_paragraph(p, warnings) for p in cell.findall(_WORD + "p"))
-            content = content.strip().replace("|", "\\|").replace("\n", " / ") or "（空）"
+            column = len(cells)
+            pieces = list(cell_content(cell, index, column + 1))
+            content = " / ".join(pieces).strip().replace("|", "\\|").replace("\n", " / ") or "（空）"
             span = cell.find(_WORD + "tcPr/" + _WORD + "gridSpan")
             width = 1 if span is None else max(1, min(200, int(span.get(_WORD + "val", "1"))))
-            column = len(cells)
-            nested.extend((column + 1, child) for child in cell.findall(_WORD + "tbl"))
             vertical = cell.find(_WORD + "tcPr/" + _WORD + "vMerge")
             if vertical is not None:
                 if vertical.get(_WORD + "val") == "restart":
@@ -91,28 +113,40 @@ def _word_rows(table, warnings):
                     content = "（纵向合并）"
             cells.extend([content, *(["（合并）"] * (width - 1))])
         merged = next_merged
-        yield "表格第 " + str(index) + " 行 | " + " | ".join(cells)
-        for column, child in nested:
-            yield from _word_nested_rows(child, warnings, index, column)
+        yield prefix + str(index) + " 行 | " + " | ".join(cells)
 
 
-def _word_nested_rows(table, warnings, row, column):
-    # Report nested table structure without recursing into unbounded table trees.
-    yield f"  子表（第 {row} 行，第 {column} 列）"
-    for index, item in enumerate(table.findall(_WORD + "tr"), 1):
-        cells = []
-        for cell in item.findall(_WORD + "tc"):
-            if cell.find(_WORD + "tbl") is not None:
+def _word_blocks(parent, warnings, table_depth=0, *, row=0, column=0, wrapper_depth=0):
+    if wrapper_depth > 48:
+        raise ValueError("Word block nesting exceeds extraction limit")
+    for element in parent:
+        if element.tag == _WORD + "p":
+            yield _word_paragraph(element, warnings)
+        elif element.tag == _WORD + "tbl":
+            if table_depth >= 2:
                 warnings.add("word_table_partial")
-            content = " / ".join(_word_paragraph(p, warnings).strip().replace("|", "\\|")
-                                 for p in cell.findall(_WORD + "p"))
-            cells.append(content or "（空）")
-        yield f"    {index} | " + " | ".join(cells)
+                yield "〔更深的子表请查看 Word 原件〕"
+            else:
+                if table_depth:
+                    yield f"子表（第 {row} 行，第 {column} 列）"
+                yield from _word_rows(
+                    element, lambda cell, r, c: _word_blocks(cell, warnings, table_depth + 1, row=r, column=c),
+                    "子表第 " if table_depth else "表格第 ")
+        elif element.tag == _MATH + "oMathPara":
+            yield _word_run(element, warnings)
+        elif element.tag in (_WORD + "sdt", _WORD + "sdtContent", _WORD + "moveTo", _WORD + "ins",
+                             _WORD + "customXml", _MC + "AlternateContent"):
+            branch = _word_branch(element) if element.tag == _MC + "AlternateContent" else element
+            if branch is not None:
+                yield from _word_blocks(branch, warnings, table_depth, row=row, column=column,
+                                        wrapper_depth=wrapper_depth + 1)
 
 
 def _word_text(data):
     with ZipFile(BytesIO(data)) as book, book.open("word/document.xml") as document:
         raw = document.read(2 * FILE_LIMIT + 1)
+        headers_present = any(name.startswith(("word/header", "word/footer")) and name.endswith(".xml")
+                              for name in book.namelist())
     if len(raw) > 2 * FILE_LIMIT:
         raise ValueError
     xml = raw.decode("utf-8-sig")
@@ -122,17 +156,8 @@ def _word_text(data):
     body = root.find(_WORD + "body")
     if body is None:
         body = root
-    lines, warnings = [], set()
-    for element in body:
-        if element.tag in (_WORD + "moveFrom", _WORD + "del"):
-            continue
-        if element.tag == _WORD + "tbl":
-            lines.extend(_word_rows(element, warnings))
-        elif element.tag == _MATH + "oMathPara":
-            lines.append(_word_run(element, warnings))
-        else:
-            lines.extend(_word_paragraph(p, warnings)
-                         for p in ([element] if element.tag == _WORD + "p" else element.iter(_WORD + "p")))
+    warnings = {"word_header_footer"} if headers_present else set()
+    lines = list(_word_blocks(body, warnings))
     return "\n".join(lines), sorted(warnings)
 
 
@@ -203,6 +228,8 @@ def extract(args):
     except (ValueError, KeyError, RuntimeError, BadZipFile, Base64Error, ElementTree.ParseError) as error:
         raise ToolError("E_SCHEMA", "文件无法读取，请检查格式、编码或密码保护") from error
     text = text.strip()
+    if not text and suffix == ".pdf":
+        raise ToolError("E_SCHEMA", "PDF 前 12 页未检出可选文本。若正文在后续页，请拆分后上传；若是扫描件，请先 OCR")
     if not text or "\0" in text:
         raise ToolError("E_SCHEMA", "未提取到文字。扫描件请先进行 OCR")
     return {"content": text[:EXCERPT_LIMIT], "truncated": len(text) > EXCERPT_LIMIT,

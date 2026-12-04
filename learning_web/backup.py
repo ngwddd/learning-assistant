@@ -1,7 +1,7 @@
 """Create a single workspace archive with consistent SQLite snapshots."""
 
 import argparse
-from contextlib import closing, nullcontext
+from contextlib import closing, ExitStack
 from datetime import datetime, timezone
 import gzip
 from hashlib import sha256
@@ -19,7 +19,7 @@ from uuid import uuid4
 
 from project_version import SERVER_VERSION
 from storage.backups import validate_workspace_snapshot
-from storage.workspace_lock import workspace_lock
+from storage.workspace_lock import workspace_lifecycle, workspace_lock
 
 
 DATABASES = ("study.db", "templates.db")
@@ -113,7 +113,10 @@ def backup(workspace, destination, *, locked=False):
     archive_name = f"{workspace.name}-{date}-{uuid4().hex}.tar.gz"
     with TemporaryDirectory(dir=destination) as temp:
         temp = Path(temp)
-        with nullcontext() if locked else workspace_lock(workspace / "data" / ".mcp.lock"):
+        with ExitStack() as locks:
+            if not locked:
+                locks.enter_context(workspace_lifecycle(workspace))
+                locks.enter_context(workspace_lock(workspace / "data" / ".mcp.lock"))
             for name in DATABASES:
                 source = workspace / "data" / name
                 with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as db:

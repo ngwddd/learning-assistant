@@ -1,6 +1,7 @@
 """HTTP contracts for the workspace knowledge network and capability profile."""
 
 from learning_core import knowledge
+from teaching_policy import corrected_inquiry
 from . import review_ui
 
 from learning_contracts.library import ROUTES, READ_ONLY
@@ -12,7 +13,8 @@ def execute(store, route, args):
     if route == "network/open":
         ident = args["id"]
         result = knowledge.open_note(store.main, ident)
-        cached = review_ui.translation(store.main, ident)
+        note = result["note"]
+        cached = corrected_inquiry(note["question"], note["answer"]) or review_ui.translation(store.main, ident)
         if cached:
             result["localized_answer"] = cached
         return result
@@ -42,7 +44,10 @@ def execute(store, route, args):
     if route == "network/list":
         return knowledge.list_notes(store.main, args)
     if route == "network/detail":
-        return knowledge.detail(store.main, args["id"])
+        result = knowledge.detail(store.main, args["id"])
+        note = result["note"]
+        note["answer"] = corrected_inquiry(note["question"], note["answer"]) or note["answer"]
+        return result
     if route == "network/course":
         return knowledge.to_course(store, args)
     if route == "network/archive":

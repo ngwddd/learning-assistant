@@ -5,7 +5,7 @@ const draftLifetime = 30 * 60_000;
 function createDraftCache(storage, canPersist, {clock = Date.now, legacyHome = false, confirmPersistence} = {}) {
   const tabDrafts = new Map();
   const sensitiveKey = key => key.startsWith("study-web:") &&
-    /:(?:answer:|practice:|material-edit:|followup:|recall:answer$|course:content$|home$)/.test(key);
+    /:(?:answer:|practice:|material-edit:|followup:|exam-draft:|recall:answer$|course:content$|home$)/.test(key);
 
   function remove(key) {
     try { storage.removeItem(key); } catch { /* Storage can be disabled for this tab. */ }
@@ -44,7 +44,7 @@ function createDraftCache(storage, canPersist, {clock = Date.now, legacyHome = f
   function write(key, value, {persistentValue = value} = {}) {
     if (!key) return false;
     tabDrafts.delete(key);
-    remove(key);
+    if (value == null || persistentValue == null || !canPersist()) remove(key);
     if (value == null) return false;
     const entry = {value, expires: confirmPersistence && !canPersist() ? Infinity : clock() + draftLifetime};
     tabDrafts.set(key, entry);
@@ -52,8 +52,7 @@ function createDraftCache(storage, canPersist, {clock = Date.now, legacyHome = f
       const save = () => {
         if (tabDrafts.get(key) === entry && entry.expires > clock() && canPersist()) {
           try {
-            storage.setItem(key, JSON.stringify({value: persistentValue, expires: entry.expires}));
-            return true;
+            return storage.setItem(key, JSON.stringify({value: persistentValue, expires: entry.expires})) !== false;
           } catch { return false; }
         }
         return false;
@@ -71,7 +70,7 @@ function createDraftCache(storage, canPersist, {clock = Date.now, legacyHome = f
       if (!persistedOnly && (all || entry.expires <= now)) tabDrafts.delete(key);
     }
     let keys;
-    try { keys = Object.keys(storage); } catch { return; }
+    try { keys = storage.keys ? storage.keys() : Object.keys(storage); } catch { return; }
     for (const key of keys) {
       const recallPosition = key.startsWith("study-web:") && key.endsWith(":recall");
       if (!sensitiveKey(key) && !recallPosition) continue;

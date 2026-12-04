@@ -17,7 +17,7 @@ AUTH_FIELDS = {
     "/v1/auth/logout-all": {"current_password"},
     "/v1/auth/password/change": {"current_password", "new_password"},
 }
-PUBLIC_ASSETS = {"/login.css", "/login.js", "/app.css", "/account-ui.js"}
+PUBLIC_ASSETS = {"/login.css", "/login.js", "/app.css", "/account-ui.js", "/browser-storage.js"}
 PUBLIC_PAGES = {"/", "/login"}
 
 

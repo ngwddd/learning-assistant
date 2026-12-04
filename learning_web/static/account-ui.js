@@ -60,9 +60,16 @@ async function identityRequest(path, data) {
     leaveAccount(true);
     throw new DOMException("Session expired", "AbortError");
   }
-  if (!response.ok) throw new Error(translate(value.code === "E_TIMEZONE" ? "请输入有效的时区，例如 Asia/Kuala_Lumpur。" :
-    value.code === "E_EXPORT_LIMIT" ? "资料超过在线导出上限，请联系维护者。" :
-    response.status === 409 ? "设置已更新，请重新打开" : "无法完成账号操作"));
+  const messages = {E_TIMEZONE: "请输入有效的时区，例如 Asia/Kuala_Lumpur。",
+    E_EXPORT_LIMIT: "资料超过在线导出上限，请联系维护者。",
+    E_EXPORT_ACTIVE_EXAM: "请先交卷或结束当前测评，再导出资料。",
+    E_CONFLICT: "设置已更新，请重新打开", E_RATE_LIMIT: "操作频繁，请按提示稍后再试。",
+    E_BUSY: "账号服务暂时繁忙，请稍后再试。"};
+  if (!response.ok) {
+    const retry = Number(response.headers.get("Retry-After") || 0);
+    const message = translate(messages[value.code] || "无法完成账号操作");
+    throw new Error(retry > 0 ? message + " (" + retry + " s)" : message);
+  }
   return value;
 }
 
@@ -104,7 +111,7 @@ async function privacyCenter() {
     }
     if (updated.locale !== profile.locale || locale.value !== (profile.revision ? profile.locale : studyLocale)) {
       studyLocale = updated.locale;
-      localStorage.setItem("study-locale", studyLocale);
+      deviceStorage.setItem("study-locale", studyLocale);
       applyStudyLanguage();
     }
     return privacyCenter();
@@ -136,9 +143,10 @@ async function privacyCenter() {
     const text = JSON.stringify(data, null, 2);
     if (downloadUrl) URL.revokeObjectURL(downloadUrl);
     const url = downloadUrl = URL.createObjectURL(new Blob([text], {type: "application/json"}));
-    const download = node("a", "下载账号资料");
+    const full = route === "privacy/export-full";
+    const download = node("a", full ? "下载结构化学习记录" : "下载账号资料快照");
     download.href = url;
-    download.download = "learning-assistant-data.json";
+    download.download = full ? "learning-assistant-structured.json" : "learning-assistant-quick-snapshot.json";
     state.view.signal.addEventListener("abort", () => URL.revokeObjectURL(url), {once: true});
     output.replaceChildren(download);
   }

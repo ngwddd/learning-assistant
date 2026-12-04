@@ -36,11 +36,11 @@ function drawDiff(block, draft, sid, storage) {
     " 分钟（" + (delta > 0 ? "+" : "") + delta + "）", "line-note"));
   actions(box, button("应用新版本", async () => {
     await api("plans/apply_replan", {draft_id: draft.draft_id});
-    sessionStorage.removeItem(storage);
+    tabStorage.removeItem(storage);
     await openCourse(sid);
   }, true), button("取消调节", async () => {
     await api("plans/cancel_replan", {draft_id: draft.draft_id});
-    sessionStorage.removeItem(storage);
+    tabStorage.removeItem(storage);
     box.remove();
   }));
   block.append(box);
@@ -89,9 +89,9 @@ function adjustment(bands, sid, pending, storage) {
       block.append(cancel);
       try {
         const job = {session_id: sid, after_band: anchor.value, band_codes: selected, instruction: text.value.trim()};
-        sessionStorage.setItem(storage, JSON.stringify({job}));
+        tabStorage.setItem(storage, JSON.stringify({job}));
         const draft = await api("plans/replan", job, request.signal);
-        sessionStorage.setItem(storage, JSON.stringify({draft, job}));
+        tabStorage.setItem(storage, JSON.stringify({draft, job}));
         drawDiff(block, draft, sid, storage);
       } finally {
         cancel.remove();
@@ -114,7 +114,7 @@ function adjustment(bands, sid, pending, storage) {
       }));
       if (record.status === "archived") item.append(button("预览恢复", async () => {
         const draft = await api("plans/restore_preview", {session_id: sid, version: record.version});
-        sessionStorage.setItem(storage, JSON.stringify({draft}));
+        tabStorage.setItem(storage, JSON.stringify({draft}));
         drawDiff(block, draft, sid, storage);
       }));
       list.append(item);
@@ -125,10 +125,10 @@ function adjustment(bands, sid, pending, storage) {
   else if (pending?.job && !pending.draft) {
     actions(block, button("继续上次调节", async () => {
       const draft = await api("plans/replan", pending.job);
-      sessionStorage.setItem(storage, JSON.stringify({...pending, draft}));
+      tabStorage.setItem(storage, JSON.stringify({...pending, draft}));
       await openCourse(sid);
     }), button("放弃调节", async () => {
-      sessionStorage.removeItem(storage);
+      tabStorage.removeItem(storage);
       await openCourse(sid);
     }));
   }

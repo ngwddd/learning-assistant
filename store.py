@@ -1,5 +1,6 @@
 """SQLite connection lifecycle and stable Store facade."""
 
+from contextlib import contextmanager
 import os
 from pathlib import Path
 
@@ -14,7 +15,7 @@ from storage.evidence import EvidenceRecords
 from storage.templates import TemplateRecords
 from storage.backups import BackupRecords
 from storage.lessons import LessonRecords
-from storage.workspace_lock import workspace_lock
+from storage.workspace_lock import workspace_lifecycle, workspace_lock
 from storage.security_gateway import connect, query_deadline, restrict
 
 
@@ -46,24 +47,28 @@ class Store(SessionRecords, PlanRecords, PracticeRecords, AssessmentRecords, Evi
             self.input_roots.update({requested: canonical, canonical: canonical})
         self.data_dir = self.root / "data"
         self.backup_dir = self.data_dir / "backups"
-        if not prepared_only:
-            self.data_dir.mkdir(parents=True, exist_ok=True)
-            self.backup_dir.mkdir(parents=True, exist_ok=True)
         self.main_path = self.data_dir / "study.db"
         self.tpl_path = self.data_dir / "templates.db"
         self.input_exclusions = (self.backup_dir, self.main_path, self.tpl_path, self.data_dir / "web",
                                  *(self.data_dir / (name + suffix)
                                    for name in ("study.db", "templates.db")
                                    for suffix in ("-wal", "-shm", "-journal")))
-        with self.operation():
-            try:
-                self.open()
-            except BaseException:
-                self.close()
-                raise
+        self.root.parent.mkdir(parents=True, exist_ok=True)
+        with workspace_lifecycle(self.root):
+            if not prepared_only:
+                self.data_dir.mkdir(parents=True, exist_ok=True)
+                self.backup_dir.mkdir(parents=True, exist_ok=True)
+            with workspace_lock(self.data_dir / ".mcp.lock"):
+                try:
+                    self.open()
+                except BaseException:
+                    self.close()
+                    raise
 
+    @contextmanager
     def operation(self):
-        return workspace_lock(self.data_dir / ".mcp.lock")
+        with workspace_lifecycle(self.root), workspace_lock(self.data_dir / ".mcp.lock"):
+            yield
 
     def local_input(self, value):
         return input_path(value, self.input_roots, self.input_exclusions)

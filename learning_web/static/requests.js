@@ -21,6 +21,7 @@ readOnlyRoutes.add("learning/feedback");
 readOnlyRoutes.add("exam/history");
 readOnlyRoutes.add("quiz/history");
 readOnlyRoutes.add("quiz/rounds");
+readOnlyRoutes.add("memory/preview_import");
 
 async function workspaceNamespace(token) {
   if (token.startsWith("account:")) return "study-web:" + token;
@@ -33,12 +34,13 @@ async function requestKey(path, data, token, logicalId) {
   const scope = await workspaceNamespace(token);
   const fingerprint = await requestHash([path, data]);
   const cacheKey = scope + ":request:" + fingerprint;
-  let key = sessionStorage.getItem(cacheKey);
+  const storage = typeof tabStorage === "undefined" ? globalThis.sessionStorage : tabStorage;
+  let key = storage.getItem(cacheKey);
   if (!key) {
     key = crypto.randomUUID();
-    sessionStorage.setItem(cacheKey, key);
+    storage.setItem(cacheKey, key);
   }
-  return {key, completed() { sessionStorage.removeItem(cacheKey); }};
+  return {key, completed() { storage.removeItem(cacheKey); }};
 }
 
 function uncertainResponse(status, code) {

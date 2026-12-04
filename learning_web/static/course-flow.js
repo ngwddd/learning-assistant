@@ -45,7 +45,7 @@ async function courseSettings(course) {
   const storage = await workspaceKey("replan:" + sid);
   const replan = node("details");
   replan.append(node("summary", "调整后续路径"),
-    adjustment(data.path.spec.bands, sid, JSON.parse(sessionStorage.getItem(storage) || "null"), storage));
+    adjustment(data.path.spec.bands, sid, tabStorage.json(storage), storage));
   result.append(replan);
   const methods = node("details");
   methods.append(node("summary", "学习方法与资料"));
@@ -62,8 +62,8 @@ async function courseSettings(course) {
 async function openCourse(sid, focusReview, stage) {
   state.session = sid;
   if (state.sessionKey) {
-    sessionStorage.setItem(state.sessionKey, sid);
-    sessionStorage.removeItem(state.sessionKey + ":quiz");
+    tabStorage.setItem(state.sessionKey, sid);
+    tabStorage.removeItem(state.sessionKey + ":quiz");
   }
   const data = await api("learning/state", {session_id: sid});
   rememberActivity({type: "course", id: sid});

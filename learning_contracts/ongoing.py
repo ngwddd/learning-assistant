@@ -5,12 +5,14 @@ from .vocabulary import KINDS
 ID = {"type": "string", "minLength": 1, "maxLength": 128}
 TEXT = {"type": "string", "minLength": 1, "maxLength": 4000, "pattern": r"\S"}
 OFFSET = {"type": "integer", "minimum": -840, "maximum": 840}
+DAY_ZONE = {"timezone_offset": OFFSET, "timezone": {"type": "string", "maxLength": 80, "minLength": 1}}
 MINS = {"type": "integer", "minimum": 1, "maximum": 1440}
 ANCHOR = {"session_id": ID, "node_code": ID}
 
 CARD_FIELDS = {"front": TEXT, "back": TEXT, "kind": {"enum": sorted(KINDS)},
                "tag": {"type": "string", "maxLength": 80}, "hint": {"type": "string", "maxLength": 400}}
 CARD = {"type": "object", "properties": CARD_FIELDS, "required": ["front", "back"], "additionalProperties": False}
+CARDS = {"type": "array", "minItems": 1, "maxItems": 200, "items": CARD}
 TASK_FIELDS = {"title": TEXT, "due_at": ID, "minutes": MINS, "recovery": TEXT}
 TASKS = {"type": "array", "minItems": 1, "maxItems": 90, "items":
          {"type": "object", "properties": TASK_FIELDS, "required": list(TASK_FIELDS), "additionalProperties": False}}
@@ -19,8 +21,9 @@ ROUTES = {
                         "count": {"type": "integer", "minimum": 1, "maximum": 50}}, ["material", "count"]),
     "memory/from_lesson": (ANCHOR, list(ANCHOR)),
     "memory/import": ({**ANCHOR, "knowledge_id": ID, "material_id": ID,
-                       "material_revision": {"type": "integer", "minimum": 1}, "title": ID, "material_label": ID, "cards":
-                       {"type": "array", "minItems": 1, "maxItems": 200, "items": CARD}}, ["title", "cards"]),
+                       "material_revision": {"type": "integer", "minimum": 1}, "title": ID, "material_label": ID,
+                       "cards": CARDS}, ["title", "cards"]),
+    "memory/preview_import": ({"cards": CARDS}, ["cards"]),
     "memory/items": ({"batch": ID}, []),
     "memory/change": ({"id": ID, "action": {"enum": ["edit", "pause", "resume", "archive", "restore", "promote", "merge", "defer"]},
                        **CARD_FIELDS, "until": ID, "other_id": ID}, ["id", "action"]),
@@ -50,12 +53,12 @@ ROUTES = {
     "practice/review": ({"cycle_id": ID, "feedback": TEXT}, ["cycle_id", "feedback"]),
     "practice/adjust": ({"cycle_id": ID, "goal": TEXT, "tasks": TASKS, "replace":
                          {"type": "array", "maxItems": 90, "items": ID}}, ["cycle_id", "goal", "tasks"]),
-    "agenda/today": ({"timezone_offset": OFFSET}, []),
+    "agenda/today": (DAY_ZONE, []),
     "agenda/preferences": ({"minutes": MINS, "new_cards": {"type": "integer", "minimum": 0, "maximum": 200}},
                            ["minutes", "new_cards"]),
     "agenda/change": ({"task": {"type": "string", "maxLength": 300}, "action": {"enum": ["skip", "defer", "pause", "resume"]},
-                       "until": ID, "timezone_offset": OFFSET, "priority": {"type": "integer", "minimum": 0, "maximum": 9}},
+                       "until": ID, **DAY_ZONE, "priority": {"type": "integer", "minimum": 0, "maximum": 9}},
                       ["task", "action"]),
 }
-READ_ONLY = {"memory/items", "memory/round", "memory/stats", "practice/list", "agenda/today"}
+READ_ONLY = {"memory/items", "memory/round", "memory/stats", "memory/preview_import", "practice/list", "agenda/today"}
 MODEL = {"memory/extract", "memory/model_review", "practice/suggest"}

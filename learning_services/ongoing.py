@@ -10,6 +10,9 @@ def execute(store, route, args):
     db = store.main
     if route == "memory/from_lesson":
         return retention.import_lesson_cards(store, args["session_id"], args["node_code"])
+    if route == "memory/preview_import":
+        duplicates = retention.card_duplicates(args["cards"])
+        return {"duplicates": duplicates, "effective": len(args["cards"]) - len(duplicates)}
     if route == "memory/import":
         source = retention.source(store, args.get("session_id"), args.get("node_code"), pin_lesson=True)
         source.update(origin="material" if args.get("material_label") else "manual")
@@ -62,7 +65,7 @@ def execute(store, route, args):
     if route == "practice/adjust":
         return cycles.adjust(db, args)
     if route == "agenda/today":
-        return agenda.today(store, args.get("timezone_offset", 0))
+        return agenda.today(store, args.get("timezone_offset", 0), args.get("timezone"))
     if route == "agenda/preferences":
         return agenda.update(db, args)
     return agenda.change(db, args)

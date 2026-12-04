@@ -86,7 +86,7 @@ def verify(tree_ref, version, *, same_schema, portable=False):
                         assert expected_ui <= set(store.table_names(scope))
                         added -= expected_ui
                     exam_versions = ('0.2.7', '0.2.9', '0.3.0', '0.3.2', '0.3.3', '0.3.8', '0.3.9',
-                                     '0.4.0', '0.4.1', '0.4.2', '0.4.3', '0.4.4-rc1.post1', '0.4.4-rc2')
+                                     '0.4.0', '0.4.1', '0.4.2', '0.4.3', '0.4.4-rc1.post1', '0.4.4-rc2', '0.4.4')
                     expected_exam = {'exam_paper'} if scope == 'main' and version not in exam_versions else set()
                     added_v43 = {"learner_material_scope", "quiz_prompt_fingerprint"} - set(tables) if scope == "main" else set()
                     assert added == (set() if same_schema else expected) | expected_exam | added_v43
@@ -141,6 +141,7 @@ with client(dest) as mcp:
 
 
 if __name__ == "__main__":
+    verify("8f48c6725c6bf9908a32767e7741a1bbe31ff867", "0.4.4", same_schema=True, portable=True)
     verify("3d1b3fb49f73b40915e7e8ea50d7181f7faddebf", "0.4.4-rc2", same_schema=True, portable=True)
     verify("v0.4.4-rc1.post1", "0.4.4-rc1.post1", same_schema=True, portable=True)
     verify("v0.4.3", "0.4.3", same_schema=True, portable=True)

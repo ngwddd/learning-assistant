@@ -62,6 +62,7 @@ study-path-http --root ./workspaces
 目标版本的维护命令和正式发布验收见 [V0.4.4 发布准备记录](docs/0.4.4.md)。
 
 See the [V0.4.4 RC2 maintenance and verification notes](docs/0.4.4-rc2.md) and the [RC1 findings register](docs/0.4.4-rc1.md).
+V0.4.5 的首轮整改、恢复操作及验收范围见 [V0.4.5 RC1](docs/0.4.5-rc1.md)。 / See [V0.4.5 RC1](docs/0.4.5-rc1.md) for the first-round fixes and recovery notes.
 See the [V0.4.4 release readiness notes](docs/0.4.4.md) for maintenance commands and stable-release gates.
 
 网页和 MCP 共用学习服务，每个工作区通过 SQLite 保存课程、作答和进度。独立托管可用 Railway 或 Render。 [部署手册](docs/DEPLOYMENT.md) · [代码结构](docs/COUPLING.md)

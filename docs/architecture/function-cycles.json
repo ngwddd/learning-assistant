@@ -1,6 +1,7 @@
 {
   "learning_ai.policy.allowed_output": "Existing recursion over schema properties and array elements.",
   "learning_services.intake._word_run": "Word XML tree traversal with an explicit depth limit of 48.",
+  "learning_services.intake._word_blocks": "Word block wrappers stop at depth 48 and nested tables stop at two levels.",
   "storage.practice.PracticeRecords.study_extension": "Existing self-dispatch, with the transaction lock already held.",
   "validate.validate": "Existing recursion over JSON schema nodes."
 }

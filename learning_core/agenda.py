@@ -1,7 +1,8 @@
 """Consolidated view of due tasks. Source workflows own their completion state."""
 
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta, timezone
 from json import loads
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from learning_core.coach import Coach
 from errors import ToolError
@@ -57,12 +58,22 @@ def _course_tasks(store, cutoff, day):
     return tasks.values()
 
 
-def today(store, offset):
+def day_window(current, offset, zone=None):
+    try:
+        local_tz = ZoneInfo(zone) if zone else timezone(timedelta(minutes=offset))
+    except (ValueError, ZoneInfoNotFoundError) as error:
+        raise ToolError("E_SCHEMA", "请选择有效的时区") from error
+    local = current.astimezone(local_tz)
+    begin = datetime.combine(local.date(), time.min, local_tz).astimezone(timezone.utc)
+    end = datetime.combine(local.date() + timedelta(days=1), time.min, local_tz).astimezone(timezone.utc)
+    return local, begin, end
+
+
+def today(store, offset, zone=None):
     db = store.main
     current = retention.now()
-    local = current + timedelta(minutes=offset)
-    begin = local.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(minutes=offset)
-    until_today = begin + timedelta(days=1, seconds=-1)
+    local, begin, end = day_window(current, offset, zone)
+    until_today = end - timedelta(seconds=1)
     due_items = retention.due(db, current, include_disposition=True)
     estimate = memory.recent_recall_seconds(db)
     memory_minutes = max(1, int(((estimate or 60) + 59) // 60))
@@ -113,7 +124,7 @@ def today(store, offset):
             selected.append(item)
             limit -= item["minutes"]
             new_left -= int(is_new)
-    return {"date": local.date().isoformat(), "timezone_offset": offset, "scheduled": selected,
+    return {"date": local.date().isoformat(), "timezone_offset": int(local.utcoffset().total_seconds() // 60), "scheduled": selected,
             "remaining": remaining, "deferred": deferred, "minutes": prefs["minutes"], "new_cards": prefs["new_cards"],
             "pending_memory_reviews": len(retention.pending_recall(db)),
             "new_memory_introduced": usage["introduced"], "new_memory_budget_scope": "recommendation",
@@ -126,9 +137,8 @@ def change(db, args):
     action = args["action"]
     until = None
     if action == "skip":
-        offset = timedelta(minutes=args.get("timezone_offset", 0))
-        local = retention.now() + offset
-        until = retention.stamp((local + timedelta(days=1)).replace(hour=0, minute=0, second=0) - offset)
+        _, _, end = day_window(retention.now(), args.get("timezone_offset", 0), args.get("timezone"))
+        until = retention.stamp(end)
     if action == "defer":
         date = retention.parse_time(args.get("until"))
         if date <= retention.now():

@@ -7,8 +7,8 @@ from random import SystemRandom
 import unicodedata
 from uuid import uuid4
 
-from storage.memory import (_read, aligned_recall_rows, complete_course_deck, due_candidates, pending_review,
-                            pending_recall, record_course_contact, schedule, supersede)
+from storage.memory import (_read, aligned_recall_rows, complete_course_deck, due_candidates, item_revisions,
+                            pending_review, pending_recall, record_course_contact, schedule, supersede, supersede_open_recall)
 from problem_identity import objective_digest
 from teaching_policy import term_key
 from learning_contracts.vocabulary import KINDS
@@ -67,9 +67,11 @@ def _count(text):
     count = count.translate(str.maketrans("〇两", "零二"))
     if len(count) == 1 and count in digits:
         return digits.index(count)
-    tens = re.fullmatch(r"([一二三四五六七八九]?)十([一二三四五六七八九]?)", count)
-    if tens:
-        return 10 * digits.index(tens[1] or "一") + digits.index(tens[2] or "零")
+    numeral = re.fullmatch(r"(?:([一二三四五六七八九])百)?(?:([一二三四五六七八九]?)十|零)?([一二三四五六七八九])?", count)
+    if numeral and (numeral[1] or "十" in count):
+        return (100 * digits.index(numeral[1] or "零") +
+                (10 * digits.index(numeral[2] or "一") if "十" in count else 0) +
+                digits.index(numeral[3] or "零"))
     return _number(count)
 
 
@@ -79,22 +81,28 @@ def _card_field(value, kind):
     measured = quantity(value)
     if measured is not None:
         return measured
-    # Keep case in unknown quantities so an unsupported unit isn't conflated.
     folded = width_fold(value).strip()
-    return " ".join(folded.split()) if re.match(r"^[+-]?(?:[0-9]|\.[0-9])", folded) else _normalized(value)
+    # Preserve case for short unrecognized unit-like symbols, while normalizing ordinary phrases.
+    unit_like = re.fullmatch(r"[-+]?[0-9]+(?:\.[0-9]+)?\s*[A-Za-zµμΩ]{1,3}", folded)
+    return " ".join(folded.split()) if unit_like else _normalized(value)
+
+
+def card_duplicates(cards):
+    seen = {}
+    duplicates = []
+    for index, card in enumerate(cards, 1):
+        kind = card.get("kind", "front_back")
+        key = (kind, *(_card_field(card[field], kind) for field in ("front", "back")))
+        if key in seen:
+            duplicates.append({"line": index, "same_as": seen[key]})
+        else:
+            seen[key] = index
+    return duplicates
 
 
 def unique_cards(cards):
-    seen = set()
-    result = []
-    for card in cards:
-        kind = card.get("kind", "front_back")
-        front, back = (_card_field(card[key], kind) for key in ("front", "back"))
-        key = (kind, front, back)
-        if key not in seen:
-            seen.add(key)
-            result.append(card)
-    return result
+    repeated = {item["line"] for item in card_duplicates(cards)}
+    return [card for index, card in enumerate(cards, 1) if index not in repeated]
 
 
 def source(store, session, node, *, pin_lesson=False):
@@ -391,6 +399,9 @@ def start(db, ident, direction, mode, timezone_offset):
         introduced = int(timing is None)
     previous = db.execute("SELECT id,assistance,mode FROM recall_event WHERE item_id=? AND revision=? AND direction=? "
                           "AND status='open' ORDER BY rowid LIMIT 1", slug).fetchone()
+    if previous and previous["mode"] != mode:
+        supersede_open_recall(db, previous["id"])
+        previous = None
     if previous:
         event_id = previous["id"]
         mode = previous["mode"]
@@ -400,7 +411,8 @@ def start(db, ident, direction, mode, timezone_offset):
                    "VALUES (?,?,?,?,?,?,?,?,?)", (event_id, *slug, mode, stamp(current), timezone_offset,
                                                   stamp(current), introduced))
     return {"event_id": event_id, "prompt": item["front" if direction == "forward" else "back"],
-            "mode": mode, "assistance": previous["assistance"] if previous else "none"}
+            "mode": mode, "assistance": previous["assistance"] if previous else "none",
+            "card_label": " · ".join(filter(None, (item["title"], item["tag"], item["id"][-6:])))}
 
 
 def require_available(db, item, direction, current):
@@ -561,8 +573,8 @@ def statistics(db, batch):
     params = (batch,) if batch else ()
     records = db.execute(ancestors + "SELECT item_id,revision,direction,mode,verdict,elapsed_s IS NOT NULL,"
                          "assurance,scheduled_at,retention_s FROM recall_event" + filters + " ORDER BY rowid", params)
-    active = dict(db.execute("SELECT id,revision FROM memory_item WHERE state<>'archived'"
-                             + (" AND batch=?" if batch else ""), params).fetchall())
+    revisions = {row["id"]: (row["revision"], row["state"], row["merged_into"]) for row in item_revisions(db, batch)}
+    active = {ident: record[0] for ident, record in revisions.items() if record[1] != "archived" and not record[2]}
     recent = ("SELECT id,item_id,revision,direction,mode,verdict,assistance,elapsed_s,assurance,started_at,submitted_at,"
               "evaluated_at,scheduled_at,retention_s,exposed_at,contact_source FROM recall_event" + filters)
     history = [{**dict(row), "reviewable": row["verdict"] == "pending" and active.get(row["item_id"]) == row["revision"]}
@@ -571,7 +583,7 @@ def statistics(db, batch):
         ancestors + recent + (" AND " if filters else " WHERE ") + "verdict='pending' ORDER BY rowid", params)
         if active.get(row["item_id"]) == row["revision"]]
     covered, first, independent = set(), set(), set()
-    historical_count = legacy_count = 0
+    historical_count = legacy_count = archived_count = 0
     rates = {key: {"correct": 0, "measured": 0} for key in ("immediate", "first_recall", "24h", "7d", "30d", "90d")}
     def measure(key, verdict):
         rates[key]["measured"] += 1
@@ -580,7 +592,11 @@ def statistics(db, batch):
     records.row_factory = None
     for item, revision, direction, mode, verdict, has_elapsed, assurance, scheduled, duration in records:
         if active.get(item) != revision:
-            historical_count += 1
+            item_version = revisions.get(item)
+            if item_version and item_version == (revision, "archived", None):
+                archived_count += 1
+            else:
+                historical_count += 1
             continue
         if verdict not in (None, "skipped", "superseded"):
             covered.add(item)
@@ -600,4 +616,5 @@ def statistics(db, batch):
             measure(bucket, verdict)
     return {"total": len(active), "covered": len(covered), "uncovered": len(active) - len(covered),
             **rates, "independent_coverage": len(independent), "merged_historical_events": historical_count,
+            "archived_current_events": archived_count,
             "legacy_timed_records": legacy_count, "predicted": None, "events": history[::-1], "pending_reviews": pending}

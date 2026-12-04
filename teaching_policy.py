@@ -10,6 +10,29 @@ from plan_contracts import MAX_NEW_TERMS
 
 TERM_PACING_FIELDS = {"new_terms", "cards", "max_new_terms"}
 
+FLAT_TURN_GUIDANCE = ("在水平路面转弯且无侧滑的简化模型中，法向支持力竖直，向心力由轮胎与路面的静摩擦提供。"
+                      "车辆内倾用于平衡力矩。只有路面倾斜时，法向力才可以有水平分量。")
+
+
+def flat_turn_topic(question):
+    return bool(re.search(r"骑车转弯内倾与向心力|(?:骑车|自行车).{0,32}(?:平路|水平路面).{0,32}转弯", question))
+
+
+def corrected_inquiry(question, original):
+    if not flat_turn_topic(question):
+        return None
+    if not re.search(r"(?:法向|支持力).{0,36}(?:水平分量|向心力)|(?:normal force).{0,50}horizontal",
+                     original, re.I):
+        return None
+    if not re.search(r"分解|可分|提供|component|contributes", original, re.I):
+        return None
+    return ("# 平路转弯 · 更正讲解\n" + FLAT_TURN_GUIDANCE + "\n\n"
+            "原讲解保存在历史记录；这里显示修订后的说明。\n<<EN>>\n"
+            "# Correction for turning on a level road\n"
+            "On a level road without slipping, the normal force is vertical. Static friction supplies the lateral "
+            "centripetal force, and the cyclist leans to balance torques. A banked road can give the normal force "
+            "a horizontal component. The original explanation remains in the historical record.")
+
 
 def term_key(text):
     return "".join(normalize("NFKC", text).casefold().split())

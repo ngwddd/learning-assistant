@@ -29,8 +29,8 @@ const copy = {
   light: ["浅色", "Light"], dark: ["深色", "Dark"], logout: ["退出登录", "Sign out"]
 };
 
-let language = localStorage.getItem("study-locale") === "en" ? 1 : 0;
-let theme = localStorage.getItem("study-theme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+let language = deviceStorage.getItem("study-locale") === "en" ? 1 : 0;
+let theme = deviceStorage.getItem("study-theme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
 let mode = "signIn", session, message, retryUntil = 0, cooldown;
 let passwordMinimum = 15;
 const form = field("login-form");
@@ -89,12 +89,12 @@ function lock(value) {
 
 field("login-locale").onclick = () => {
   language = 1 - language;
-  localStorage.setItem("study-locale", language ? "en" : "zh");
+  deviceStorage.setItem("study-locale", language ? "en" : "zh");
   paint();
 };
 field("login-theme").onclick = () => {
   theme = theme === "dark" ? "light" : "dark";
-  localStorage.setItem("study-theme", theme);
+  deviceStorage.setItem("study-theme", theme);
   paint();
 };
 field("show-secret").onclick = event => {
@@ -165,8 +165,8 @@ form.onsubmit = async event => {
   }
 };
 
-sessionStorage.removeItem("study-access");
-sessionStorage.removeItem("study-session");
+tabStorage.removeItem("study-access");
+tabStorage.removeItem("study-session");
 message = new URLSearchParams(window.location.search).has("expired") ? "expired" : null;
 paint();
 accountRequest("session").then(active => {

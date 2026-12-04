@@ -116,6 +116,7 @@ _ASSETS = {"/": ("index.html", "text/html"), "/app.css": ("app.css", "text/css")
            "/course-tools.js": ("course-tools.js", "text/javascript"),
            "/studio.js": ("studio.js", "text/javascript"), "/study-ui.js": ("study-ui.js", "text/javascript"), "/app.js": ("app.js", "text/javascript"), "/requests.js": ("requests.js", "text/javascript"),
            "/draft-cache.js": ("draft-cache.js", "text/javascript"),
+           "/browser-storage.js": ("browser-storage.js", "text/javascript"),
            "/phase4.js": ("phase4.js", "text/javascript"), "/phase5.js": ("phase5.js", "text/javascript")}
 
 

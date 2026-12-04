@@ -262,7 +262,7 @@ def grade(items, answers, voided):
     marks = []
     for item in items:
         answer = answers.get(item["id"], "")
-        mark = "void" if item["id"] in voided else check_answer(item["key"], answer)[0]
+        mark = "void" if item["id"] in voided else "blank" if not answer.strip() else check_answer(item["key"], answer)[0]
         reference = item["key"]["expected"]
         tense = item.get("family") == "past" and reference in {"go", "went"}
         marks.append({"id": item["id"], "prompt": item["prompt"], "answer": answer, "mark": mark,

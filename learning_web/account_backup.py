@@ -8,7 +8,7 @@ from pathlib import Path
 import shutil
 from tempfile import TemporaryDirectory
 
-from storage.workspace_lock import workspace_lock
+from storage.workspace_lock import workspace_lifecycle, workspace_lock
 from .account_retention import forget_identity, ledger_entries, ledger_guard
 from .auth_store import AUTH_VERSION, AuthStore
 from .backup import backup, restore
@@ -50,6 +50,13 @@ def account_bindings(store):
     return [tuple(row) for row in rows]
 
 
+def _pending_erasures(store):
+    with store.connect() as db:
+        return {row[0] for row in db.execute(
+            "SELECT u.id FROM users u JOIN auth_settings p ON p.key='erasure_pending:'||u.id "
+            "JOIN auth_settings h ON h.key='deletion_hold:'||u.id AND h.value=p.value WHERE u.status='disabled'")}
+
+
 def backup_set(store, registry, destination, *, rehearse=False):
     """Capture the account database and all bound workspaces during a maintenance window."""
     destination = destination.absolute()
@@ -61,10 +68,13 @@ def backup_set(store, registry, destination, *, rehearse=False):
         staging.mkdir(mode=0o700)
         identity = staging / "accounts.db"
         bindings = account_bindings(store)
+        erasing = _pending_erasures(store)
         workspaces = {}
         with ExitStack() as barrier:
             paths = {}
-            for key, _, status, *_ in bindings:
+            for key, ident, status, *_ in bindings:
+                if ident in erasing:
+                    continue
                 if status == "provisioning" or not registry.ready([key]):
                     raise ValueError("Repair incomplete workspaces before capturing the backup set")
                 paths[key] = registry.path(key)
@@ -72,12 +82,18 @@ def backup_set(store, registry, destination, *, rehearse=False):
                 model_lock.parent.mkdir(mode=0o700, exist_ok=True)
                 barrier.enter_context(workspace_lock(model_lock, timeout=10))
             for path in paths.values():
+                barrier.enter_context(workspace_lifecycle(path))
                 barrier.enter_context(workspace_lock(path / "data" / ".mcp.lock", timeout=10))
             barrier.enter_context(store.connect(write=True))
-            if account_bindings(store) != bindings:
+            if account_bindings(store) != bindings or _pending_erasures(store) != erasing:
                 raise ValueError("Account bindings changed before the backup barrier. Retry the capture.")
             captured = datetime.now(timezone.utc).isoformat()
             store.backup(identity)
+            if erasing:
+                with AuthStore(identity).connect(write=True, maintenance=True) as copy:
+                    copy.execute("PRAGMA secure_delete=ON")
+                    for ident in erasing:
+                        forget_identity(copy, ident)
             for key, path in paths.items():
                 archive = backup(path, staging, locked=True)
                 workspaces[key] = {"file": archive.name, "sha256": file_digest(archive)}
@@ -137,18 +153,21 @@ def verify_backup_set(directory, expected_digest=None):
             "manifest_verification": "external_digest" if expected_digest else "internal_only"}
 
 
-def recover_backup_set(directory, destination, *, expected_digest, ledger, ledger_id):
+def recover_backup_set(directory, destination, *, expected_digest, ledger, ledger_id, checkpoint):
     """Recover to a new isolated directory, applying current deletions before publishing it."""
     destination = Path(destination).absolute()
     if (not expected_digest or destination.resolve() != destination or destination.exists() or
             destination.is_relative_to(Path(directory).resolve())):
         raise ValueError("Recovery requires a new physical target and an external backup digest")
-    root, _ = ledger_entries(ledger, ledger_id, destination, Path(directory).resolve())
+    root = Path(ledger).absolute()
+    trust = Path(checkpoint).absolute()
+    protected = (destination, Path(directory).resolve())
+    ledger_entries(root, ledger_id, *protected, checkpoint=trust)
     identity, identity_digest, bindings, archives, digest = _validated_set(Path(directory), expected_digest)
     destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with ledger_guard(root), TemporaryDirectory(dir=destination.parent) as temp:
+    with ledger_guard(root), ledger_guard(trust), TemporaryDirectory(dir=destination.parent) as temp:
         # Lock the ledger during the final replay so new purges cannot race the recovered identity.
-        _, erased = ledger_entries(root, ledger_id, destination, Path(directory).resolve())
+        _, erased = ledger_entries(root, ledger_id, *protected, checkpoint=trust)
         staging = Path(temp) / "recovered"
         identity_dir = staging / "workspaces-auth"
         identity_dir.mkdir(mode=0o700, parents=True)
@@ -177,10 +196,12 @@ def recover_backup_set(directory, destination, *, expected_digest, ledger, ledge
             db.execute("DELETE FROM auth_activation")
             db.execute("UPDATE users SET status='disabled',password_hash=NULL,must_change_password=1,"
                        "auth_version=auth_version+1")
+            db.execute("INSERT OR REPLACE INTO auth_settings VALUES ('recovery_hold',?)", (digest,))
         verify_backup(restored.path)
         (identity_dir / ".initialized").touch(mode=0o600, exist_ok=False)
         if destination.exists():
             raise ValueError("Recovery destination appeared during validation")
         staging.rename(destination)
     return {"integrity": "ok", "manifest_sha256": digest, "workspaces": len(bindings) -
-            sum(ident in erased for _, ident, *_ in bindings), "credentials_reset_required": True}
+            sum(ident in erased for _, ident, *_ in bindings), "credentials_reset_required": True,
+            "production_reconciliation_required": True}
