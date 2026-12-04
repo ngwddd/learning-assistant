@@ -98,7 +98,7 @@ def verify_backup_set(directory, expected_digest=None):
     if {record[0] for record in bindings} != set(data["workspaces"]):
         raise ValueError("Account bindings do not match the workspace archives")
     with TemporaryDirectory() as temp:
-        registry = WorkspaceRegistry(temp)
+        registry = WorkspaceRegistry(Path(temp).resolve(strict=True))
         used = set()
         for key, entry in data["workspaces"].items():
             if not isinstance(entry, dict) or not isinstance(entry.get("file"), str):

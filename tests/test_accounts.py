@@ -1,6 +1,6 @@
 """Exercise independent identity storage, real cookies, and legacy data migration."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from hashlib import pbkdf2_hmac
 from http.cookiejar import CookieJar
 import json
@@ -116,6 +116,13 @@ class AccountTests(TestCase):
         checked = verify_backup_set(destination, captured["manifest_sha256"])
         self.assertEqual((checked["workspaces"], checked["manifest_verification"]), (2, "external_digest"))
         self.assertEqual(verify_backup_set(destination)["manifest_verification"], "internal_only")
+        alias = self.root / "alias"
+        alias.mkdir()
+        with TemporaryDirectory(dir=self.root) as scratch:
+            noncanonical = alias / ".." / Path(scratch).name
+            with patch("learning_web.auth_cli.TemporaryDirectory", return_value=nullcontext(noncanonical)):
+                checked = verify_backup_set(destination, captured["manifest_sha256"])
+                self.assertEqual(checked["workspaces"], 2)
         with self.assertRaisesRegex(ValueError, "external SHA-256"):
             verify_backup_set(destination, "0" * 64)
         archive = next(destination.glob("*.tar.gz"))
