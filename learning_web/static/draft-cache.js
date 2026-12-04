@@ -2,15 +2,19 @@
 
 const draftLifetime = 30 * 60_000;
 
-function createDraftCache(storage, canPersist, {clock = Date.now, legacyHome = false} = {}) {
+function createDraftCache(storage, canPersist, {clock = Date.now, legacyHome = false, confirmPersistence} = {}) {
   const tabDrafts = new Map();
   const sensitiveKey = key => key.startsWith("study-web:") &&
-    /:(?:answer:|practice:|recall:answer$|course:content$|home$)/.test(key);
+    /:(?:answer:|practice:|material-edit:|followup:|recall:answer$|course:content$|home$)/.test(key);
+
+  function remove(key) {
+    try { storage.removeItem(key); } catch { /* Storage can be disabled for this tab. */ }
+  }
 
   function load(key) {
     let entry;
     try { entry = JSON.parse(storage.getItem(key) || "null"); }
-    catch { storage.removeItem(key); }
+    catch { remove(key); }
     if (legacyHome && entry && key.endsWith(":home") && typeof entry.question === "string" &&
         (!entry.expires || entry.expires > clock())) {
       const {expires, materials, cacheExcerpt, ...fields} = entry;
@@ -33,20 +37,32 @@ function createDraftCache(storage, canPersist, {clock = Date.now, legacyHome = f
       return entry.value;
     }
     tabDrafts.delete(key);
-    storage.removeItem(key);
+    remove(key);
     return null;
   }
 
   function write(key, value, {persistentValue = value} = {}) {
-    if (!key) return;
+    if (!key) return false;
     tabDrafts.delete(key);
-    storage.removeItem(key);
-    if (value == null) return;
-    const entry = {value, expires: clock() + draftLifetime};
+    remove(key);
+    if (value == null) return false;
+    const entry = {value, expires: confirmPersistence && !canPersist() ? Infinity : clock() + draftLifetime};
     tabDrafts.set(key, entry);
     if (persistentValue != null && canPersist()) {
-      storage.setItem(key, JSON.stringify({value: persistentValue, expires: entry.expires}));
+      const save = () => {
+        if (tabDrafts.get(key) === entry && entry.expires > clock() && canPersist()) {
+          try {
+            storage.setItem(key, JSON.stringify({value: persistentValue, expires: entry.expires}));
+            return true;
+          } catch { return false; }
+        }
+        return false;
+      };
+      if (confirmPersistence) return new Promise(resolve => setTimeout(resolve, 450)).then(async () =>
+        tabDrafts.get(key) === entry && canPersist() && await confirmPersistence() && save()).catch(() => false);
+      return save();
     }
+    return false;
   }
 
   function sweep({all = false, persistedOnly = false} = {}) {
@@ -54,13 +70,15 @@ function createDraftCache(storage, canPersist, {clock = Date.now, legacyHome = f
     for (const [key, entry] of tabDrafts) {
       if (!persistedOnly && (all || entry.expires <= now)) tabDrafts.delete(key);
     }
-    for (const key of Object.keys(storage)) {
+    let keys;
+    try { keys = Object.keys(storage); } catch { return; }
+    for (const key of keys) {
       const recallPosition = key.startsWith("study-web:") && key.endsWith(":recall");
       if (!sensitiveKey(key) && !recallPosition) continue;
       if (recallPosition && persistedOnly) continue;
       const entry = load(key);
       if (all || !(entry?.expires > now) || !recallPosition && (!canPersist() || !Object.hasOwn(entry, "value"))) {
-        storage.removeItem(key);
+        remove(key);
       }
     }
   }

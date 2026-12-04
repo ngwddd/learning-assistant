@@ -4,7 +4,26 @@ $("#agenda").addEventListener("click", () => perform(todayDesk, $("#agenda")));
 $("#memory-desk").addEventListener("click", () => perform(() => memoryDesk(), $("#memory-desk")));
 $("#practice-desk").addEventListener("click", () => perform(() => practiceDesk(), $("#practice-desk")));
 
-const offset = () => -new Date().getTimezoneOffset();
+function offset(now = new Date()) {
+  const timezone = state.profile?.timezone;
+  if (timezone) {
+    const timezoneName = new Intl.DateTimeFormat("en", {timeZone: timezone, timeZoneName: "longOffset"})
+      .formatToParts(now).find(part => part.type === "timeZoneName")?.value;
+    if (timezoneName === "GMT") return 0;
+    const match = timezoneName?.match(/^GMT([+-])(\d{2}):(\d{2})$/);
+    if (match) return (match[1] === "-" ? -1 : 1) * (Number(match[2]) * 60 + Number(match[3]));
+  }
+  return -now.getTimezoneOffset();
+}
+
+function accountWallTime(day, clock, dayShift = 0, preferLater = false) {
+  const scalar = Date.parse(day + "T" + clock + "Z") + dayShift * 86_400_000;
+  const possibleOffsets = new Set([-86_400_000, 0, 86_400_000].map(delta => offset(new Date(scalar + delta))));
+  const matches = [...possibleOffsets].map(minutes => new Date(scalar - minutes * 60_000))
+    .filter(candidate => candidate.getTime() + offset(candidate) * 60_000 === scalar).sort((a, b) => a - b);
+  if (!matches.length) throw new Error(translate("这个当地时间不存在，请换一个日期。"));
+  return matches[preferLater ? matches.length - 1 : 0];
+}
 
 function input(label, host, configure = () => {}, tag = "input") {
   const wrap = node("label", label);
@@ -26,10 +45,14 @@ function selection(label, host, options) {
 }
 
 function cardLines(text, defaultKind = "front_back") {
-  return text.trim().split(/\r?\n/).filter(line => line.trim()).map(line => {
-    const [front, back, kind = defaultKind, tag = "", hint = ""] = line.split("\t").map(value => value.trim());
-    if (!front || !back) throw new Error("每行用 Tab 分隔问题和答案");
-    return {front, back, kind, tag, hint};
+  return text.split(/\r?\n/).flatMap((line, index) => {
+    if (!line.trim()) return [];
+    const columns = line.split("\t").map(value => value.trim());
+    const [front, back, kind, tag = "", hint = ""] = columns;
+    if (!front || !back || columns.length > 5) {
+      throw new Error(translate("第 {N} 行需要用 Tab 分隔问题和答案。").replace("{N}", index + 1));
+    }
+    return [{front, back, kind: kind || defaultKind, tag, hint}];
   });
 }
 
@@ -62,7 +85,8 @@ async function memoryDesk(seed = "", anchor = {}, batch) {
   }), button("确认导入", async () => {
     const cards = cardLines(confirmation.value || material.value, matching.value);
     const keys = cards.map(card => JSON.stringify([card.kind, ...[card.front, card.back].map(value =>
-      card.kind === "strict" ? value : value.normalize("NFKC").toLowerCase().replace(/\s+/g, " ").trim())]));
+      card.kind === "strict" || /^[+-]?[0-9０-９]/.test(value) ? value :
+        value.normalize("NFC").toLowerCase().replace(/\s+/g, " ").trim())]));
     const unique = new Set(keys).size;
     if (unique < cards.length && !confirm(translate("重复卡只导入一次，是否继续？") + " · " + unique + " / " + cards.length)) return;
     const pack = await api("memory/import", {...anchor, material_label: title.value.trim(), title: title.value.trim(), cards});
@@ -115,7 +139,7 @@ async function memoryDesk(seed = "", anchor = {}, batch) {
     const until = input("保持至（可选）", entry, field => {field.type = "date";});
     if (card.state === "quick") actions(entry, button("纳入长期复习", async () => {
       await api("memory/change", {id: card.id, action: "promote",
-        ...(until.value && {until: new Date(until.value + "T23:59:59").toISOString()})});
+        ...(until.value && {until: accountWallTime(until.value, "23:59:59", 0, true).toISOString()})});
       await memoryDesk("", {}, current);
     }));
     if (card.state === "active") actions(entry, cardAction("pause", "暂停"));
@@ -127,7 +151,7 @@ async function memoryDesk(seed = "", anchor = {}, batch) {
     kind.value = card.kind;
     const duplicate = selection("并入的重复项", entry, [["", "选择"],
       ...items.items.filter(other => other.id !== card.id && other.state !== "archived")
-        .map(other => [other.id, other.front])]);
+        .map(other => [other.id, other.front + " · " + other.title + " · v" + other.revision + " · " + other.id.slice(-6)])]);
     actions(entry, button("另存内容修订", async () => {
       await api("memory/change", {id: card.id, action: "edit", front: front.value, ...(back.value.trim() && {back: back.value}),
         kind: kind.value, tag: card.tag});
@@ -333,13 +357,12 @@ function planEditor(host, send, options = [], context, initialFields) {
     if (!goal.value.trim()) { goal.focus(); throw new Error("请填写周期目标"); }
     if (!Number.isInteger(Number(minutes.value)) || Number(minutes.value) < 1) {
       minutes.focus();
-      throw new Error("每项至少 1 分钟");
+      throw new Error(translate("每项预计时间须为至少 1 分钟的整数。"));
     }
     if (!lines.value.trim()) { lines.focus(); throw new Error("请填写至少一项实践任务"); }
     if (!firstDay.value) throw new Error("请选择首个任务日期");
     const tasks = lines.value.split("\n").map(line => line.trim()).filter(Boolean).map((line, index) => {
-      const due = new Date(firstDay.value + "T09:00:00");
-      due.setDate(due.getDate() + index);
+      const due = accountWallTime(firstDay.value, "09:00:00", index);
       return {title: line, due_at: due.toISOString(), minutes: Number(minutes.value), recovery: rest.value};
     });
     await send({goal: goal.value, tasks, ...(options.length && {replace: replacement.filter(([, box]) => box.checked)
@@ -400,7 +423,7 @@ async function practiceDesk(anchor = {}, focus = "") {
       for (const task of cycle.tasks) {
         const detail = node("details");
         detail.open = task.id === focus;
-        detail.append(node("summary", task.title + " · " + new Date(task.due_at).toLocaleDateString()));
+        detail.append(node("summary", task.title + " · " + formatAccountTime(task.due_at)));
         detail.append(node("p", "计划 " + task.minutes + " 分钟。 " + task.recovery));
         if (task.observation) {
           const log = task.observation;
@@ -502,8 +525,9 @@ async function todayDesk() {
           button("今日跳过", async () => {await disposition("skip"); await todayDesk();}),
           button("暂停", async () => {await disposition("pause"); await todayDesk();}),
           button("延后一天", async () => {
-            const later = new Date();
-            later.setDate(later.getDate() + 1);
+            const now = new Date();
+            const local = new Date(now.getTime() + offset(now) * 60_000).toISOString();
+            const later = accountWallTime(local.slice(0, 10), local.slice(11, 19), 1);
             await disposition("defer", {until: later.toISOString()});
             await todayDesk();
           }));

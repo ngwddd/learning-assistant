@@ -58,9 +58,11 @@ study-path-http --root ./workspaces
 
 [打开本地工作台 / Open the local workspace](http://127.0.0.1:8770/)
 
-维护候选版见 [V0.4.4 RC1 版本说明](docs/0.4.4-rc1.md)。
+维护候选版见 [V0.4.4 RC2 整改与验收记录](docs/0.4.4-rc2.md) 和 [RC1 历史追踪](docs/0.4.4-rc1.md)。
+目标版本的维护命令和正式发布验收见 [V0.4.4 发布准备记录](docs/0.4.4.md)。
 
-See the [V0.4.4 RC1 maintenance notes](docs/0.4.4-rc1.md).
+See the [V0.4.4 RC2 maintenance and verification notes](docs/0.4.4-rc2.md) and the [RC1 findings register](docs/0.4.4-rc1.md).
+See the [V0.4.4 release readiness notes](docs/0.4.4.md) for maintenance commands and stable-release gates.
 
 网页和 MCP 共用学习服务，每个工作区通过 SQLite 保存课程、作答和进度。独立托管可用 Railway 或 Render。 [部署手册](docs/DEPLOYMENT.md) · [代码结构](docs/COUPLING.md)
 

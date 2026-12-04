@@ -74,7 +74,8 @@
       <details id="material-row">
         <summary>学习资料</summary>
         <p class="line-note" data-study-label="临时资料只用于本题。">临时资料只用于本题。</p>
-        <label for="materials">粘贴摘录</label><textarea id="materials" rows="2" maxlength="3000" placeholder="输入相关的知识、例题或笔记"></textarea>
+        <label for="materials">粘贴摘录</label><textarea id="materials" rows="2" maxlength="3000" aria-describedby="excerpt-limit" placeholder="输入相关的知识、例题或笔记"></textarea>
+        <p id="excerpt-limit" class="line-note">每条摘录最多 3000 字符。较长资料可分段添加。</p>
         <label><input id="cache-excerpt" type="checkbox"><span>允许同一标签页恢复粘贴摘录，最长 30 分钟</span></label>
         <p class="line-note">默认只在当前页面使用摘录。刷新后需要重新选择附件。</p>
         <div id="missing-attachments" role="status"></div>
@@ -87,6 +88,7 @@
         <p id="material-status" class="line-note" role="status"></p>
         <ul id="material-draft" class="plain-list"></ul>
       </details>
+      <p id="draft-status" class="line-note" role="status" hidden></p>
     </form>
     </div>
     <div id="exam-resume" hidden></div>

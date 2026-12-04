@@ -145,7 +145,7 @@ def check_exam_records(conn):
         valid = {
             "prepared": not started and not ended,
             "active": bool(started) and not ended,
-            "scored": bool(started and ended) and _counter(independent, maximum=1),
+            "scored": bool(started and ended) and (independent is None or _counter(independent, maximum=1)),
             "aborted": bool(ended),
         }
         if not created or not valid.get(status) or (status != "scored" and independent is not None):

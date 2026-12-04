@@ -1,5 +1,11 @@
 "use strict";
 
+let beforeLeavingExam;
+
+async function leaveActiveExam(navigate) {
+  if (!beforeLeavingExam || await beforeLeavingExam()) return navigate();
+}
+
 function renderExamResume(data) {
   const entry = $("#exam-resume");
   const paper = data?.paper;
@@ -67,7 +73,8 @@ async function examDesk(sid, code, initial) {
       button("返回课程与讲解", () => openCourse(sid)));
     return;
   }
-  result.append(node("p", (p.purpose === "node" ? "当前知识点" : "额外专项") + " · " + data.tracks[p.track] + " · " + p.objectives.join("、")));
+  result.append(node("p", translate(p.purpose === "node" ? "当前知识点" : "额外专项") + " · " +
+    translate(data.tracks[p.track]) + " · " + p.objectives.join(" · ")));
   if (p.status === "prepared") {
     result.append(node("p", "开始后暂停工作区辅导。限时卷到期后只核对已保存答案。"));
     actions(result, button("开始作答", () => change("start", {paper_id: p.id}), true),
@@ -83,10 +90,11 @@ async function examHistory(sid, code, before) {
   const history = await api("exam/history", before ? {before_id: before} : {});
   show("已交卷记录");
   for (const item of history.papers) {
+    const date = formatAccountTime(item.ended_at);
     actions(result, button(translate(item.subject) + " · " + translate(item.purpose === "node" ? "当前知识点" : "专项") +
-      " · " + item.correct + "/" + item.possible,
+      " · " + item.correct + "/" + item.possible + " · " + date,
     async () => examDesk(item.session_id, item.node_code, await api("exam/state", {paper_id: item.id}))));
-    result.append(node("p", item.title + " · " + formatAccountTime(item.ended_at), "line-note"));
+    result.append(node("p", item.title, "line-note"));
   }
   if (!history.papers.length) result.append(node("p", "还没有已交卷记录。"));
   if (history.next) actions(result, button("下一页", () => examHistory(sid, code, history.next)));
@@ -177,6 +185,7 @@ function activeExam(sid, code, data, change, abort) {
   };
   const observer = new MutationObserver(() => {
     if (current()) return;
+    if (beforeLeavingExam === guardNavigation) beforeLeavingExam = undefined;
     window.removeEventListener("beforeunload", warnOnReload);
     clearTimeout(dirtyTimer);
     observer.disconnect();
@@ -209,8 +218,8 @@ function activeExam(sid, code, data, change, abort) {
       lockFields();
     } else {
       clock.textContent = Number.isFinite(seconds) ?
-        "剩余 " + Math.floor(seconds / 60) + " 分 " + seconds % 60 + " 秒" :
-        "开始时间 " + formatAccountTime(p.started_at);
+        translate("剩余时间") + " " + Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0") :
+        translate("开始时间") + " " + formatAccountTime(p.started_at);
       const threshold = seconds <= 60 ? "剩余一分钟。" : seconds <= 300 ? "剩余五分钟。" : "";
       if (threshold && announcement.dataset.studyLabel !== threshold) labelText(announcement, threshold);
       if (p.deadline) setTimeout(tick, 250);
@@ -240,6 +249,24 @@ function activeExam(sid, code, data, change, abort) {
     queue = operation;
     return operation;
   }
+  async function guardNavigation() {
+    if (!current()) return true;
+    if (finalizing) return false;
+    if (sameAnswers(draft(), saved)) return true;
+    finalizing = true;
+    lockFields();
+    try {
+      await flush();
+      return sameAnswers(draft(), saved);
+    } catch (error) {
+      failed(error);
+      return confirm(translate("有些答案还未保存到服务器。仍要离开并放弃这些修改？"));
+    } finally {
+      finalizing = false;
+      if (current()) lockFields();
+    }
+  }
+  beforeLeavingExam = guardNavigation;
   for (const [, input] of inputs) input.addEventListener("input", () => {
     if (finalizing || expired) return;
     clearTimeout(dirtyTimer);

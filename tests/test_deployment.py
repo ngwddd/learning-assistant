@@ -26,6 +26,69 @@ from tests.test_phase1_http import running
 
 
 class DeploymentTest(TestCase):
+    def test_readiness_requires_a_complete_initial_pass_and_recovers_after_error(self):
+        import sqlite3
+        from learning_web.workspace_registry import WorkspaceReadiness
+
+        now = 0
+        keys = [f"ws-{index:02}" for index in range(17)]
+        broken = False
+
+        def next_batch(after, size):
+            if broken:
+                raise sqlite3.OperationalError("synthetic outage")
+            return [key for key in keys if key > after][:size]
+
+        readiness = WorkspaceReadiness(lambda: True, next_batch, lambda batch: True, clock=lambda: now)
+        self.assertFalse(readiness.check())
+        now += 1
+        self.assertTrue(readiness.check())
+        now += 10
+        broken = True
+        self.assertFalse(readiness.check())
+        broken = False
+        self.assertFalse(readiness.check())
+        now += 1
+        self.assertTrue(readiness.check())
+
+    def test_readiness_keeps_a_failed_batch_until_a_clean_sweep(self):
+        from learning_web.workspace_registry import WorkspaceReadiness
+
+        now = 0
+        damaged = {"a"}
+        pages = {"": ["a", "b"], "b": ["c"]}
+        readiness = WorkspaceReadiness(lambda: True, lambda after, size: pages[after],
+                                       lambda keys: not damaged.intersection(keys),
+                                       clock=lambda: now, batch_size=2)
+        self.assertFalse(readiness.check())
+        now += 10
+        self.assertFalse(readiness.check())
+        damaged.clear()
+        now += 10
+        self.assertFalse(readiness.check())
+        now += 10
+        self.assertTrue(readiness.check())
+
+    def test_word_move_superscript_nested_rows_and_footnote_marker(self):
+        from learning_services.intake import extract
+
+        document = BytesIO()
+        with ZipFile(document, "w") as archive:
+            archive.writestr("word/document.xml",
+                             '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+                             '<w:body><w:p><w:moveFrom><w:r><w:t>obsolete</w:t></w:r></w:moveFrom>'
+                             '<w:moveTo><w:r><w:t>non</w:t><w:noBreakHyphen/><w:t>zero 10</w:t></w:r></w:moveTo>'
+                             '<w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:t>3</w:t></w:r>'
+                             '<w:r><w:footnoteReference w:id="1"/></w:r></w:p>'
+                             '<w:tbl><w:tr><w:tc><w:p><w:r><w:t>outer</w:t></w:r></w:p>'
+                             '<w:tbl><w:tr><w:tc><w:p><w:r><w:t>nested</w:t></w:r></w:p></w:tc>'
+                             '</w:tr></w:tbl></w:tc></w:tr></w:tbl></w:body></w:document>')
+        data = extract({"filename": "notes.docx", "data": b64encode(document.getvalue()).decode("ascii")})
+        self.assertIn("non\u2011zero 10³〔注释见 Word 原件〕", data["content"])
+        self.assertIn("子表（第 1 行，第 1 列）", data["content"])
+        self.assertNotIn("obsolete", data["content"])
+        self.assertEqual(data["warnings"], ["word_notes_omitted"])
+
     def test_file_intake_extracts_docx_and_long_text_without_saving(self):
         document = BytesIO()
         with ZipFile(document, "w") as archive:

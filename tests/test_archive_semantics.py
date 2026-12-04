@@ -148,13 +148,14 @@ class ArchiveSemanticsTests(TestCase):
             paper = expect(call, "exam/prepare", {**target, "track": "math"})["paper"]
             paper = expect(call, "exam/start", {"paper_id": paper["id"]})["paper"]
             scored = expect(call, "exam/submit", {"paper_id": paper["id"], "revision": paper["revision"],
-                                          "answers": [], "independent": True, "confirm_blank": True})["paper"]
+                                          "answers": [], "confirm_blank": True})["paper"]
             reviewed_item = scored["score"]["items"][0]
             expect(call, "exam/appeal", {"paper_id": paper["id"], "item_id": reviewed_item["id"], "reason": "核对答案"})
             archive = backup(root / "alpha", root / "backups")
             with closing(Store(restore(archive, root / "recovered"))) as recovered:
                 restored = exam_records.paper(recovered.main, paper["id"])
                 self.assertEqual(restored["status"], "scored")
+                self.assertIsNone(restored["independent"])
                 self.assertEqual(len(restored["items"]), 3)
                 self.assertEqual(recovered.main.execute(
                     "SELECT count(*) FROM eval WHERE kind='course_recall_alignment'").fetchone()[0], 1)

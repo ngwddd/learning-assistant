@@ -176,7 +176,9 @@ def _build_bank(track, *, generated=False):
             for sentence, answer in variants:
                 if choices.split(" / ").count(answer) != 1 or sentence.count("___") != 1:
                     raise ValueError("Invalid constrained language item: " + family)
-                add(family, objective, f"Choose {choices}. {sentence} 只填所选单词。", answer, "exact", objective + "；按句中语境选择，忽略大小写。", "lexical")
+                skill = "一般现在时与过去时" if family == "past" else objective
+                rubric = tense_feedback(answer) if family == "past" else skill + "；按句中语境选择，忽略大小写。"
+                add(family, skill, f"Choose {choices}. {sentence} 只填所选单词。", answer, "exact", rubric, "lexical")
     if len({row["fingerprint"] for row in rows}) != len(rows):
         raise ValueError("Duplicate item prompt")
     for row in rows:
@@ -189,6 +191,11 @@ OBJECTIVE_ALIASES = {
     "integral": ("定积分", "definite integral"), "force": ("牛顿第二定律", "newton's second law"),
     "count": ("可数名词", "countable nouns"), "article": ("不定冠词", "indefinite articles"),
 }
+
+
+def tense_feedback(answer):
+    return ("时间语境表示重复发生的习惯，使用一般现在时。"
+            if answer == "go" else "时间语境指已结束的过去时间，使用一般过去时。")
 
 
 def objective_matches(node, objective, aliases=()):
@@ -256,8 +263,11 @@ def grade(items, answers, voided):
     for item in items:
         answer = answers.get(item["id"], "")
         mark = "void" if item["id"] in voided else check_answer(item["key"], answer)[0]
+        reference = item["key"]["expected"]
+        tense = item.get("family") == "past" and reference in {"go", "went"}
         marks.append({"id": item["id"], "prompt": item["prompt"], "answer": answer, "mark": mark,
-                      "reference": item["key"]["expected"], "rubric": item["rubric"], "objective": item["objective"]})
+                      "reference": reference, "rubric": tense_feedback(reference) if tense else item["rubric"],
+                      "objective": "一般现在时与过去时" if tense else item["objective"]})
     return {"correct": sum(m["mark"] == "ok" for m in marks), "possible": sum(m["mark"] != "void" for m in marks),
             "items": marks}
 

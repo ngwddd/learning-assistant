@@ -311,20 +311,25 @@ def prepare_model(app, route, args):
         if args.get("bilingual"):
             instructions += ("\n用同一次生成返回两种语言。answer 字段先写中文，再另起一行写 <<EN>>，然后写内容相同的英文。"
                              "保留公式与专有名词。followups 保持提问语言。")
-        branch_limit = 3
+        branch_limit, exact_branches = 3, False
         if mode == "explore":
+            instructions += " 正文负责解释主题。不要在正文列探索分支或承诺分支数量；分支仅写在 followups，由界面展示。"
             size = re.search(r"(?:只(?:给|要|列|生成)(?:我)?|恰好|\bexactly|\bonly)\s*([一两二三123]|one|two|three)\s*(?:条|个|支|branch(?:es)?)",
                              args["question"], re.I)
             if size:
                 branch_limit = {"一": 1, "两": 2, "二": 2, "三": 3, "1": 1, "2": 2, "3": 3,
                                 "one": 1, "two": 2, "three": 3}[size[1].lower()]
-                instructions += f" 正文分支与 followups 均为 {branch_limit} 条，主题一一对应。"
+                exact_branches = True
+                instructions += f" followups 中恰好给出 {branch_limit} 条不同分支。"
         answer, usage = app._model("knowledge_answer", instructions, context, schema,
                                    2700 if practice else 2200 if args.get("bilingual") else 1200)
         if mode in ("answer", "memory"):
             answer["followups"] = []
         elif mode == "explore":
-            answer["followups"] = answer["followups"][:branch_limit]
+            branches = list(dict.fromkeys(branch.strip() for branch in answer["followups"] if branch.strip()))
+            if exact_branches and len(branches) < branch_limit:
+                raise ToolError("E_MODEL_OUTPUT", "模型没有生成足够的不同探索分支，请重试")
+            answer["followups"] = branches[:branch_limit]
 
         direct_source = bool(excerpts)
 

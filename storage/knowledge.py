@@ -119,7 +119,7 @@ def save_material(db, args):
         if row["archived"] or row["revision"] != args.get("base_revision"):
             raise ToolError("E_CONFLICT", "资料已归档或版本已更改，请重新打开")
         old_scope = read_material_scope(db, ident, row["revision"])
-        if extraction is None:
+        if extraction is None and row["content"] == args["content"]:
             extraction = old_scope
         if (row["title"], row["content"]) == (args["title"], args["content"]) and extraction == old_scope:
             return {"id": ident, "revision": row["revision"], "digest": digest}

@@ -97,11 +97,14 @@ class DomainRC3Test(TestCase):
             expect(call, "domain/research", {**scope, "topic": "guqin techniques", "depth": "R3"})
             launch = publish(call, scope)
             context = next(ctx for name, ctx in model.calls if name == "course_plan")
-            self.assertEqual(context["domain_strategy"]["profile_id"], confirmed["profile_id"])
+            self.assertNotIn("profile_id", context["domain_strategy"])
+            self.assertEqual(context["domain_strategy"]["subjects"], ["琴谱读法"])
+            self.assertEqual(context["domain_strategy"]["default_method"], "literature")
             self.assertEqual(context["research_basis"]["state"], "conflict_review")
             self.assertEqual(context["research_basis"]["sources"][1]["use"], "abstract_only")
             result = expect(call, "domain/strategy", scope)
             self.assertEqual(result["profile"]["subjects"], ["琴谱读法"])
+            self.assertEqual(result["profile"]["profile_id"], confirmed["profile_id"])
             node = {**scope, "node_code": "n01"}
             expect(call, "domain/confirm", {**node, "level": "expert", "subjects": ["指法"],
                                             "source_ids": ["method-1"]})

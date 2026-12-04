@@ -1,13 +1,16 @@
 """Password authentication and revocable, workspace-bound browser sessions."""
 
 from dataclasses import dataclass
+from functools import lru_cache
 from hashlib import pbkdf2_hmac, sha256
 from hmac import compare_digest, digest as hmac_digest
 import os
+from pathlib import Path
 import re
 from secrets import token_hex, token_urlsafe
 from threading import BoundedSemaphore
 from time import time
+from unicodedata import normalize
 
 from errors import ToolError
 from .auth_store import USERS
@@ -69,9 +72,29 @@ def _password_bytes(password):
     return raw
 
 
+@lru_cache(maxsize=2)
+def _load_blocklist(location, expected):
+    path = Path(location).absolute()
+    if (not re.fullmatch(r"[0-9a-f]{64}", expected) or path.resolve() != path or not path.is_file()):
+        raise ValueError("Invalid offline password blocklist configuration")
+    with path.open("rb") as source:
+        raw = source.read(16 * 1024**2 + 1)
+    if len(raw) > 16 * 1024**2 or not compare_digest(sha256(raw).hexdigest(), expected):
+        raise ValueError("Offline password blocklist digest does not match")
+    entries = frozenset(raw.splitlines())
+    if not entries or any(not re.fullmatch(rb"[0-9a-f]{64}", row) for row in entries):
+        raise ValueError("Offline password blocklist requires lowercase SHA-256 entries")
+    return entries
+
+
 def _strong(password, key):
     _password_bytes(password)
-    value = password.strip().casefold()
+    value = normalize("NFKC", password).strip().casefold()
+    blocklist = os.getenv("STUDY_AUTH_PASSWORD_BLOCKLIST", "")
+    blocklist_digest = os.getenv("STUDY_AUTH_PASSWORD_BLOCKLIST_SHA256", "")
+    if blocklist or blocklist_digest:
+        if sha256(value.encode("utf-8")).hexdigest().encode("ascii") in _load_blocklist(blocklist, blocklist_digest):
+            return False
     word = re.sub(r"[\W_\d]+", "", value)
     account = re.sub(r"[\W_]+", "", key)
     if not value or value in WEAK or word and word in WEAK:

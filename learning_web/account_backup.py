@@ -5,9 +5,11 @@ from datetime import datetime, timezone
 from hashlib import sha256
 import json
 from pathlib import Path
+import shutil
 from tempfile import TemporaryDirectory
 
 from storage.workspace_lock import workspace_lock
+from .account_retention import forget_identity, ledger_entries, ledger_guard
 from .auth_store import AUTH_VERSION, AuthStore
 from .backup import backup, restore
 from .workspace_registry import WorkspaceRegistry
@@ -48,7 +50,7 @@ def account_bindings(store):
     return [tuple(row) for row in rows]
 
 
-def backup_set(store, registry, destination):
+def backup_set(store, registry, destination, *, rehearse=False):
     """Capture the account database and all bound workspaces during a maintenance window."""
     destination = destination.absolute()
     if destination.resolve() != destination or destination.exists() or destination.is_relative_to(registry.root):
@@ -84,11 +86,14 @@ def backup_set(store, registry, destination):
             manifest.chmod(0o600)
             json.dump({"format": 1, "accounts_sha256": verify_backup(identity)["sha256"],
                        "captured_at": captured, "workspaces": workspaces}, output, sort_keys=True)
+        digest = file_digest(manifest)
+        if rehearse:
+            verify_backup_set(staging, digest)
         staging.rename(destination)
-    return {"workspaces": len(workspaces), "manifest_sha256": file_digest(destination / SET_MANIFEST)}
+    return {"workspaces": len(workspaces), "manifest_sha256": digest}
 
 
-def verify_backup_set(directory, expected_digest=None):
+def _validated_set(directory, expected_digest):
     directory = directory.resolve(strict=True)
     manifest = directory / SET_MANIFEST
     if manifest.is_symlink() or manifest.stat().st_size > 8 * 1024**2:
@@ -106,19 +111,76 @@ def verify_backup_set(directory, expected_digest=None):
     bindings = account_bindings(AuthStore(identity))
     if {record[0] for record in bindings} != set(data["workspaces"]):
         raise ValueError("Account bindings do not match the workspace archives")
+    archives = {}
+    used = set()
+    for key, entry in data["workspaces"].items():
+        if not isinstance(entry, dict) or not isinstance(entry.get("file"), str):
+            raise ValueError("Invalid workspace entry")
+        name = entry["file"]
+        archive = directory / name
+        checksum = entry.get("sha256")
+        if (not name.endswith(".tar.gz") or name != archive.name or archive.parent != directory
+                or archive.is_symlink() or name in used or not isinstance(checksum, str) or len(checksum) != 64):
+            raise ValueError("Invalid workspace archive path or digest")
+        used.add(name)
+        archives[key] = (archive, checksum)
+    return identity, data["accounts_sha256"], bindings, archives, digest
+
+
+def verify_backup_set(directory, expected_digest=None):
+    _, _, bindings, archives, digest = _validated_set(directory, expected_digest)
     with TemporaryDirectory() as temp:
         registry = WorkspaceRegistry(Path(temp).resolve(strict=True))
-        used = set()
-        for key, entry in data["workspaces"].items():
-            if not isinstance(entry, dict) or not isinstance(entry.get("file"), str):
-                raise ValueError("Invalid workspace entry")
-            name = entry["file"]
-            archive = directory / name
-            checksum = entry.get("sha256")
-            if (not name.endswith(".tar.gz") or name != archive.name or archive.parent != directory
-                    or archive.is_symlink() or name in used or not isinstance(checksum, str) or len(checksum) != 64):
-                raise ValueError("Invalid workspace archive path or digest")
-            used.add(name)
+        for key, (archive, checksum) in archives.items():
             restore(archive, registry.path(key), expected_sha256=checksum, require_manifest=True)
     return {"integrity": "ok", "workspaces": len(bindings), "manifest_sha256": digest,
             "manifest_verification": "external_digest" if expected_digest else "internal_only"}
+
+
+def recover_backup_set(directory, destination, *, expected_digest, ledger, ledger_id):
+    """Recover to a new isolated directory, applying current deletions before publishing it."""
+    destination = Path(destination).absolute()
+    if (not expected_digest or destination.resolve() != destination or destination.exists() or
+            destination.is_relative_to(Path(directory).resolve())):
+        raise ValueError("Recovery requires a new physical target and an external backup digest")
+    root, _ = ledger_entries(ledger, ledger_id, destination, Path(directory).resolve())
+    identity, identity_digest, bindings, archives, digest = _validated_set(Path(directory), expected_digest)
+    destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with ledger_guard(root), TemporaryDirectory(dir=destination.parent) as temp:
+        # Lock the ledger during the final replay so new purges cannot race the recovered identity.
+        _, erased = ledger_entries(root, ledger_id, destination, Path(directory).resolve())
+        staging = Path(temp) / "recovered"
+        identity_dir = staging / "workspaces-auth"
+        identity_dir.mkdir(mode=0o700, parents=True)
+        restored = AuthStore(identity_dir / "accounts.db")
+        with restored.path.open("xb") as target, identity.open("rb") as source:
+            if restored.path.resolve() != restored.path:
+                raise ValueError("Invalid account recovery path")
+            restored.path.chmod(0o600)
+            shutil.copyfileobj(source, target)
+        if verify_backup(restored.path)["sha256"] != identity_digest:
+            raise ValueError("Copied identity database does not match the archive")
+        restored.upgrade()
+        registry = WorkspaceRegistry(staging / "workspaces")
+        registry.root.mkdir(mode=0o700)
+        with restored.connect(write=True, maintenance=True) as db:
+            db.execute("PRAGMA secure_delete=ON")
+            for key, ident, *_ in bindings:
+                archive, checksum = archives[key]
+                if ident in erased:
+                    if file_digest(archive) != checksum:
+                        raise ValueError("Deleted workspace archive does not match the manifest")
+                    forget_identity(db, ident)
+                else:
+                    restore(archive, registry.path(key), expected_sha256=checksum, require_manifest=True)
+            db.execute("DELETE FROM auth_sessions")
+            db.execute("DELETE FROM auth_activation")
+            db.execute("UPDATE users SET status='disabled',password_hash=NULL,must_change_password=1,"
+                       "auth_version=auth_version+1")
+        verify_backup(restored.path)
+        (identity_dir / ".initialized").touch(mode=0o600, exist_ok=False)
+        if destination.exists():
+            raise ValueError("Recovery destination appeared during validation")
+        staging.rename(destination)
+    return {"integrity": "ok", "manifest_sha256": digest, "workspaces": len(bindings) -
+            sum(ident in erased for _, ident, *_ in bindings), "credentials_reset_required": True}

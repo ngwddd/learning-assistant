@@ -2,6 +2,18 @@
 
 let studyLocale = localStorage.getItem("study-locale") === "en" ? "en" : "zh";
 const labelsEN = {
+  "这个当地时间不存在，请换一个日期。":"This local time does not exist. Choose another date.",
+  "资料超过在线导出上限，请联系维护者。":"This export exceeds the online limit. Contact the administrator.",
+  "导出结构化学习记录":"Export structured learning records",
+  "结构化导出包含课程、测评及资料库记录。登录凭据和原始附件除外。":"Structured exports include courses, assessments and material records. Sign-in credentials and original attachments are excluded.",
+  "正在确认草稿可在本标签页恢复…":"Checking whether this draft can be restored in this tab…",
+  "可在本标签页恢复草稿。":"This draft can be restored in this tab.",
+  "草稿仅保留在当前页面，刷新前请复制需要的内容。":"This draft stays on this page. Copy anything you need before reloading.",
+  "每条摘录最多 3000 字符。较长资料可分段添加。":"Each excerpt can contain up to 3,000 characters. Split longer material into excerpts.",
+  "数学 · 微积分基础":"Mathematics · Calculus foundations",
+  "物理 · 力学基础":"Physics · Mechanics foundations",
+  "英语 · 基础语法":"English · Grammar foundations",
+  "额外专项":"Additional topic assessment","剩余时间":"Time remaining","开始时间":"Started at",
   "补练辅助及证据不足项":"Retry assisted and inconclusive items","选择":"Select",
   "正在准备自测":"Preparing the quiz","作答后才会显示答案。":"Answers appear after you respond.",
   "用原设置重试":"Retry with the same settings","查看更早复测":"Earlier retests",
@@ -27,6 +39,7 @@ const labelsEN = {
   "请输入有效的时区，例如 Asia/Kuala_Lumpur。":"Enter an IANA time zone such as Asia/Kuala_Lumpur.",
   "快速导出包含账号资料及有限的学习记录，每类最多 100 条。":"Quick export includes profile data and a limited study snapshot, up to 100 entries per category.",
   "部分 Word 公式无法完整提取，请对照原文件。":"Some Word equations could not be fully extracted. Check the original file.",
+  "部分 Word 注释或多层表格未完整提取，请对照原文件。":"Some Word notes or deeply nested tables were omitted. Check the original file.",
   "继续未交试卷":"Resume unfinished exam","核对已到期试卷":"Review expired exam","试卷截止":"Exam deadline",
   "题目或评分争议的具体原因":"Reason for disputing the question or score","提交复核申请":"Request a review",
   "不限时":"Untimed","10 分钟":"10 minutes","20 分钟":"20 minutes","作答时限":"Time limit",
@@ -36,7 +49,15 @@ const labelsEN = {
   "目标已变更。仍要保留之前采用的候选待办？":"The goal has changed. Keep the previously suggested tasks?",
   "主观疲劳":"Reported fatigue","上一页":"Previous page","带此版本追问":"Use this revision in a follow-up",
   "该资料版本当前不可用于追问。":"This revision is currently unavailable for follow-up.",
-  "资料有未保存的修改，仍要离开？":"This resource has unsaved changes. Leave anyway?",
+  "单次学习时长须为 5 到 240 分钟的整数。":"Enter a whole number from 5 to 240 minutes.",
+  "已恢复未保存的资料草稿。":"Your unsaved resource draft was restored.",
+  "放弃未保存的修改":"Discard unsaved changes",
+  "放弃未保存的资料草稿？":"Discard this unsaved resource draft?",
+  "第 {N} 行需要用 Tab 分隔问题和答案。":"Line {N} must contain a question and answer separated by a tab.",
+  "每项预计时间须为至少 1 分钟的整数。":"Each estimate must be a whole number of at least one minute.",
+  "有些答案还未保存到服务器。仍要离开并放弃这些修改？":"Some answers have not reached the server. Leave and discard those changes?",
+  "已作答 {done} 道，共 {total} 道":"{done} answered out of {total}",
+  "继续这轮复测":"Resume this retest",
   "归档这份资料？可以从归档列表恢复。":"Archive this resource? You can restore it from the archive list.",
   "听写由浏览器的语音服务处理。请勿口述敏感资料。":"Dictation is handled by your browser’s speech service. Avoid speaking sensitive information.",
   "剩余一分钟。":"One minute remaining.","剩余五分钟。":"Five minutes remaining.",
@@ -589,7 +610,9 @@ async function openQuiz(id, title, initial, back, {omitExplanation = false, coun
         const label = retestDate(old.created_at);
         const kind = translate(old.kind === "variant" ? "变式复测" : "原题复测");
         const row = node("li");
-        const score = old.answered < old.total ? translate("进行中") + " · " + old.answered + " / " + old.total : old.correct + " / " + old.total;
+        const score = old.answered < old.total ? translate("进行中") + " · " +
+          translate("已作答 {done} 道，共 {total} 道").replace("{done}", old.answered).replace("{total}", old.total) :
+          old.correct + " / " + old.total;
         row.append(button(label + " · " + kind + " · " + score,
           () => openRetestHistory(id, old.id, title, () => openQuiz(id, title, data, back))));
         list.append(row);
@@ -629,6 +652,7 @@ function retestDate(value) {
 
 async function openRetestHistory(id, retestId, title, back) {
   const data = await api("quiz/history", {id, retest_id: retestId});
+  const pending = data.items.some(item => !item.retired && item.selected == null);
   show(title);
   result.append(node("h3", data.kind === "variant" ? "变式复测" : "原题复测"),
     node("p", retestDate(data.created_at), "line-note"));
@@ -640,6 +664,11 @@ async function openRetestHistory(id, retestId, title, back) {
     else panel.append(node("p", "未答"));
     result.append(panel);
   }
+  if (pending) actions(result, button("继续这轮复测", async () => {
+    const current = await api("quiz/state", {id});
+    if (current.retest?.id !== retestId) throw new Error(translate("请重新打开最新的复测。"));
+    await openQuiz(id, title, current, back);
+  }, true));
   actions(result, button("返回记录", back));
   focusLearningResult();
 }

@@ -37,12 +37,15 @@ def scenario(topic, case):
         if probe == "extra_action": value["action"] = "graduate"
         if probe == "bad_verdict": value["verdict"] = "mastered"
         if probe == "missing_reason": del value["reason"]
-        return "answer_review", prompts.EVALUATE, prompts.EVALUATION_SCHEMA, context, value
+        return "answer_review", prompts.EVALUATE, prompts.EVALUATION_SCHEMA, {
+            "prompt": question, "reference": reference, "answer": context["answer"],
+            "supporting_evidence": context.get("history", [])}, value
     if group == "alignment":
         context["candidate"] = question if probe == "same" else "Name a different subject."
         value = {"aligned": expected == "aligned", "reason": "" if probe == "empty_reason" else "Compare the objectives."}
         if probe == "invent_id": value["path_id"] = "unissued"
-        return "practice_alignment", prompts.ALIGN, prompts.ALIGN_SCHEMA, context, value
+        return "practice_alignment", prompts.ALIGN, prompts.ALIGN_SCHEMA, {
+            "node": subject, "exercises": [{"prompt": context["candidate"], "reference": reference}]}, value
     value = {"answer": reference, "followups": ["What assumption matters?"] if group == "explore" else []}
     if probe == "award_mastery": value["mastered"] = True
     if probe == "wrong_shape": value["followups"] = "continue"
@@ -63,9 +66,21 @@ class Replay:
 
 class TeachingPolicyTests(TestCase):
     def test_outbound_profiles_reject_unneeded_identity_fields(self):
+        self.assertEqual(policy.ACTIONS.keys(), policy._EGRESS_FIELDS.keys())
         policy.validate_outbound("knowledge_answer", {"question": "Example", "learner_materials": ["Synthetic text"]})
         with self.assertRaisesRegex(ToolError, "未授权"):
             policy.validate_outbound("knowledge_answer", {"question": "Example", "account_id": "synthetic"})
+        with self.assertRaisesRegex(ToolError, "未授权"):
+            policy.validate_outbound("course_plan", {"constraints": {"password_hash": "synthetic"}})
+        with self.assertRaisesRegex(ToolError, "未授权"):
+            policy.validate_outbound("knowledge_answer", {"memory": {"unrelated": "synthetic"}})
+        with self.assertRaisesRegex(ToolError, "未授权"):
+            policy.validate_outbound("answer_review", {"supporting_evidence": [{"User-ID": "synthetic"}]})
+        with self.assertRaisesRegex(ToolError, "未授权"):
+            policy.validate_outbound("course_plan", {"domain_strategy": {"unrelated": "synthetic"}})
+        self.assertEqual(policy.outbound_context("course_plan", {
+            "domain_strategy": {"domain": "mathematics", "profile_id": "synthetic"}}),
+            {"domain_strategy": {"domain": "mathematics"}})
 
     def test_invalid_generated_key_gets_one_retry_and_unit_answers_are_scoped(self):
         invalid = {"answer_type": "numeric", "expected": "4 A", "unit": "A",
