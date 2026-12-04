@@ -54,7 +54,8 @@ def infer_intent(question):
     if re.search(r"深入探索|循序探索|逐步探究|explore (?:how|why|the)", question, re.IGNORECASE):
         return "explore"
     if re.search(r"想(?:要)?学|学会|学习计划|系统学习|课程|训练计划|(?:用|花|在).{1,18}(?:周|个月|天).{0,16}学"
-                 r"|learn (?:to |how)|study plan|teach me", question, re.IGNORECASE):
+                 r"|learn (?:to |how)|study plan|teach me|(?:learn|study).{1,70}(?:over|within|in|for) "
+                 r"(?:a|an|one|two|three|four|\d+) (?:days?|weeks?|months?)", question, re.IGNORECASE):
         return "learn"
     if re.search(r"我希望|准备|目前|一窍不通|不知道从哪|帮我提高|如何入门|I need to|my goal", question, re.I):
         return "ambiguous"

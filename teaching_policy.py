@@ -21,10 +21,9 @@ def flat_turn_topic(question):
 def corrected_inquiry(question, original):
     if not flat_turn_topic(question):
         return None
-    if not re.search(r"(?:法向|支持力).{0,36}(?:水平分量|向心力)|(?:normal force).{0,50}horizontal",
-                     original, re.I):
-        return None
-    if not re.search(r"分解|可分|提供|component|contributes", original, re.I):
+    # Only a direct affirmative legacy claim is eligible for this narrow erratum.
+    if not re.search(r"(?:法向(?:力)?|支持力)\s*(?:可(?:以)?分解为|具有|提供|产生)\s*(?:水平分量|向心力)",
+                     original):
         return None
     return ("# 平路转弯 · 更正讲解\n" + FLAT_TURN_GUIDANCE + "\n\n"
             "原讲解保存在历史记录；这里显示修订后的说明。\n<<EN>>\n"

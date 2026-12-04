@@ -52,7 +52,12 @@ function cardLines(text, defaultKind = "front_back") {
     if (!front || !back || columns.length > 5) {
       throw new Error(translate("第 {N} 行需要用 Tab 分隔问题和答案。").replace("{N}", index + 1));
     }
-    return [{front, back, kind: kind || defaultKind, tag, hint}];
+    const names = {"常规": "front_back", "双向": "bidirectional", "开放回忆": "open",
+      "严格": "strict", front_back: "front_back", bidirectional: "bidirectional", open: "open", strict: "strict"};
+    if (kind && !Object.hasOwn(names, kind)) {
+      throw new Error(translate("第 {N} 行的类型须为常规、双向、开放回忆或严格。").replace("{N}", index + 1));
+    }
+    return [{front, back, kind: kind ? names[kind] : defaultKind, tag, hint}];
   });
 }
 
@@ -109,6 +114,7 @@ async function memoryDesk(seed = "", anchor = {}, batch) {
     }
     const query = {...(current && {batch: current}), mode};
     const reply = await api("memory/round", query);
+    if (!reply.queue.length) throw new Error(translate("当前范围没有可开始此模式的记忆项。"));
     await recallCard(reply.queue.slice(0, Number(maxCards.value)), mode, current);
   });
   actions(recall, start("quick", "初学与主动回忆"), start("missed", "重练错项"),
@@ -176,6 +182,8 @@ async function memoryResults(batch, round) {
       " / " + scored.length : "暂未判分"),
       ...(pending ? [node("p", translate("等待复核") + " · " + pending, "line-note")] : []),
       node("p", translate("已处理") + " · " + round.results.length + " / " + round.total, "line-note"),
+      ...(round.results.includes("unavailable") ? [node("p", translate("失效后跳过") + " · " +
+        round.results.filter(verdict => verdict === "unavailable").length, "line-note")] : []),
       node("h3", "累计回忆统计"));
   }
   result.append(node("p", translate("已覆盖") + " " + data.covered + " / " + data.total + " · " +
@@ -273,9 +281,25 @@ async function recallCard(queue, mode, batch, saved) {
   rememberActivity({type: "recall"});
   const [card, ...remaining] = round.queue;
   const key = "recall-" + round.id + "-" + round.results.length;
-  const started = await api("memory/start", {id: card.key || card.id, direction: card.direction,
-    mode, timezone_offset: offset()}, undefined, key + "-start");
-  if (started.status === "pending_review") return finish();
+  const skipUnavailable = () => {
+    round.queue = remaining;
+    round.results.push("unavailable");
+    round.answer = "";
+    persistRound(round);
+    show("该记忆项已不可回忆");
+    result.append(node("p", "已跳过此项，先前成绩保留。", "line-note"));
+    actions(result, button("继续", () => recallCard(remaining, mode, batch, round), true),
+      button("结束本轮", finish));
+  };
+  let started;
+  try {
+    started = await api("memory/start", {id: card.key || card.id, direction: card.direction,
+      mode, timezone_offset: offset()}, undefined, key + "-start");
+  } catch (error) {
+    if (error.code === "E_CONFLICT" || error.code === "E_NOTFOUND") return skipUnavailable();
+    throw error;
+  }
+  if (started.status === "pending_review") return skipUnavailable();
   show(translate("主动回忆") + " " + (round.total - remaining.length) + " / " + round.total);
   if (started.card_label) result.append(node("p", started.card_label, "line-note"));
   result.append(node("p", started.prompt));
@@ -295,7 +319,13 @@ async function recallCard(queue, mode, batch, saved) {
       answer.focus();
       throw new Error(translate("请填写回忆答案，或明确选择跳过"));
     }
-    const data = await api("memory/recall", {...event, action, answer: answer.value}, undefined, key + "-" + action);
+    let data;
+    try {
+      data = await api("memory/recall", {...event, action, answer: answer.value}, undefined, key + "-" + action);
+    } catch (error) {
+      if (error.code === "E_CONFLICT" || error.code === "E_NOTFOUND") return skipUnavailable();
+      throw error;
+    }
     round.results.push(data.verdict);
     (round.eventIds ||= [])[round.results.length - 1] = event.event_id;
     round.queue = remaining;

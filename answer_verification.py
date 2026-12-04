@@ -14,6 +14,9 @@ _SUPERSCRIPT = str.maketrans("⁺⁻⁰¹²³⁴⁵⁶⁷⁸⁹", "+-0123456789"
 _SUPER_DIGITS = "⁰¹²³⁴⁵⁶⁷⁸⁹"
 _WIDTH = {code: code - 0xFEE0 for code in range(0xFF01, 0xFF5F)}
 _WIDTH[0x3000] = " "
+_VULGAR_FRACTIONS = {"½": (1, 2), "⅓": (1, 3), "⅔": (2, 3), "¼": (1, 4), "¾": (3, 4),
+                     "⅕": (1, 5), "⅖": (2, 5), "⅗": (3, 5), "⅘": (4, 5), "⅛": (1, 8),
+                     "⅜": (3, 8), "⅝": (5, 8), "⅞": (7, 8)}
 
 
 def width_fold(text):
@@ -34,14 +37,25 @@ def _numeric_text(text):
 
 def _number(text):
     text = _numeric_text(text)
+    if text.endswith("%"):
+        scalar = text[:-1].strip()
+        number = _scalar(scalar)
+        return Fraction(number) / 100 if number is not None else None
+    return _scalar(text)
+
+
+def _scalar(text):
+    if vulgar := _VULGAR_FRACTIONS.get(text.lstrip("+-")):
+        if len(text) <= 2:
+            return Fraction(*vulgar) * (-1 if text.startswith("-") else 1)
     if notation := _SCI_NOTATION.fullmatch(text):
         text = notation[1] + "e" + notation[2]
-    if fraction := re.fullmatch(r"([+-]?[0-9]{1,30})\s*/\s*([0-9]{1,30})", text):
+    if fraction := re.fullmatch(r"([+-]?[0-9]{1,30})\s*/\s*([+-]?[0-9]{1,30})", text):
         if int(fraction[2]):
             return Fraction(int(fraction[1]), int(fraction[2]))
         return None
-    if power := re.fullmatch(r"([+-]?[0-9]{1,4})(?:\^([+-]?[0-9]{1,3})|([⁺⁻]?[⁰¹²³⁴⁵⁶⁷⁸⁹]{1,3}))", text):
-        base = int(power[1])
+    if power := re.fullmatch(r"([+-]?[0-9]{1,4}(?:\.[0-9]{1,8})?)(?:\^([+-]?[0-9]{1,3})|([⁺⁻]?[⁰¹²³⁴⁵⁶⁷⁸⁹]{1,3}))", text):
+        base = Decimal(power[1])
         exponent = int(power[2] or power[3].translate(_SUPERSCRIPT))
         if abs(exponent) <= 100 and (base or exponent >= 0):
             factor = Fraction(abs(base)) ** exponent
@@ -54,6 +68,8 @@ def _number(text):
 
 
 _UNITS = {alias: (dimension, Decimal(factor)) for dimension, entries in (
+    ("force", (("N", "1"), ("牛顿", "1"), ("mN", ".001"), ("毫牛顿", ".001"), ("kN", "1000"), ("千牛顿", "1000"))),
+    ("speed", (("m/s", "1"), ("米每秒", "1"))),
     ("mass", (("g", "1"), ("克", "1"), ("kg", "1000"), ("千克", "1000"), ("公斤", "1000"), ("mg", ".001"), ("毫克", ".001"))),
     ("length", (("m", "1"), ("km", "1000"), ("千米", "1000"), ("cm", ".01"), ("厘米", ".01"), ("mm", ".001"), ("毫米", ".001"))),
     ("voltage", (("V", "1"), ("伏特", "1"), ("mV", ".001"), ("毫伏", ".001"), ("MV", "1000000"), ("kV", "1000"))),
@@ -79,6 +95,10 @@ def quantity(text):
     if marker and (not alias.endswith(")") or parse(alias[:-1]) != measured):
         return None
     return measured
+
+
+def bare_unit(text):
+    return _UNITS.get(width_fold(text).strip())
 
 
 def validate_key(rule):

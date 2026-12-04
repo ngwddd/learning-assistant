@@ -96,6 +96,15 @@ function renderStagedMaterials() {
     }
     if (item.page_limit) preview.append(node("p", "只读取 PDF 的前 12 页。", "line-note"));
     row.append(preview);
+    const notices = {
+      word_hidden_omitted: "已省略 Word 隐藏文字。",
+      word_symbol_omitted: "部分字体符号请对照 Word 原件。",
+      word_links_omitted: "Word 超链接地址请查原件。",
+      pdf_reading_order: "多栏 PDF 的摘录顺序可能不同，请对照原件。"
+    };
+    for (const warning of item.warnings || []) {
+      if (notices[warning]) row.append(node("p", notices[warning], "line-note"));
+    }
     const partial = item.truncated || item.page_limit || item.warnings?.length;
     if (partial) row.append(node("p", item.truncated ? "只保存前 3000 字的摘录。" :
       item.page_limit ? "只保存已读取的前 12 页以内内容。" : "提取内容不完整，原文件不会保存。", "line-note"));

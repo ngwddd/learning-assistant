@@ -41,7 +41,7 @@ function createDraftCache(storage, canPersist, {clock = Date.now, legacyHome = f
     return null;
   }
 
-  function write(key, value, {persistentValue = value} = {}) {
+  function write(key, value, {persistentValue = value, urgent = false} = {}) {
     if (!key) return false;
     tabDrafts.delete(key);
     if (value == null || persistentValue == null || !canPersist()) remove(key);
@@ -57,8 +57,11 @@ function createDraftCache(storage, canPersist, {clock = Date.now, legacyHome = f
         }
         return false;
       };
-      if (confirmPersistence) return new Promise(resolve => setTimeout(resolve, 450)).then(async () =>
-        tabDrafts.get(key) === entry && canPersist() && await confirmPersistence() && save()).catch(() => false);
+      if (confirmPersistence) {
+        const ready = urgent ? Promise.resolve() : new Promise(resolve => setTimeout(resolve, 450));
+        return ready.then(async () =>
+          tabDrafts.get(key) === entry && canPersist() && await confirmPersistence() && save()).catch(() => false);
+      }
       return save();
     }
     return false;

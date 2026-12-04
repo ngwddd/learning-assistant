@@ -121,4 +121,7 @@ def public_entry(entry, check):
 
 def matches(entry, node):
     text = " ".join(str(node.get(k, "")) for k in ("name", "desc")).casefold()
-    return entry["objective"] in text or re.search(r"\b" + re.escape(entry["keywords"]) + r"\b", text) is not None
+    labels = {"复合求导": ("链式法则", "复合函数的导数", "复合函数导数", "chain rule")}
+    if any(label in text for label in (entry["objective"].casefold(), *labels.get(entry["objective"], ()))):
+        return True
+    return re.search(r"\b" + re.escape(entry["keywords"]) + r"s?\b", text) is not None

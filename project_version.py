@@ -1,3 +1,3 @@
 """Shared version of the MCP and HTTP entry points."""
 
-SERVER_VERSION = "0.4.5-rc1"
+SERVER_VERSION = "0.4.5-rc2"

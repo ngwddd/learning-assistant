@@ -55,6 +55,12 @@ def _word_run(element, warnings, depth=0):
     if element.tag in (_WORD + "footnoteReference", _WORD + "endnoteReference"):
         warnings.add("word_notes_omitted")
         return "〔注释见 Word 原件〕"
+    if element.tag == _WORD + "sym":
+        warnings.add("word_symbol_omitted")
+        return "〔符号见 Word 原件〕"
+    if element.tag == _WORD + "hyperlink" and element.attrib:
+        warnings.add("word_links_omitted")
+        return "".join(_word_run(child, warnings, depth + 1) for child in element) + "〔链接见 Word 原件〕"
     if element.tag == _WORD + "r":
         properties = element.find(_WORD + "rPr")
         if properties is not None:
@@ -89,14 +95,24 @@ def _word_run(element, warnings, depth=0):
     return "".join(_word_run(child, warnings, depth + 1) for child in element)
 
 
+def _word_children(parent, tag, depth=0):
+    if depth > 48:
+        raise ValueError("Word table wrapper nesting exceeds extraction limit")
+    for child in parent:
+        if child.tag == _WORD + tag:
+            yield child
+        elif child.tag in {_WORD + name for name in ("sdt", "sdtContent", "customXml", "ins", "moveTo")}:
+            yield from _word_children(child, tag, depth + 1)
+
+
 def _word_rows(table, cell_content, prefix="表格第 "):
     merged = {}
-    for index, row in enumerate(table.findall(_WORD + "tr"), 1):
+    for index, row in enumerate(_word_children(table, "tr"), 1):
         before = row.find(_WORD + "trPr/" + _WORD + "gridBefore")
         blanks = min(200, max(0, int(before.get(_WORD + "val", "0")))) if before is not None else 0
         cells = ["（空）"] * blanks
         next_merged = {}
-        for cell in row.findall(_WORD + "tc"):
+        for cell in _word_children(row, "tc"):
             column = len(cells)
             pieces = list(cell_content(cell, index, column + 1))
             content = " / ".join(pieces).strip().replace("|", "\\|").replace("\n", " / ") or "（空）"
@@ -142,21 +158,62 @@ def _word_blocks(parent, warnings, table_depth=0, *, row=0, column=0, wrapper_de
                                         wrapper_depth=wrapper_depth + 1)
 
 
-def _word_text(data):
-    with ZipFile(BytesIO(data)) as book, book.open("word/document.xml") as document:
-        raw = document.read(2 * FILE_LIMIT + 1)
-        headers_present = any(name.startswith(("word/header", "word/footer")) and name.endswith(".xml")
-                              for name in book.namelist())
+def _hidden_word_styles(styles):
+    if styles is None:
+        return set()
+    hidden = {entry.get(_WORD + "styleId") for entry in styles.findall(_WORD + "style")
+              if any(flag.get(_WORD + "val") not in ("0", "false", "off")
+                     for flag in entry.iter(_WORD + "vanish"))}
+    remaining = {entry.get(_WORD + "styleId"): base.get(_WORD + "val")
+                 for entry in styles.findall(_WORD + "style")
+                 if (base := entry.find(_WORD + "basedOn")) is not None}
+    while inherited := {name for name, base in remaining.items() if base in hidden and name not in hidden}:
+        hidden.update(inherited)
+    if any(flag.get(_WORD + "val") not in ("0", "false", "off")
+           for default in styles.findall(_WORD + "docDefaults") for flag in default.iter(_WORD + "vanish")):
+        raise ValueError("Word document hides text by default")
+    hidden.discard(None)
+    return hidden
+
+
+def _remove_hidden_word_runs(body, styles, warnings):
+    for parent in body.iter():
+        for child in list(parent):
+            styles_in_use = [style.get(_WORD + "val") for name in ("pPr/pStyle", "rPr/rStyle", "tblPr/tblStyle")
+                             if (style := child.find("/".join(_WORD + part for part in name.split("/")))) is not None]
+            flags = [flag for path in ("rPr", "pPr/rPr")
+                     if (properties := child.find("/".join(_WORD + part for part in path.split("/")))) is not None
+                     for flag in properties.findall(_WORD + "vanish")]
+            if any(style in styles for style in styles_in_use) or any(
+                    flag.get(_WORD + "val") not in ("0", "false", "off") for flag in flags):
+                parent.remove(child)
+                warnings.add("word_hidden_omitted")
+
+
+def _word_xml(raw):
     if len(raw) > 2 * FILE_LIMIT:
         raise ValueError
     xml = raw.decode("utf-8-sig")
     if "<!DOCTYPE" in xml:
         raise ValueError
-    root = ElementTree.fromstring(xml)
+    return ElementTree.fromstring(xml)
+
+
+def _word_text(data):
+    with ZipFile(BytesIO(data)) as book, book.open("word/document.xml") as document:
+        raw = document.read(2 * FILE_LIMIT + 1)
+        styles = None
+        if "word/styles.xml" in book.namelist():
+            with book.open("word/styles.xml") as source:
+                styles = _word_xml(source.read(2 * FILE_LIMIT + 1))
+        headers_present = any(name.startswith(("word/header", "word/footer")) and name.endswith(".xml")
+                              for name in book.namelist())
+    root = _word_xml(raw)
     body = root.find(_WORD + "body")
     if body is None:
         body = root
     warnings = {"word_header_footer"} if headers_present else set()
+    _remove_hidden_word_runs(body, _hidden_word_styles(styles), warnings)
     lines = list(_word_blocks(body, warnings))
     return "\n".join(lines), sorted(warnings)
 
@@ -212,6 +269,7 @@ def extract(args):
                 raise ToolError("E_MODEL_BUSY", "文档读取正忙，请稍后重试")
             try:
                 text = _pdf_text(data)
+                warnings.append("pdf_reading_order")
             finally:
                 _PDF_SLOTS.release()
         else:
@@ -219,12 +277,12 @@ def extract(args):
             try:
                 text = data.decode(encoding)
             except UnicodeDecodeError:
-                if suffix not in (".csv", ".tsv") or encoding == "utf-16":
+                if suffix == ".md" or encoding == "utf-16":
                     raise
                 try:
                     text = data.decode("gb18030")
                 except UnicodeDecodeError as error:
-                    raise ToolError("E_SCHEMA", "表格编码无法识别，请在 Excel 另存为 CSV UTF-8 后重新上传") from error
+                    raise ToolError("E_SCHEMA", "文件编码无法识别，请转换为 UTF-8 后重新上传") from error
     except (ValueError, KeyError, RuntimeError, BadZipFile, Base64Error, ElementTree.ParseError) as error:
         raise ToolError("E_SCHEMA", "文件无法读取，请检查格式、编码或密码保护") from error
     text = text.strip()

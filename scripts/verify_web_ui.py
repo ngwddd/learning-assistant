@@ -4,6 +4,7 @@ from math import isclose, radians, sin
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
+from contextlib import closing
 from threading import Thread
 
 from playwright.sync_api import expect, sync_playwright
@@ -14,6 +15,8 @@ sys.path.insert(0, str(ROOT))
 
 from errors import ToolError
 from learning_ai.provider import Generation
+from store import Store
+from storage.common import transaction
 from learning_web.http import make_server
 from learning_web.auth_admin import migrate_legacy
 from learning_web.auth_service import AuthService
@@ -207,9 +210,10 @@ def verify_draft_flow(browser):
             page.get_by_role("button", name="回看例子").click()
             page.get_by_role("button", name="返回这道题").click()
             assert field.input_value() == "保留我正在编辑的作答"
+            field.fill("刷新前最后一次修改")
             page.reload()
             field.wait_for()
-            assert field.input_value() == "保留我正在编辑的作答"
+            assert field.input_value() == "刷新前最后一次修改"
             field.fill("15")
             page.get_by_role("button", name="提交作答").click()
             page.get_by_text("这题答对了", exact=True).wait_for()
@@ -245,6 +249,52 @@ def verify_draft_flow(browser):
                 page.locator("#home").click()
             page.locator("#exam-resume").get_by_role("button", name="继续未交试卷", exact=True).click()
             expect(page.locator("#exam-answer-0")).to_have_value("Saved when leaving for home")
+            page.route("**/v1/exam/save", lambda route: route.abort())
+            page.locator("#exam-answer-0").fill("Unconfirmed local edit")
+            page.get_by_text("尚未确认保存", exact=False).wait_for()
+            # Shorten the test clock without changing the stored answer or the production deadline rules.
+            with closing(Store(Path(root) / "alpha")) as store, store.operation(), transaction(store.main, immediate=True):
+                store.main.execute("UPDATE exam_paper SET started_at=? WHERE status='active'",
+                                   ("2020-01-01T00:00:00+00:00",))
+            page.get_by_role("button", name="核对服务器草稿", exact=True).click()
+            page.get_by_text("服务器保存 · Saved when leaving for home", exact=True).wait_for()
+            expect(page.get_by_text("未同步，不会提交 · Unconfirmed local edit", exact=True)).to_be_visible()
+            page.get_by_role("button", name="确认提交此服务器版本", exact=True).click()
+            expect(page.get_by_text("你的答案：Saved when leaving for home", exact=False)).to_be_visible()
+            page.evaluate("""async () => {
+              const {id} = await api('library/save', {title:'Conflict example', content:'Original'});
+              const stale = await api('library/open', {id});
+              await api('library/save', {id, base_revision:stale.revision, title:stale.title, content:'Newer version'});
+              materialEditor(stale);
+            }""")
+            page.get_by_label("资料正文").fill("My unsaved edit")
+            page.get_by_role("button", name="保存资料", exact=True).click()
+            expect(page.get_by_label("资料正文")).to_have_value("Newer version")
+            expect(page.get_by_label("你的未保存草稿")).to_have_value("My unsaved edit")
+            page.get_by_role("button", name="把草稿载入编辑器", exact=True).click()
+            expect(page.get_by_label("资料正文")).to_have_value("My unsaved edit")
+            page.evaluate("""async () => {
+              const pack = await api('memory/import', {title:'Recall queue', material_label:'Recall queue',
+                cards: ['First', 'Middle', 'Last'].map(front => ({front, back:front+' answer', kind:'front_back'}))});
+              const {queue} = await api('memory/round', {batch:pack.batch, mode:'quick'});
+              const {items} = await api('memory/items', {batch:pack.batch});
+              queue.sort((a, b) => ['First','Middle','Last'].indexOf(items.find(x => x.id === a.id).front) -
+                ['First','Middle','Last'].indexOf(items.find(x => x.id === b.id).front));
+              await recallCard(queue, 'quick', pack.batch);
+              await api('memory/change', {id:queue[1].id, action:'archive'});
+            }""")
+            page.get_by_label("你的答案").fill("First answer")
+            page.get_by_role("button", name="提交回忆", exact=True).click()
+            page.get_by_role("button", name="继续", exact=True).click()
+            expect(page.get_by_role("heading", name="该记忆项已不可回忆")).to_be_visible()
+            page.get_by_role("button", name="继续", exact=True).click()
+            expect(page.get_by_text("Last", exact=True)).to_be_visible()
+            page.get_by_label("你的答案").fill("Last answer")
+            page.get_by_role("button", name="提交回忆", exact=True).click()
+            page.get_by_role("button", name="继续", exact=True).click()
+            expect(page.get_by_text("2 / 2", exact=True).first).to_be_visible()
+
+
         finally:
             page.close()
             server.shutdown()

@@ -140,7 +140,9 @@ def exam(store, route, args):
         elif route == "exam/abort" and p["status"] in ("prepared", "active"):
             p.update(status="aborted", ended_at=now())
         elif route == "exam/appeal" and p["status"] == "scored" and args["item_id"] in ids:
-            p["reviews"].append({"action": "appeal", "at": now(), "item_id": args["item_id"], "reason": args["reason"]})
+            appeal = {"action": "appeal", "item_id": args["item_id"], "reason": args["reason"].strip()}
+            if not any(all(review.get(key) == value for key, value in appeal.items()) for review in p["reviews"]):
+                p["reviews"].append({**appeal, "at": now()})
         else:
             raise ToolError("E_CONFLICT", "当前试卷状态不支持此操作")
         records.update(db, p)

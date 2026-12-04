@@ -18,6 +18,54 @@ from teaching_policy import corrected_inquiry
 
 
 class ReleaseMaintenanceTests(TestCase):
+    def test_rc2_equivalent_numbers_dimensions_and_card_modes(self):
+        from learning_core.retention import card_duplicates, matches
+        for expected, answer in (("0.5", "50%"), ("-0.5", "1/-2"), ("0.75", "¾"), ("6.25", "2.5^2")):
+            with self.subTest(answer=answer):
+                self.assertEqual(check_answer({"type": "numeric", "expected": expected}, answer)[0], "ok")
+        self.assertEqual(check_answer({"type": "numeric", "expected": "1", "unit": "N"}, "1000 mN")[0], "ok")
+        self.assertNotEqual(check_answer({"type": "numeric", "expected": "1", "unit": "N"}, "1 mA")[0], "ok")
+        self.assertTrue(matches("米每秒", "m/s", "front_back"))
+        self.assertFalse(matches("一百一", "101", "front_back"))
+        self.assertEqual(len(card_duplicates([{"front":"fraction", "back":"1/2"}, {"front":"fraction", "back":"0.5"}])), 1)
+        self.assertIsNone(corrected_inquiry("骑车转弯内倾与向心力", "支持力不提供向心力。"))
+
+    def test_rc2_choice_sign_and_bilingual_unit_scale(self):
+        from learning_contracts.review_quiz import validate_quiz
+        values = ["5", "-5", "10", "-10"]
+        item = {"zh": "选出向左五牛顿", "en": "Choose five newtons to the left",
+                "options": [{"id": key, "zh": value, "en": value} for key, value in zip("abcd", values)],
+                "correct_id": "b", "explanation_zh": "左为负", "explanation_en": "Left is negative"}
+        validate_quiz([item], {}, legacy=False)
+        validate_quiz([item], {}, legacy=True)
+        item["options"][0].update(zh="1 mA", en="1 MA")
+        with self.assertRaisesRegex(ValueError, "中英文数值选项不一致"):
+            validate_quiz([item], {}, legacy=False)
+
+    def test_rc2_word_hidden_styles_and_wrapped_cells(self):
+        from io import BytesIO
+        from zipfile import ZipFile
+        from learning_services.intake import _word_text
+
+        ns = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+        source = BytesIO()
+        with ZipFile(source, "w") as archive:
+            archive.writestr("word/styles.xml", f"""<w:styles xmlns:w="{ns}">
+              <w:style w:styleId="hidden"><w:rPr><w:vanish/></w:rPr></w:style>
+              <w:style w:styleId="inherited"><w:basedOn w:val="hidden"/></w:style>
+            </w:styles>""")
+            archive.writestr("word/document.xml", f"""<w:document xmlns:w="{ns}"><w:body><w:p>
+              <w:r><w:t>Visible</w:t></w:r>
+              <w:r><w:rPr><w:vanish/></w:rPr><w:t>Hidden answer A</w:t></w:r>
+              <w:r><w:rPr><w:rStyle w:val="inherited"/></w:rPr><w:t>Hidden answer B</w:t></w:r>
+            </w:p><w:tbl><w:sdt><w:sdtContent><w:tr><w:tc><w:p>
+              <w:r><w:t>Wrapped table row</w:t></w:r>
+            </w:p></w:tc></w:tr></w:sdtContent></w:sdt></w:tbl></w:body></w:document>""")
+        excerpt, warnings = _word_text(source.getvalue())
+        self.assertIn("Wrapped table row", excerpt)
+        self.assertNotIn("Hidden answer", excerpt)
+        self.assertIn("word_hidden_omitted", warnings)
+
     def test_exact_symbols_and_numeric_notation(self):
         for expected, answer in (("103", "10³"), ("x2", "x²"), ("H2O", "H₂O")):
             self.assertEqual(check_answer({"type": "exact", "expected": expected}, answer)[0], "fail")

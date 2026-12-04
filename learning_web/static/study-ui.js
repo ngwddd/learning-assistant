@@ -278,6 +278,40 @@ const labelsEN = {
   "独立专项测评":"Independent assessment","视频与主动回忆":"Video and recall","直接进入文字活动":"Continue with text"
 };
 
+Object.assign(labelsEN, {
+  "从记录隐藏": "Hide from study history",
+  "只从学习记录隐藏此项。课程和能力证据仍会保留。继续？": "Hide this item from study history? The course and evidence will be retained.",
+  "第 {N} 行的类型须为常规、双向、开放回忆或严格。": "Line {N}: use front_back, bidirectional, open, or strict.",
+  "当前范围没有可开始此模式的记忆项。": "There are no eligible memory items for this mode.",
+  "保存草稿": "Save draft",
+  "核对服务器草稿": "Review server draft",
+  "交卷并查看复盘": "Submit exam and review results",
+  "时间已到。请检查服务器保存的答案后交卷。": "Time is up. Review the saved server answers before submitting.",
+  "作答暂存在此页面，刷新可能丢失。": "The answer is only in this page. Reloading may discard it.",
+  "已载入未提交草稿。刷新前请确认保存状态。": "Unsubmitted draft loaded. Check its save status before reloading.",
+  "正在保存本标签页的草稿…": "Saving the draft in this tab…",
+  "草稿已保存在本标签页，尚未提交。": "Draft saved in this tab. It has not been submitted.",
+  "我独立完成了本卷（自报）": "I completed this exam independently (self-reported)",
+  "独立声明只在本标签页恢复。": "The independence declaration is restored only in this tab.",
+  "核对到期交卷内容": "Review the expired exam",
+  "将提交的服务器答案": "Server answers that will be submitted",
+  "服务器保存": "Saved on the server",
+  "未同步，不会提交": "Not synced and will not be submitted",
+  "确认提交此服务器版本": "Submit this server version",
+  "该记忆项已不可回忆": "This item is no longer available",
+  "已跳过此项，先前成绩保留。": "This item was skipped. Earlier results were kept.",
+  "失效后跳过": "Skipped as unavailable",
+  "资料已有新版本。当前版本和你的草稿分别保留。": "A newer version exists. The current version and your draft are kept separately.",
+  "你的未保存草稿": "Your unsaved draft",
+  "把草稿载入编辑器": "Load draft into the editor",
+  "放弃此冲突草稿": "Discard this conflicting draft",
+  "请先处理与新版本冲突的草稿。": "Resolve the conflicting draft before saving.",
+  "已省略 Word 隐藏文字。": "Word hidden text was omitted.",
+  "部分字体符号请对照 Word 原件。": "Check the original Word file for font-specific symbols.",
+  "Word 超链接地址请查原件。": "Check the original Word file for hyperlink destinations.",
+  "多栏 PDF 的摘录顺序可能不同，请对照原件。": "Check the original PDF for the reading order of multiple columns."
+});
+
 function translate(text) {
   return studyLocale === "en" ? labelsEN[text] || text : text;
 }
@@ -363,17 +397,24 @@ function shortInquiryTitle(question) {
 
 function markdownCells(row) {
   const cells = [""];
-  let inCode = false, pipes = 0;
+  let delimiter = 0, pipes = 0;
   row = row.trim();
   for (let i = 0; i < row.length; i++) {
     const character = row[i];
     if (character === "\\" && (row[i + 1] === "|" || row[i + 1] === "\\")) {
       cells[cells.length - 1] += row[++i];
-    } else if (character === "|" && !inCode) {
+    } else if (character === "\x60") {
+      const length = row.slice(i).match(/^\x60+/)[0].length;
+      if (length === delimiter) delimiter = 0;
+      else if (!delimiter && [...row.slice(i + length).matchAll(/\x60+/g)].some(match => match[0].length === length)) {
+        delimiter = length;
+      }
+      cells[cells.length - 1] += row.slice(i, i + length);
+      i += length - 1;
+    } else if (character === "|" && !delimiter) {
       pipes++;
       cells.push("");
     } else {
-      if (character === "\x60") inCode = !inCode;
       cells[cells.length - 1] += character;
     }
   }
@@ -430,7 +471,7 @@ function inquiryText(response, className = "answer", blocks = studyMarkdownBlock
       continue;
     }
     let lists = [];
-    const text = lines.join("\n").replace(/([=×÷])[^\S\r\n]*\n[^\S\r\n]*(?=[\d(（])/gu, "$1 ");
+    const text = lines.join("\n").replace(/([=×÷])[^\S\r\n]*\n[^\S\r\n]*(?![1-9]\d{0,2}(?:\.\s|[）)、]))(?=[\d(（])/gu, "$1 ");
     const rows = text.split("\n").flatMap(line => compactNumberedSteps(line).split("\n"));
     for (let i = 0; i < rows.length; i += 1) {
       const raw = rows[i];
@@ -511,8 +552,8 @@ function renderInquiryPoints(answerBlock) {
 
 function inquiryLanguages(response) {
   const blocks = studyMarkdownBlocks(response);
-  const line = blocks.findLastIndex(block => !block.code && block.lines.some(text => text.trim() === "<<EN>>"));
-  const separator = line >= 0 ? blocks[line].lines.findLastIndex(text => text.trim() === "<<EN>>") : -1;
+  const line = blocks.findIndex(block => !block.code && block.lines.some(text => text.trim() === "<<EN>>"));
+  const separator = line >= 0 ? blocks[line].lines.findIndex(text => text.trim() === "<<EN>>") : -1;
   if (separator < 0) return inquiryText(response);
   const parts = [
     [...blocks.slice(0, line), {lines: blocks[line].lines.slice(0, separator)}],
@@ -521,7 +562,9 @@ function inquiryLanguages(response) {
   if (parts.some(part => !part.some(block => block.lines.some(text => text.trim())))) return inquiryText(response);
   const container = node("div");
   for (const [index, language] of ["zh", "en"].entries()) {
-    const block = inquiryText("", "answer", parts[index]);
+    const localized = parts[index].map(block => block.code ? block :
+      {...block, lines: block.lines.filter(line => line.trim() !== "<<EN>>")});
+    const block = inquiryText("", "answer", localized);
     block.dataset.contentLanguage = language;
     block.lang = language === "en" ? "en" : "zh-Hans";
     block.hidden = studyLocale !== language;

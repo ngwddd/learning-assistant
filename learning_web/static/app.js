@@ -208,12 +208,13 @@ async function recent(before) {
     delete open.dataset.studyLabel;
     open.textContent = title;
     open.append(node("span", " · "), node("span", kind));
-    const remove = button("删除", async () => {
+    const removeLabel = entry.kind === "course" && entry.pending ? "删除" : "从记录隐藏";
+    const remove = button(removeLabel, async () => {
       if (entry.kind === "course" && entry.pending) {
         await discardCourse({sessionId: entry.id}, await workspaceKey("course"));
         return;
       }
-      if (!confirm(translate("从学习记录删除这条记录？"))) return;
+      if (!confirm(translate("只从学习记录隐藏此项。课程和能力证据仍会保留。继续？"))) return;
       await api("workspace/hide", {id: entry.id, kind: entry.kind});
       if (entry.kind === "course" && tabStorage.getItem(state.sessionKey) === entry.id) {
         tabStorage.removeItem(state.sessionKey);
@@ -222,9 +223,9 @@ async function recent(before) {
       clearCourseJob(storage, entry.id);
       await recent();
     });
-    remove.dataset.studyAria = "删除";
+    remove.dataset.studyAria = removeLabel;
     remove.dataset.ariaSubject = title;
-    remove.setAttribute("aria-label", translate("删除") + " " + title);
+    remove.setAttribute("aria-label", translate(removeLabel) + " " + title);
     row.append(open);
     if (entry.kind === "course" && !entry.pending) {
       row.append(button("查看上次反馈", () => savedFeedback(entry.id, undefined, () => {

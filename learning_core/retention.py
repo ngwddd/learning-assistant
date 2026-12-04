@@ -14,7 +14,7 @@ from teaching_policy import term_key
 from learning_contracts.vocabulary import KINDS
 from learning_policy import EVIDENCE_FRESH_DAYS
 from errors import ToolError
-from answer_verification import _number, quantity, width_fold
+from answer_verification import _number, bare_unit, quantity, width_fold
 import learning_clock
 from learning_core.lessons import lesson_inventory
 from storage.common import content_digest
@@ -56,8 +56,7 @@ def matches(given, expected, kind):
         return observed == reference
     if _card_field(given, kind) == _card_field(expected, kind):
         return True
-    value = _count(expected)
-    return value is not None and _count(given) == value
+    return False
 
 
 def _count(text):
@@ -68,7 +67,7 @@ def _count(text):
     if len(count) == 1 and count in digits:
         return digits.index(count)
     numeral = re.fullmatch(r"(?:([一二三四五六七八九])百)?(?:([一二三四五六七八九]?)十|零)?([一二三四五六七八九])?", count)
-    if numeral and (numeral[1] or "十" in count):
+    if numeral and (numeral[1] or "十" in count) and not re.fullmatch(r".百[一二三四五六七八九]", count):
         return (100 * digits.index(numeral[1] or "零") +
                 (10 * digits.index(numeral[2] or "一") if "十" in count else 0) +
                 digits.index(numeral[3] or "零"))
@@ -81,6 +80,10 @@ def _card_field(value, kind):
     measured = quantity(value)
     if measured is not None:
         return measured
+    if unit := bare_unit(value):
+        return ("unit", *unit)
+    if (number := _count(value)) is not None:
+        return ("number", number)
     folded = width_fold(value).strip()
     # Preserve case for short unrecognized unit-like symbols, while normalizing ordinary phrases.
     unit_like = re.fullmatch(r"[-+]?[0-9]+(?:\.[0-9]+)?\s*[A-Za-zµμΩ]{1,3}", folded)
@@ -452,7 +455,7 @@ def evidence(db, ident, action, args):
     else:
         verdict = "correct" if matches(answer, correct, item["kind"]) else "miss"
     return _finish(db, event, verdict, answer, "exact" if verdict in ("correct", "miss") else "recorded",
-                   reveal=correct if verdict != "pending" else None)
+                   reveal=correct if verdict not in ("pending", "skipped") else None)
 
 
 def review_details(db, ident):

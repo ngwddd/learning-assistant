@@ -6,7 +6,7 @@ from operator import add, mul, sub, truediv
 import re
 from unicodedata import category, normalize
 
-from answer_verification import _number
+from answer_verification import _number, quantity, width_fold
 from .validation import input_schema
 
 TEXT = {"type": "string", "minLength": 1, "maxLength": 800}
@@ -41,6 +41,21 @@ SCHEMA = input_schema({"items": {"type": "array", "minItems": 3, "maxItems": 3, 
 def _signature(value):
     return "".join(char for char in normalize("NFKC", value).casefold()
                    if not (char.isspace() or category(char).startswith("P")))
+
+
+def _option_signature(value, *, legacy):
+    text = width_fold(value)
+    if legacy and re.search(r"\d", text):
+        return " ".join(text.split())
+    measured = quantity(value)
+    if measured is not None:
+        return measured
+    number = _number(value)
+    if number is not None:
+        return ("number", number)
+    if re.search(r"\d", text):
+        return " ".join(text.split())
+    return _signature(text)
 
 
 def _text(value):
@@ -94,11 +109,11 @@ def validate_quiz(items, answers, *, legacy=True, sizes=(1, 3, 4)):
             seen.add(signature)
             if not all(_text(option.get(lang)) for option in options):
                 raise ValueError("复习题选项为空")
-            if len({_signature(option[lang]) for option in options}) != 4:
+            if len({_option_signature(option[lang], legacy=legacy) for option in options}) != 4:
                 raise ValueError("复习题选项重复")
         if not legacy:
             for option in options:
-                left, right = (_number(option[lang]) for lang in ("zh", "en"))
+                left, right = (quantity(option[lang]) or _number(option[lang]) for lang in ("zh", "en"))
                 if left is not None and right is not None and left != right:
                     raise ValueError("复习题中英文数值选项不一致")
     if any(index not in {str(n) for n in range(len(items))} or type(choice) is not int or choice not in range(4)

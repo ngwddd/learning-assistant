@@ -100,9 +100,9 @@ async function abilityProfile(beforeId) {
         for (const item of ability.next_steps) {
           const summary = ability.evidence_details?.[item.dimension];
           details.append(node("p", translate(dimensions[item.dimension]) + " · " + translate(item.reason) +
-            (summary?.last_at ? " 最近记录 " + new Date(summary.last_at).toLocaleString() + "。" : "") +
+            (summary?.last_at ? " 最近记录 " + formatAccountTime(summary.last_at) + "。" : "") +
             (item.available_at && new Date(item.available_at) > new Date() ?
-              " 下次复测 " + new Date(item.available_at).toLocaleString() + " 后可进行。" : "")));
+              " 下次复测 " + formatAccountTime(item.available_at) + " 后可进行。" : "")));
           if (item.action === "recall") {
             actions(details, button("用课程术语卡回忆", async () => {
               const deck = await api("memory/from_lesson", {session_id: course.session_id, node_code: ability.code});
@@ -166,17 +166,19 @@ function versionComparison(data) {
 
 $("#material-library").addEventListener("click", () => perform(() => materialLibrary(), $("#material-library")));
 
-async function materialLibrary(archived = false, beforeId) {
+async function materialLibrary(archived = false, beforeId, previous = []) {
   const data = await api("library/list", {include_archived: archived, ...(beforeId && {before_id: beforeId})});
   show("学习资料库");
-  const returnTo = () => materialLibrary(archived, beforeId);
+  const returnTo = () => materialLibrary(archived, beforeId, previous);
   actions(result, button("新增资料", () => materialEditor(undefined, returnTo)), button(archived ? "隐藏归档" : "含归档资料",
     () => materialLibrary(!archived)));
   for (const item of data.items) {
-    actions(result, button(item.title + " · v" + item.revision + (item.archived ? " · 已归档" : ""),
+    actions(result, button(item.title + " · v" + item.revision + " · " + item.id.slice(-6) + (item.archived ? " · 已归档" : ""),
       async () => materialEditor(await api("library/open", {id: item.id}), returnTo)));
   }
-  if (data.next) actions(result, button("下一页", () => materialLibrary(archived, data.next)));
+  if (previous.length) actions(result, button("上一页", () =>
+    materialLibrary(archived, previous.at(-1), previous.slice(0, -1))));
+  if (data.next) actions(result, button("下一页", () => materialLibrary(archived, data.next, [...previous, beforeId])));
 }
 
 function pinnedMaterial(item) {
@@ -201,25 +203,65 @@ function materialEditor(item, returnTo = materialLibrary) {
       field.maxLength = 3000;
       field.classList.add("material-edit");
     }, "textarea");
-    const draftId = item ? item.id + ":v" + item.revision : "new";
+    const draftId = item?.id || "new";
     const key = state.sessionKey && state.sessionKey + ":material-edit:" + draftId;
     const draft = draftCache.read(key);
-    if (draft) {
+    const changed = () => title.value !== (item?.title || "") || content.value !== (item?.content || "");
+    let unresolved = Boolean(draft && draft.base !== item?.revision);
+    const storeDraft = () => draftCache.write(key, changed()
+      ? {title: title.value, content: content.value, base: item?.revision} : null, {urgent: true});
+    const conflict = node("div");
+    const count = node("p", "", "line-note");
+    const updateCount = () => { count.textContent = content.value.length + " / 3000"; };
+    const showConflict = copy => {
+      conflict.replaceChildren(node("p", "资料已有新版本。当前版本和你的草稿分别保留。"));
+      const snapshot = input("你的未保存草稿", conflict, field => {
+        field.readOnly = true;
+        field.rows = 5;
+        field.value = copy.content;
+      }, "textarea");
+      actions(conflict, button("把草稿载入编辑器", () => {
+        if (changed() && !confirm(translate("用先前的草稿替换编辑器中的文字？"))) return;
+        title.value = copy.title;
+        content.value = snapshot.value;
+        unresolved = false;
+        conflict.replaceChildren();
+        storeDraft();
+        updateCount();
+      }), button("放弃此冲突草稿", () => {
+        if (!confirm(translate("放弃未保存的资料草稿？"))) return;
+        draftCache.write(key, null);
+        unresolved = false;
+        conflict.replaceChildren();
+      }));
+    };
+    if (unresolved) showConflict(draft);
+    else if (draft) {
       title.value = draft.title;
       content.value = draft.content;
       result.append(node("p", "已恢复未保存的资料草稿。", "line-note"));
     }
-    const changed = () => title.value !== (item?.title || "") || content.value !== (item?.content || "");
-    const storeDraft = () => draftCache.write(key, changed() ? {title: title.value, content: content.value} : null);
-    title.addEventListener("input", storeDraft);
-    content.addEventListener("input", storeDraft);
+    updateCount();
+    result.append(count, conflict);
+    title.addEventListener("input", () => { if (!unresolved) storeDraft(); });
+    content.addEventListener("input", () => {
+      if (!unresolved) storeDraft();
+      updateCount();
+    });
     actions(result, button("保存资料", async () => {
+      if (unresolved) throw new Error(translate("请先处理与新版本冲突的草稿。"));
       title.readOnly = content.readOnly = true;
       try {
         await api("library/save", {title: title.value.trim(), content: content.value,
           ...(item && {id: item.id, base_revision: item.revision})});
         draftCache.write(key, null);
         await returnTo();
+      } catch (error) {
+        if (item && error.code === "E_CONFLICT") {
+          await storeDraft();
+          return materialEditor(await api("library/open", {id: item.id}), returnTo);
+        }
+        throw error;
       } finally {
         title.readOnly = content.readOnly = false;
       }

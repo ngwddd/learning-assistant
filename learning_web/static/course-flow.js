@@ -103,7 +103,7 @@ async function openCourse(sid, focusReview, stage) {
   if (stage?.retest && !practice.review_nodes?.includes(focusReview)) {
     const due = practice.mastery_practice?.[focusReview]?.available_at;
     show("课程复测");
-    result.append(node("p", due ? translate("下次复测") + " · " + new Date(due).toLocaleString()
+    result.append(node("p", due ? translate("下次复测") + " · " + formatAccountTime(due)
       : "该知识点当前没有已开放的复测。可查看讲解或返回能力档案。"));
     actions(result, button("打开节点讲解", () => nodeActivity(sid, focusReview)),
       button("返回能力档案", () => abilityProfile()));
@@ -135,7 +135,7 @@ async function openCourse(sid, focusReview, stage) {
       }, true));
     } else {
       const dates = Object.values(practice.mastery_practice || {}).map(item => item.available_at).filter(Boolean).sort();
-      result.append(node("p", dates[0] ? translate("下次复测") + " · " + new Date(dates[0]).toLocaleString()
+      result.append(node("p", dates[0] ? translate("下次复测") + " · " + formatAccountTime(dates[0])
         : "当前没有待做内容，可以查看课程目录。", "lesson-copy"));
     }
     return;
@@ -304,11 +304,28 @@ function courseExercise(course, task, saved = "", assist = "") {
     input.maxLength = 8000;
     input.value = draftCache.read(draftKey) ?? saved;
   }, "textarea");
-  if (draftKey) field.addEventListener("input", () => {
-    draftCache.write(draftKey, field.value || null);
+  const draftStatus = node("p", "", "line-note");
+  draftStatus.setAttribute("role", "status");
+  const memoryOnly = "作答暂存在此页面，刷新可能丢失。";
+  labelText(draftStatus, sensitiveDraftAllowed() && draftCache.read(draftKey) !== null
+    ? "已载入未提交草稿。刷新前请确认保存状态。" : memoryOnly);
+  result.append(draftStatus);
+  let draftRevision = 0;
+  let confirmed = field.value;
+  if (draftKey) field.addEventListener("input", async () => {
+    const revision = ++draftRevision;
+    const value = field.value;
+    labelText(draftStatus, sensitiveDraftAllowed() ? "正在保存本标签页的草稿…" : memoryOnly);
+    if (await draftCache.write(draftKey, value, {urgent: true}) && revision === draftRevision) {
+      confirmed = value;
+      labelText(draftStatus, "草稿已保存在本标签页，尚未提交。");
+    } else if (revision === draftRevision) labelText(draftStatus, memoryOnly);
   });
-  if (accountMode) result.append(node("p", sensitiveDraftAllowed() ? "未提交作答在本标签页保留最多 30 分钟。" :
-    "未提交作答仅保留在当前页面会话。可在账号与隐私中启用刷新恢复。", "line-note"));
+  window.addEventListener("beforeunload", event => {
+    if (field.value === confirmed || !field.value && !draftRevision) return;
+    event.preventDefault();
+    event.returnValue = "";
+  }, {signal: state.view.signal});
   if (task.answer_unit) result.append(node("p", translate("答案单位") + " · " + task.answer_unit, "line-note"));
   else if (task.verification_type === "numeric") result.append(node("p", "填写最终数值", "line-note"));
   const feedback = node("p", assist, "practice-hint");
@@ -332,6 +349,7 @@ function courseExercise(course, task, saved = "", assist = "") {
       feedback.hidden = false;
       feedback.textContent = reply.verification_note || translate("请按题目要求填写答案。");
     } else {
+      confirmed = field.value;
       draftCache.write(draftKey, null);
       if (reply.evidence === "pending-judge") await checkCourseAnswer(course, scope, reply.attempt_id, answer, task.prompt);
       else courseFeedback(course, scope, reply, answer, task.prompt);

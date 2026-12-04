@@ -1,5 +1,6 @@
 """Versioned workspace knowledge, material and preference records."""
 
+import re
 import unicodedata
 
 from errors import ToolError
@@ -63,9 +64,15 @@ def list_notes(db, args):
         filters.append("parent_id=?")
         params.append(args["parent_id"])
     if query := args.get("query", "").strip():
-        filters.append("(instr(study_casefold(question),study_casefold(?))>0 OR "
-                       "instr(study_casefold(answer),study_casefold(?))>0)")
-        params.extend((query, query))
+        if re.fullmatch(r"[\u3400-\u9fff\s]+", query):
+            filters.append("(instr(replace(study_casefold(question),' ',''),?)>0 OR "
+                           "instr(replace(study_casefold(answer),' ',''),?)>0)")
+            joined = "".join(query.split())
+            params.extend((joined, joined))
+        else:
+            filters.append("(instr(study_casefold(question),study_casefold(?))>0 OR "
+                           "instr(study_casefold(answer),study_casefold(?))>0)")
+            params.extend((query, query))
     if args.get("before_id"):
         filters.append("rowid < (SELECT rowid FROM knowledge_note WHERE id=?)")
         params.append(args["before_id"])
@@ -119,7 +126,7 @@ def save_material(db, args):
         if row["archived"] or row["revision"] != args.get("base_revision"):
             raise ToolError("E_CONFLICT", "资料已归档或版本已更改，请重新打开")
         old_scope = read_material_scope(db, ident, row["revision"])
-        if extraction is None and row["content"] == args["content"]:
+        if extraction is None:
             extraction = old_scope
         if (row["title"], row["content"]) == (args["title"], args["content"]) and extraction == old_scope:
             return {"id": ident, "revision": row["revision"], "digest": digest}

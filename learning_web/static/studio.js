@@ -158,7 +158,9 @@ function activeExam(sid, code, data, change, abort) {
   const selfReport = () => independent.checked ? {independent: true} : {};
   const statement = node("label", "我独立完成了本卷（自报）");
   statement.prepend(independent);
-  result.append(statement, feedback);
+  const confirmation = section("核对到期交卷内容");
+  confirmation.hidden = true;
+  result.append(statement, node("p", "独立声明只在本标签页恢复。", "line-note"), feedback, confirmation);
 
   let revision = p.revision;
   let saved = p.items.map(({id, answer}) => ({id, answer}));
@@ -176,7 +178,7 @@ function activeExam(sid, code, data, change, abort) {
     left.length === right.length && left.every((answer, i) => answer.id === right[i].id && answer.answer === right[i].answer);
   const draftKey = state.sessionKey && state.sessionKey + ":exam-draft:" + p.id;
   const previousDraft = draftCache.read(draftKey);
-  const restoreDraft = !p.expired && previousDraft?.revision === revision &&
+  const restoreDraft = previousDraft && (p.expired || previousDraft.revision === revision) &&
     previousDraft.answers?.length === inputs.length && previousDraft.answers.every(
       (answer, index) => answer.id === inputs[index][0] && typeof answer.answer === "string");
   if (restoreDraft) {
@@ -299,7 +301,7 @@ function activeExam(sid, code, data, change, abort) {
     if (finalizing || expired) return;
     clearTimeout(dirtyTimer);
     feedback.textContent = "有新修改尚未保存";
-    draftCache.write(draftKey, {revision, answers: draft()});
+    draftCache.write(draftKey, {revision, answers: draft()}, {urgent: true});
     updateReloadWarning();
     // Near the deadline avoid waiting for another full debounce interval.
     dirtyTimer = setTimeout(() => flush().catch(failed), remaining() <= 1000 ? 0 : 250);
@@ -308,7 +310,8 @@ function activeExam(sid, code, data, change, abort) {
   const reconcile = async () => {
     const local = draft();
     const {paper} = await readServer();
-    if (paper.status !== "active" || paper.expired) return examDesk(sid, code, {...data, paper});
+    if (paper.status !== "active") return examDesk(sid, code, {...data, paper});
+    if (paper.expired) return showSubmission(paper);
     const server = paper.items.map(({id, answer}) => ({id, answer}));
     const conflicts = local.flatMap((item, i) => item.answer !== saved[i].answer && server[i].answer !== saved[i].answer
       && item.answer !== server[i].answer ? [i + 1] : []);
@@ -317,10 +320,45 @@ function activeExam(sid, code, data, change, abort) {
     inputs.forEach(([, input], i) => { input.value = local[i].answer === saved[i].answer ? server[i].answer : local[i].answer; });
     revision = paper.revision;
     saved = server;
+    if (sameAnswers(draft(), saved)) draftCache.write(draftKey, null);
+    else draftCache.write(draftKey, {revision, answers: draft()}, {urgent: true});
     updateReloadWarning();
     syncClock(paper);
     feedback.textContent = sameAnswers(draft(), saved) ? "草稿已与服务器同步" : "草稿已合并，尚未保存";
   };
+  function showSubmission(paper) {
+    syncClock(paper);
+    lockFields();
+    const local = new Map(draft().map(({id, answer}) => [id, answer]));
+    confirmation.replaceChildren(node("h3", "将提交的服务器答案"));
+    paper.items.forEach((item, index) => {
+      const box = section(translate("题目") + " " + (index + 1));
+      box.append(inquiryText(item.prompt), node("p", translate("服务器保存") + " · " + (item.answer || translate("未答"))));
+      if (local.get(item.id) !== item.answer) {
+        box.append(node("p", translate("未同步，不会提交") + " · " + (local.get(item.id) || translate("未答")), "line-note"));
+      }
+      confirmation.append(box);
+    });
+    actions(confirmation, button("确认提交此服务器版本", async () => {
+      if (!current() || finalizing) return;
+      finalizing = true;
+      lockFields();
+      try {
+        const receipt = await api("exam/submit", {paper_id: p.id, revision: paper.revision, answers: [],
+          use_saved: true, ...selfReport()});
+        draftCache.write(draftKey, null);
+        return examDesk(sid, code, receipt);
+      } catch (error) {
+        confirmation.hidden = true;
+        failed(error);
+      } finally {
+        finalizing = false;
+        if (current()) lockFields();
+      }
+    }, true));
+    confirmation.hidden = false;
+    confirmation.querySelector("button").focus();
+  }
   const finish = async submit => {
     if (finalizing) return;
     if (!submit && !window.confirm("中止后这份试卷将关闭。继续吗？")) return;
@@ -347,14 +385,12 @@ function activeExam(sid, code, data, change, abort) {
       } else if (expired || remaining() <= 0) {
         const {paper} = await readServer();
         if (paper.status !== "active") return examDesk(sid, code, {...data, paper});
-        const count = paper.items.filter(item => item.answer.trim()).length;
-        if (window.confirm("服务器最后保存的版本已作答 " + count + " 题。确认用此版本交卷？")) {
-          await change("submit", {paper_id: p.id, revision: paper.revision, answers: [],
-            use_saved: true, ...selfReport()});
-        }
+        showSubmission(paper);
       } else {
-        await change("submit", {paper_id: p.id, revision, answers: draft(),
+        const receipt = await api("exam/submit", {paper_id: p.id, revision, answers: draft(),
           use_saved: false, ...selfReport(), confirm_blank: unanswered === inputs.length});
+        draftCache.write(draftKey, null);
+        await examDesk(sid, code, receipt);
       }
     } catch (error) {
       failed(error);
@@ -363,7 +399,8 @@ function activeExam(sid, code, data, change, abort) {
       try {
         const {paper} = await readServer();
         if (paper.status !== "active") return examDesk(sid, code, {...data, paper});
-        syncClock(paper);
+        if (paper.expired) showSubmission(paper);
+        else syncClock(paper);
       } catch (recoveryError) {
         failed(recoveryError);
       }
@@ -403,10 +440,12 @@ async function mediaDesk(sid, code, loaded, activityRevision) {
   for (const e of data.resources.filter(item => item.matches)) {
     const box = section(e.title);
     box.append(node("p", [e.publisher, e.language, e.objective, e.matches ? "匹配本节点" : "资源目录"].join(" · ")));
+    const draftKey = state.sessionKey && state.sessionKey + ":answer:media:" + data.path_id + ":" + code + ":" + e.id;
     const record = async (action, answer) => {
       const linked = activityRevision && e.matches && action === "recall";
       const saved = await api("media/record", {...target, path_id: data.path_id, resource_id: e.id, action,
         ...(answer ? {answer} : {}), ...(linked ? {activity_revision: activityRevision} : {})});
+      if (action === "recall" || action === "skip") draftCache.write(draftKey, null);
       return linked ? nodeActivity(sid, code) : mediaDesk(sid, code, saved, activityRevision);
     };
     if (e.url) {
@@ -425,6 +464,8 @@ async function mediaDesk(sid, code, loaded, activityRevision) {
       actions(box, button("重新核验链接", async () => mediaDesk(sid, code, await api("media/check", {...target, resource_id: e.id}), activityRevision)));
     }
     const recall = node("textarea");
+    recall.value = draftCache.read(draftKey) ?? "";
+    recall.addEventListener("input", () => draftCache.write(draftKey, recall.value || null, {urgent: true}));
     if (e.segment) {
       const citation = node("a", "查看发布方字幕");
       citation.href = e.segment.source;
