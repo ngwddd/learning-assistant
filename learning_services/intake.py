@@ -95,14 +95,20 @@ def _word_run(element, warnings, depth=0):
     return "".join(_word_run(child, warnings, depth + 1) for child in element)
 
 
-def _word_children(parent, tag, depth=0):
-    if depth > 48:
-        raise ValueError("Word table wrapper nesting exceeds extraction limit")
-    for child in parent:
-        if child.tag == _WORD + tag:
+def _word_children(parent, tag):
+    wrappers = {_WORD + name for name in ("sdt", "sdtContent", "customXml", "ins", "moveTo")}
+    expected = _WORD + tag
+    stack = [iter(parent)]
+    while stack:
+        child = next(stack[-1], None)
+        if child is None:
+            stack.pop()
+        elif child.tag == expected:
             yield child
-        elif child.tag in {_WORD + name for name in ("sdt", "sdtContent", "customXml", "ins", "moveTo")}:
-            yield from _word_children(child, tag, depth + 1)
+        elif child.tag in wrappers:
+            if len(stack) >= 48:
+                raise ValueError("Word table wrapper nesting exceeds extraction limit")
+            stack.append(iter(child))
 
 
 def _word_rows(table, cell_content, prefix="表格第 "):
