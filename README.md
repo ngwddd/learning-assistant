@@ -76,6 +76,6 @@ Run the acceptance suites from the source checkout to verify MCP, the learning w
 python -X utf8 verify_mvp.py
 ```
 
-私有 HTTPS 站点使用独立工作区登录。桌面与移动布局按可用宽度切换，浏览器听写受设备支持和权限影响。公开发布记录包含各版本的变更、制品和已知限制。 [V0.4.4 RC1](https://github.com/ngwddd/learning-assistant/releases/tag/v0.4.4-rc1) · [全部版本](https://github.com/ngwddd/learning-assistant/releases)
+私有 HTTPS 站点使用独立工作区登录。桌面与移动布局按可用宽度切换，浏览器听写受设备支持和权限影响。公开发布记录包含各版本的变更、制品和已知限制。 [V0.4.4 RC1 部署修订](https://github.com/ngwddd/learning-assistant/releases/tag/v0.4.4-rc1.post1) · [全部版本](https://github.com/ngwddd/learning-assistant/releases)
 
-The private HTTPS site uses workspace sign-in. The layout adapts to available width, and dictation depends on browser support and microphone permission. Release pages list version-specific changes, artifacts, and known limitations. [V0.4.4 RC1](https://github.com/ngwddd/learning-assistant/releases/tag/v0.4.4-rc1) · [Release history](https://github.com/ngwddd/learning-assistant/releases)
+The private HTTPS site uses workspace sign-in. The layout adapts to available width, and dictation depends on browser support and microphone permission. Release pages list version-specific changes, artifacts, and known limitations. [V0.4.4 RC1 deployment revision](https://github.com/ngwddd/learning-assistant/releases/tag/v0.4.4-rc1.post1) · [Release history](https://github.com/ngwddd/learning-assistant/releases)

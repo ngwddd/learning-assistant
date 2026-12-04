@@ -67,6 +67,17 @@ class ReviewFlowTest(TestCase):
             self.assertTrue(opened["note"]["generation"]["quiz_only"])
             result = expect(call, "quiz/submit", {"id": ident, "index": 0, "option": 0})
             self.assertIn("explanation_zh", result["items"][0])
+            workspace = Path(root) / "alpha"
+            extracted = restore(backup(workspace, Path(root) / "archives"), Path(root) / "restored")
+            self.assertEqual(extracted, Path(root) / "restored")
+            with closing(Store(extracted)) as restored:
+                self.assertEqual(restored.main.execute("SELECT answers FROM web_quiz WHERE note_id=?",
+                                                       (ident,)).fetchone()[0], '{"0": 0}')
+            with closing(Store(workspace)) as store, store.main:
+                store.main.execute("UPDATE knowledge_note SET answer=? WHERE id=?", ("unexpected", ident))
+            invalid = backup(workspace, Path(root) / "invalid-archives")
+            with self.assertRaisesRegex(ValueError, "原题自测来源无效"):
+                restore(invalid, Path(root) / "invalid-restored")
 
     def test_quick_quiz_variant_and_stable_history_page(self):
         with TemporaryDirectory() as root, running(root, QuizModel()) as call:

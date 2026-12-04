@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import uuid
 from contextlib import closing
@@ -186,8 +187,8 @@ def _check_knowledge_references(conn):
         if task_sid != target_sid or target_sid == source_sid or not any(
                 node["code"] == source_node for node in _reference_object(source_spec, "诊断源路径").get("nodes", [])):
             raise ValueError("快照中的跨课程诊断引用不一致")
-    for memory_id, basis, metadata, parent in conn.execute(
-            "SELECT memory_id,memory_basis,generation,parent_id FROM knowledge_note "
+    for note_id, answer, memory_id, basis, metadata, parent in conn.execute(
+            "SELECT id,answer,memory_id,memory_basis,generation,parent_id FROM knowledge_note "
             "WHERE memory_basis IS NOT NULL OR generation IS NOT NULL"):
         if basis is not None:
             snapshot = _reference_object(basis, "知识记忆版本")
@@ -204,6 +205,20 @@ def _check_knowledge_references(conn):
                 raise ValueError("快照中的知识解释引用了不一致的记忆内容版本")
         if metadata is not None:
             provenance = _reference_object(metadata, "知识生成记录")
+            if provenance.get("quiz_only") is True:
+                # Direct quizzes intentionally store no answer and never run knowledge_answer.
+                # Accept only that saved shape; ordinary model notes still need their ledger records.
+                hashes = provenance.get("material_digests")
+                if (set(provenance) != {"mode", "quiz_only", "used_materials", "material_digests"}
+                        or provenance["mode"] != "memory" or answer != "" or parent is not None
+                        or memory_id is not None or basis is not None
+                        or not isinstance(hashes, list) or len(hashes) > 4
+                        or not all(isinstance(item, str) and re.fullmatch(r"[a-f0-9]{64}", item) for item in hashes)
+                        or len(hashes) != len(set(hashes)) or provenance["used_materials"] is not bool(hashes)
+                        or not conn.execute("SELECT 1 FROM web_quiz WHERE note_id=? AND session_id IS NULL "
+                                            "AND node_code IS NULL AND lesson_digest IS NULL", (note_id,)).fetchone()):
+                    raise ValueError("快照中的原题自测来源无效")
+                continue
             run_id = provenance.get("run_id")
             run = conn.execute("SELECT provider,model,prompt_version FROM web_model_run WHERE id=? "
                                "AND task='knowledge_answer' AND status='ok'",
