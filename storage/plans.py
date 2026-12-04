@@ -34,9 +34,10 @@ class PlanRecords:
         return rows
 
     def maximum_band_number(self, sid):
-        return self.main.execute(
-            "SELECT MAX(CAST(SUBSTR(json_extract(b.value,'$.code'),2) AS INTEGER)) "
-            "FROM path p, json_each(p.spec,'$.bands') b WHERE p.session_id=?", (sid,)).fetchone()[0] or 0
+        versions = self.main.execute("SELECT spec FROM path WHERE session_id=?", (sid,))
+        codes = (band.get("code") for (raw,) in versions for band in _load(raw, {}).get("bands", ()))
+        return max((int(code[1:]) for code in codes if isinstance(code, str) and
+                    code.startswith("B") and code[1:].isascii() and code[1:].isdigit()), default=0)
 
     def path_version(self, sid, version):
         return self.main.execute("SELECT id,spec,status FROM path WHERE session_id=? AND version=?",

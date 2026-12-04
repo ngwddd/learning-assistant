@@ -40,8 +40,7 @@ def restrict(db, tables):
         allowed = (
             (
                 action in operations and (domain == "main" or action == sql.SQLITE_READ and domain is None)
-                and (first in tables or action == sql.SQLITE_READ
-                     and first in {"sqlite_master", "json_each", "json_tree"})
+                and (first in tables or action == sql.SQLITE_READ and first == "sqlite_master")
                 or action in control
                 or action == sql.SQLITE_FUNCTION and second not in prohibited
                 or action == sql.SQLITE_PRAGMA and (

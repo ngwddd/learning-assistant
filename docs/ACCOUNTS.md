@@ -4,9 +4,9 @@
 
 Sign in with an existing password, or select activation if you were issued a legacy workspace token or activation code. The initial activation window is 72 hours. Contact the maintainer for access or a password reset.
 
-新密码默认至少 8 个字符。系统拒绝常见弱密码。维护者可设置 `STUDY_AUTH_MIN_PASSWORD_LENGTH`，范围为 8 至 128。首页问题草稿与课内作答可在同一个标签页、重新登录同一个账号后继续。粘贴资料默认只保留在页面内存中，用户可主动允许本标签页恢复摘录。刷新后须重新选择未保存附件。主动退出会清除草稿。
+新密码默认至少 15 个字符。账号升级撤销旧会话，旧短密码可用于受限改密。未提交的敏感作答和实践记录默认为页面会话保留。在账号与隐私中允许后，可在同一标签页恢复最多 30 分钟。粘贴资料须明确勾选才缓存。刷新后须重新选择未保存附件。退出和自然过期会清除敏感草稿。
 
-New passwords require at least eight characters by default and cannot be a common weak password. Operators can set `STUDY_AUTH_MIN_PASSWORD_LENGTH` to a value from 8 to 128. Question and answer drafts can resume after reauthentication to the same account in the same tab. Pasted excerpts stay in page memory unless the learner opts into recovery in that tab. Select unsaved attachments again after reloading. Signing out clears local drafts.
+New passwords require at least 15 characters by default. The identity migration revokes prior sessions and lets users with a short legacy password sign in to replace it. Sensitive answer and practice drafts stay in the page session by default. Account privacy settings allow same-tab recovery for up to 30 minutes. Pasted excerpts require explicit opt-in. Select unsaved attachments again after reloading. Sign-out and session expiry clear sensitive drafts.
 
 | 独立账号数据 / Identity data | 内容 / Contents |
 | --- | --- |
@@ -50,8 +50,8 @@ Production uses `STUDY_AUTH_MODE=accounts` and `STUDY_AUTH_DB=/data/auth/account
 
 备份应与学习工作区归档分开。账号快照移除会话、CSRF 密钥和待用激活摘要。将归档复制到受控的加密异地位置，并记录独立 SHA-256。用隔离目录核验恢复，切换前核对最新停用状态、已轮换密码及学习账本。不要将旧归档直接覆盖生产账号库。确需回滚时先停止写入，保全当前账号状态及各工作区数据库，用维护窗口处理旧版本无法识别的新账号。旧二进制直接接回旧密钥会绕过已实施的账号状态变更。
 
-`backup-set` 在同一个私有目录生成独立账号快照和绑定工作区归档，记录文件摘要及账号与工作区对应关系。执行前暂停 Web、MCP 和账号管理写入，各数据库由 SQLite 依次取快照。把输出的清单摘要独立保存，`restore-check-set` 会核对摘要并在临时目录演练恢复。
+`backup-set` 在同一个私有目录生成独立账号快照和绑定工作区归档。工具先获取全部工作区模型和写入锁，再获取账号写入锁，捕获期间不提交学习和账号变更。维护窗口有助于减少用户等待。把输出的清单摘要独立保存，`restore-check-set` 会核对摘要并在临时目录演练恢复。
 
-`backup-set` writes separate identity and workspace archives into one private directory with the binding map and checksums. Pause Web, MCP, and account administration writes first. SQLite snapshots are taken in sequence. Store the printed manifest digest separately. `restore-check-set` verifies the digest and rehearses recovery in a temporary directory.
+`backup-set` writes separate identity and workspace archives into one private directory. It takes all workspace model and write locks and then reserves the identity writer before capturing sequential SQLite snapshots. Schedule a maintenance window to limit user wait times. Store the printed manifest digest separately. `restore-check-set` verifies the digest and rehearses recovery in a temporary directory.
 
 Quiz corrections use `python -m learning_services.quiz_corrections --workspace PATH --note NOTE_ID --question 1 --correction PRIVATE.json`. The private JSON has `reason` and `replacement` fields. The replacement is a validated bilingual four-choice question. The stored correction is bound to the original frozen content, and retakes substitute the reviewed entry while old selected answers remain in place.
