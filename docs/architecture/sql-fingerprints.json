@@ -15,7 +15,7 @@
   "learning_core.cycles.due": "8fcad172f101f8ed11bed3122c9519829886b2090f04fff0067d5932dde2feb6",
   "learning_core.cycles.inspect": "e65df1adf3bc5be352a057854ca45e651cad4809c07113603f7c9777be262502",
   "learning_core.cycles.record": "c1095b98c5dee9a1a9864c08e2c521ae38743aba5393ae637f0251a0c11d37f2",
-  "learning_core.disposition.is_blocked": "20d69c75c74d01ecd1f45fc8b539891a4c08d9b8c2f51065fbb7db7b5381a350",
+  "learning_core.disposition.is_blocked": "02988ed3ffed4b7c05db122ca8938096af1165d9b3e1af8470142776dea3db0b",
   "learning_core.domain._profile_entry": "fbe4b2d4f9376dc59207e38c0385ed1c85393ed3024f0cb9397e59000c07c6c6",
   "learning_core.domain.change_method": "2916fe70966bb0ad220ea4f7bbfa975a7ad87e3686c6bd4fee78fcd8886bdc7c",
   "learning_core.domain.latest_research": "b5954404b8f4446641e587b584b2d612c142b8894de488ca50bb5a337afef032",
@@ -25,15 +25,15 @@
   "learning_core.retention._latest_contact": "10413be79c95c72c35b13248d72acdb053b8bd0c820c5ff7829e6c0300fb215c",
   "learning_core.retention._revision": "50da699a2c94a622cc4c9792e688f651bb5d241ba84ceb7bdcc38fe95275c1ed",
   "learning_core.retention.change": "9e3c20cecb6691fb5f82bac00fc013dc1b611d829506dca9639753c51200c6aa",
-  "learning_core.retention.evidence": "9d549f30ac7099f7e0492a4b3f90fbc279d09cf84a4377f03d20b5239d1cf185",
+  "learning_core.retention.evidence": "d3b0bb1e4231b8bf5a8695ab14908dd6b626c3e491062fbe9e7e5f09c319bb2f",
   "learning_core.retention.import_cards": "45db15cb6a68f75dc7d47eabf9e8f3c8cbb29a58b955b0d8496e1c2a44585014",
   "learning_core.retention.items": "c8322dfed944f4b577ff1aec2938690a232f8df443ea5dd5b9a15dbaafe34cfe",
   "learning_core.retention.memory_dispositions": "f5b0e60c410043cfeb45f848f27309205f744e240221be362db1f6a68092d006",
   "learning_core.retention.merge_schedule": "9759632b45105391e43dc73fa488d36c1728b4fbc1e7f649e9cdaa4d9346b73e",
   "learning_core.retention.record_contact": "0f4a8e779729fa0db3c2b91c3699f5cfe5a6f5f742e0e12404ad8fce8195855c",
   "learning_core.retention.record_source_contact": "1cad48848f85c1596483776b8eaea7e2021bf150cfff1402af557cbde4e0936b",
-  "learning_core.retention.review_details": "ce387d5c8f548ffe737ad759242741d8627478d1ff13288a56708c2fb260d06d",
-  "learning_core.retention.round_items": "d45d6e492de8f0ededb857b4905048e927ce809d99a1b15b70893f81172d3e93",
+  "learning_core.retention.review_details": "390a04d736ef4f1718705724de90b392cfefa6172c22de379d29a9c15c89faa6",
+  "learning_core.retention.round_items": "dc76332d576dc10f06ba82d6e524411ebe7e63f115e1887f10151c54adb5eeb2",
   "learning_core.retention.start": "ca6f5d8b69b29a2d8d4ddae9bd5536571dae6e0657af0e9004c164868c12d653",
-  "learning_core.retention.statistics": "543cfe8c36e13eb31cf269324ff703b9a3bdcbab083f2a20b96aedbaa70706f4"
+  "learning_core.retention.statistics": "626c06ef50f174053a8045a4a0d9219c8054703fdbcadce8904bea0bfba89345"
 }

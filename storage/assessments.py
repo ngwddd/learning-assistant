@@ -7,6 +7,13 @@ from storage.common import now, nid, _json, _load, transaction
 
 
 class AssessmentRecords:
+    def latest_answer_correction(self, sid, task_id):
+        row = self.main.execute(
+            "SELECT body FROM eval WHERE session_id=? AND kind='judgment_revision' "
+            "AND json_extract(body,'$.task_id')=? AND json_type(body,'$.corrected_key')='object' "
+            "ORDER BY rowid DESC LIMIT 1", (sid, task_id)).fetchone()
+        return _load(row[0], {}) if row else None
+
     def activity_transaction(self):
         return transaction(self.main, immediate=True)
 

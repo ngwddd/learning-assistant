@@ -1,7 +1,6 @@
 """Hints, explanations and settlement feedback for a single exercise."""
 
 from learning_policy import PASS_HINT_MAX, has_answer
-from storage.common import _load
 
 
 HINT_LABELS = {1: "H1 指向概念", 2: "H2 给第一步", 3: "H3 给关键中间步"}
@@ -31,12 +30,8 @@ class PracticeFeedback:
         if task["state"] == "pending" and task.get("ref_answer"):
             self.st.set_hint_used(task_id, 3)
         answer = task.get("ref_answer") or "这道题还没写解析。"
-        revision = self.st.main.execute(
-            "SELECT body FROM eval WHERE session_id=? AND kind='judgment_revision' "
-            "AND json_extract(body,'$.task_id')=? AND json_type(body,'$.corrected_key')='object' "
-            "ORDER BY rowid DESC LIMIT 1", (task["session_id"], task_id)).fetchone()
-        if revision:
-            correction = _load(revision[0], {})
+        correction = self.st.latest_answer_correction(task["session_id"], task_id)
+        if correction:
             key = correction["corrected_key"]
             expected = key["expected"] + (" " + key["unit"] if key.get("unit") else "")
             answer = "原解析已撤回。更正后的参考答案：" + expected + "。"

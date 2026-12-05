@@ -9,6 +9,7 @@ from uuid import uuid4
 
 from storage.memory import (_read, aligned_recall_rows, complete_course_deck, due_candidates, item_revisions,
                             pending_review, pending_recall, mark_answer_shown, recently_exposed_cards, record_course_contact, schedule, supersede, supersede_open_recall)
+from storage.memory import active_memory_peers, memory_hold_deadlines, recall_record, reverse_prompt_seen, update_card_tag
 from problem_identity import objective_digest
 from teaching_policy import term_key
 from learning_contracts.vocabulary import KINDS
@@ -247,8 +248,7 @@ def change(db, ident, action, args):
             return {**summary(db, item), "reused": True}
         if all(item[key] == edited[key] for key in ("front", "back", "kind", "hint")):
             # A grouping label is presentation metadata, not a different recall prompt or answer.
-            db.execute("UPDATE memory_content SET tag=? WHERE item_id=? AND revision=?",
-                       (edited["tag"], ident, item["revision"]))
+            update_card_tag(db, ident, item["revision"], edited["tag"])
             return {**summary(db, _read(db, ident)), "reused": True}
         revision = item["revision"] + 1
         _revision(db, ident, revision, edited)
@@ -340,10 +340,7 @@ def merge_candidates(db, ident):
     item = _read(db, ident)
     if item["state"] == "archived":
         return []
-    peers = db.execute("SELECT i.id,i.title,i.revision,c.front,c.back,c.kind FROM memory_item i "
-                       "JOIN memory_content c ON c.item_id=i.id AND c.revision=i.revision "
-                       "WHERE i.id<>? AND i.state<>'archived' AND c.kind=? ORDER BY i.rowid DESC",
-                       (ident, item["kind"]))
+    peers = active_memory_peers(db, ident, item["kind"])
     return [{key: peer[key] for key in ("id", "title", "front", "revision")} for peer in peers
             if all(matches(item[key], peer[key], item["kind"]) for key in ("front", "back"))]
 
@@ -398,8 +395,7 @@ def due(db, current, *, include_disposition=False, forecast_until=None):
     dispositions = set() if include_disposition else memory_dispositions(db, forecast_until or current)
     schedules, started, candidates = due_candidates(db, time, forecast=bool(forecast_until))
     if forecast_until:
-        holds = dict(db.execute("SELECT id,until FROM study_agenda WHERE id LIKE 'memory:%' "
-                                "AND disposition IN ('skip','defer','pause') AND until>?", (time,)))
+        holds = memory_hold_deadlines(db, time)
         cutoff = stamp(forecast_until)
     for row in candidates:
         for direction in directions(row):
@@ -472,9 +468,7 @@ def lately_revealed(db, item, direction):
     current = now()
     since, until = stamp(current - RECENT_REVEAL_WINDOW), stamp(current)
     # The reverse prompt shows the very answer tested by the forward direction, and vice versa.
-    if item["kind"] == "bidirectional" and db.execute(
-            "SELECT 1 FROM recall_event WHERE item_id=? AND revision=? AND direction<>? AND started_at BETWEEN ? AND ? LIMIT 1",
-            (item["id"], item["revision"], direction, since, until)).fetchone():
+    if item["kind"] == "bidirectional" and reverse_prompt_seen(db, item["id"], item["revision"], direction, since, until):
         return True
     rows = recently_exposed_cards(db, since, until)
     for row in rows:
@@ -485,7 +479,7 @@ def lately_revealed(db, item, direction):
 
 
 def _open_recall(db, ident):
-    event = db.execute("SELECT * FROM recall_event WHERE id=?", (ident,)).fetchone()
+    event = recall_record(db, ident)
     if not event:
         raise ToolError("E_NOTFOUND", "回忆记录不存在")
     item = _read(db, event["item_id"])

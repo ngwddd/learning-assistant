@@ -143,3 +143,27 @@ def record_course_contact(db, ident, revision, channel):
             "card_id": ident, "card_revision": revision, "channel": channel}
     db.execute("INSERT INTO eval(id,session_id,kind,body,created_at) VALUES(?,?,'knowledge_contact',?,?)",
                (nid("e"), source["session_id"], _json(body), now()))
+
+
+def update_card_tag(db, ident, revision, tag):
+    db.execute("UPDATE memory_content SET tag=? WHERE item_id=? AND revision=?", (tag, ident, revision))
+
+
+def active_memory_peers(db, ident, kind):
+    return db.execute("SELECT i.id,i.title,i.revision,c.front,c.back FROM memory_item i "
+                      "JOIN memory_content c ON c.item_id=i.id AND c.revision=i.revision "
+                      "WHERE i.id<>? AND i.state<>'archived' AND c.kind=? ORDER BY i.rowid DESC", (ident, kind))
+
+
+def memory_hold_deadlines(db, time):
+    return dict(db.execute("SELECT id,until FROM study_agenda WHERE id LIKE 'memory:%' "
+                           "AND disposition IN ('skip','defer','pause') AND until>?", (time,)))
+
+
+def reverse_prompt_seen(db, ident, revision, direction, since, until):
+    return db.execute("SELECT 1 FROM recall_event WHERE item_id=? AND revision=? AND direction<>? "
+                      "AND started_at BETWEEN ? AND ? LIMIT 1", (ident, revision, direction, since, until)).fetchone() is not None
+
+
+def recall_record(db, ident):
+    return db.execute("SELECT * FROM recall_event WHERE id=?", (ident,)).fetchone()
