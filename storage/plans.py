@@ -30,7 +30,8 @@ class PlanRecords:
         tables = ("task", "attempt", "eval", "manual_pass", "review", "research", "goal",
                   "note", "dig", "artifact", "term", "node", "edge")
         rows = [[tuple(row) for row in self.main.execute(
-            f"SELECT * FROM {table} WHERE session_id=? ORDER BY rowid", (sid,))] for table in tables]
+            f"SELECT * FROM {table} WHERE session_id=?" +
+            (" AND kind!='lesson_view'" if table == "eval" else "") + " ORDER BY rowid", (sid,))] for table in tables]
         return rows
 
     def maximum_band_number(self, sid):

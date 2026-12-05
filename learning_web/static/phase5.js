@@ -101,7 +101,7 @@ async function abilityProfile(beforeId) {
       const label = translate(labels[current] || current);
       const historical = ability.revalidation_required ?
         " · 历史记录 " + (labels[ability.historical_mastery] || ability.historical_mastery) + "，需重新验证" : "";
-      const evidence = proof ? " · 专业复核 " + new Date(proof.verified_at).toLocaleDateString() :
+      const evidence = proof ? " · 专业复核 " + formatAccountTime(proof.verified_at) :
         ability.independent_tasks ? " · 无提示作答 " + ability.independent_tasks + " 道" : "";
       const row = node("li", ability.title + " · " + label + evidence + historical);
       const dimensions = {R: "主动回忆", U: "概念理解", I: "独立应用", T: "迁移", D: "延迟保持"};

@@ -4,14 +4,23 @@ function courseFrame(course, title, step) {
   show(title);
   result.dataset.flow = "course";
   const trail = node("div", "", "course-trail");
-  trail.append(button(course.title, () => courseOutline(course)));
+  trail.append(button(course.title, () => {
+    const body = [...result.childNodes], points = [...$("#learning-points").childNodes], scroll = window.scrollY;
+    courseOutline(course, () => {
+      resetView();
+      result.replaceChildren(...body);
+      $("#learning-points").replaceChildren(...points);
+      result.focus({preventScroll:true});
+      window.scrollTo({top:scroll, behavior:"instant"});
+    });
+  }));
   if (step) trail.append(node("span", step));
   result.prepend(trail);
   if (course.unit) learningPoints(course.unit.name, course.lesson?.terms || [], course.unit.practice);
   focusLearningResult();
 }
 
-function courseOutline(course) {
+function courseOutline(course, back) {
   show("课程目录");
   const {sid, data, code, title} = course;
   const list = node("ol", "", "path-bands");
@@ -29,7 +38,7 @@ function courseOutline(course) {
     list.append(item);
   }
   result.append(node("p", title, "line-note"), list);
-  actions(result, button("返回学习", () => openCourse(sid), true),
+  actions(result, button("返回学习", back || (() => openCourse(sid, undefined, {code})), true),
     button("课程设置", () => courseSettings(course)));
   focusLearningResult();
 }
@@ -188,7 +197,7 @@ function courseBasics(course) {
   }
   const extra = node("div", "", "lesson-help");
   const explain = button("换个例子讲", async () => {
-    const reply = await api("learning/lesson_help", courseScope(course), undefined, "lesson-help:" + lesson.content_digest);
+    const reply = await api("learning/lesson_help", courseScope(course), undefined, "lesson-help:" + await requestHash({...courseScope(course), digest: lesson.content_digest}));
     extra.replaceChildren(node("h3", "另一种解释"), inquiryText(reply.answer, "lesson-copy"));
     explain.hidden = true;
   });
@@ -208,6 +217,7 @@ async function readCourseExample(course, after, allowPractice = false) {
     resetView();
     result.replaceChildren(...page.body);
     rail.replaceChildren(...page.points);
+    result.focus({preventScroll: true});
     window.scrollTo({top: page.scroll, behavior: "instant"});
   }
   const previous = snapshot();
@@ -378,7 +388,7 @@ function courseExercise(course, task, saved = "", assist = "") {
 }
 
 async function checkCourseAnswer(course, scope, attemptId, answer, prompt, extra = "") {
-  const pending = {task_id: scope.task_id, attempt_id: attemptId, answer, extra};
+  const pending = {task_id: scope.task_id, attempt_id: attemptId, answer, prompt, extra};
   // A provider failure must leave the saved answer on a screen where it can be checked later.
   const control = coursePending(course, pending);
   control.disabled = true;
@@ -395,20 +405,24 @@ async function checkCourseAnswer(course, scope, attemptId, answer, prompt, extra
   if (saved.review_status === "needs_evidence") {
     return coursePending(course, {...pending, reason: saved.reason, checks: saved.checks});
   }
+  if (state.sessionKey) draftCache.write(state.sessionKey + ":answer:extra:" + attemptId, null);
   courseFeedback(course, scope, saved, answer, prompt);
 }
 
 function coursePending(course, pending) {
   courseFrame(course, course.unit.name, "模型批改");
   const {answer, reason, task_id, attempt_id} = pending;
+  if (pending.prompt) result.append(inquiryText(pending.prompt, "exercise-prompt"));
+  const draftKey = state.sessionKey ? state.sessionKey + ":answer:extra:" + attempt_id : "";
   result.append(node("p", "你的答案已保存。", "line-note"), inquiryText(answer, "learner-answer"));
   if (reason) result.append(gradingFeedback(pending));
   const extra = input("补充你的思路（可选）", result, field => {
     field.rows = 2;
-    field.value = pending.extra || "";
+    field.value = draftCache.read(draftKey) ?? pending.extra ?? "";
+    field.addEventListener("input", () => draftCache.write(draftKey, field.value));
   }, "textarea");
   const check = button("核对答案", () => checkCourseAnswer(course,
-    {session_id: course.sid, task_id}, attempt_id, answer, undefined, extra.value.trim()), true);
+    {session_id: course.sid, task_id}, attempt_id, answer, pending.prompt, extra.value.trim()), true);
   actions(result, check);
   return check;
 }

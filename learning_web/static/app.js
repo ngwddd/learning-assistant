@@ -378,11 +378,14 @@ async function newCourse(goal, knowledgeId, materials = []) {
   if (!state.token) return api("goals/open", {raw_goal: goal});
   const storage = await workspaceKey("course");
   let job = readCourseJob(storage);
-  if (job && (job.goal !== goal || job.knowledgeId !== knowledgeId)) return showPendingJob(job, storage);
+  const intentHash = await requestHash({goal, knowledgeId: knowledgeId || null});
+  if (job && !job.goal && !job.sessionId && job.intentHash === intentHash) Object.assign(job, {goal, knowledgeId});
+  if (job && !job.sessionId && !job.goal && job.intentHash !== intentHash) job = null;
+  if (job && (job.goal !== goal || job.knowledgeId !== knowledgeId)) return showPendingJob(job, storage, goal);
   if (!job) {
     const {pending_course: existing} = await api("workspace/recent");
-    if (existing) return showPendingJob({goal: existing.title, sessionId: existing.id}, storage);
-    job = {id: crypto.randomUUID(), goal, knowledgeId, revision: 0};
+    if (existing) return showPendingJob({goal: existing.title, sessionId: existing.id}, storage, goal);
+    job = {id: crypto.randomUUID(), goal, knowledgeId, intentHash, revision: 0};
   }
   if (materials.length) {
     const refs = materials.filter(item => item.reference).map(item => item.reference);
@@ -423,6 +426,7 @@ async function prepareCourse(sid, job, storage) {
   const baseline = node("textarea");
   baseline.rows = 2;
   baseline.value = job.baseline || "";
+  baseline.addEventListener("input", () => { job.baseline = baseline.value; saveCourseJob(storage, job); });
   baseline.placeholder = "例如：懂数列定义，还不能独立证明";
   label.append(baseline);
   const summary = node("p", "建议调研 R" + data.profile.research_depth, "line-note");
@@ -510,7 +514,7 @@ async function prepareCourse(sid, job, storage) {
 function saveCourseJob(storage, job) {
   draftCache.write(storage + ":content", job);
   const {id, sessionId, revision, materialRefs, hadTemporary, configure, started, knowledgeId} = job;
-  tabStorage.setItem(storage, JSON.stringify({id, sessionId, revision, materialRefs, hadTemporary,
+  tabStorage.setItem(storage, JSON.stringify({id, intentHash: job.intentHash, sessionId, revision, materialRefs, hadTemporary,
     configure, started, knowledgeId, expires: Date.now() + draftLifetime}));
 }
 
@@ -519,7 +523,7 @@ function readCourseJob(storage) {
   if (full) return full;
   const job = tabStorage.json(storage);
   if (!job) return null;
-  if (!job.expires || job.expires <= Date.now() || !job.sessionId) {
+  if (!job.expires || job.expires <= Date.now() || (!job.sessionId && !job.intentHash)) {
     tabStorage.removeItem(storage);
     return null;
   }
@@ -549,7 +553,7 @@ function clearCourseJob(storage, sid) {
   }
 }
 
-async function discardCourse(job, storage) {
+async function discardCourse(job, storage, nextGoal) {
   if (!confirm(translate("放弃这份草案？未开始的课程和本次草案设置将从学习记录移除。"))) return;
   if (job.sessionId) {
     await api("workspace/discard_draft", {id: job.sessionId});
@@ -560,14 +564,19 @@ async function discardCourse(job, storage) {
   clearCourseJob(storage, job.sessionId);
   if (state.session === job.sessionId) state.session = null;
   studyPage("home");
+  if (nextGoal && nextGoal !== job.goal) {
+    $("#question").value = nextGoal;
+    saveHomeDraft();
+    $("#question").focus();
+  }
   await recent();
 }
 
-function showPendingJob(job, storage) {
+function showPendingJob(job, storage, nextGoal) {
   show("继续课程草案");
   result.append(node("p", job.goal));
   actions(result, button("继续草案", () => resumeJob(job, storage), true),
-    button("放弃草案", () => discardCourse(job, storage)));
+    button("放弃草案", () => discardCourse(job, storage, nextGoal)));
   focusLearningResult();
 }
 
@@ -980,7 +989,11 @@ async function restoreWorkspace() {
       clearCourseJob(storage, job.sessionId);
     }
   }
-  if (job && !job.sessionId) return showPendingJob(job, storage);
+  if (job && !job.sessionId) {
+    if (job.goal) return showPendingJob(job, storage);
+    // Only a retry identity survives the private draft policy. Let the learner re-enter their goal.
+    return restoreHomeDraft();
+  }
   if (history.pending_course) return openCourse(history.pending_course.id);
   const sid = tabStorage.getItem(state.sessionKey);
   if (sid && await resume(() => openCourse(sid))) return;
