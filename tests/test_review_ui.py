@@ -260,10 +260,13 @@ class ReviewFlowTest(TestCase):
             self.assertNotEqual(lesson["id"], ident)
             expect(call, "quiz/submit", {"id": lesson["id"], "index": 0, "option": 0})
             expect(call, "workspace/hide", {"id": ident, "kind": "inquiry"})
-            expect(call, "quiz/state", {"id": ident}, 404)
+            expect(call, "quiz/state", {"id": ident})
+            self.assertFalse(expect(call, "network/open", {"id": ident})["note"]["archived"])
             expect(call, "workspace/hide", {"id": scope["session_id"], "kind": "course"})
             history = expect(call, "workspace/recent", {})["history"]
-            self.assertNotIn(scope["session_id"], {row["id"] for row in history})
+            hidden = {row["id"] for row in history}
+            self.assertNotIn(ident, hidden)
+            self.assertNotIn(scope["session_id"], hidden)
             expect(call, "learning/state", scope)
             work = Path(root)
             archive = backup(work/"alpha", work/"backups")
