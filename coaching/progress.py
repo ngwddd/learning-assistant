@@ -148,7 +148,12 @@ class LearningProgress:
         current_time = learning_clock.current().astimezone(timezone.utc).isoformat(timespec="seconds")
         review = [code for code in dict.fromkeys([*ready_to_review, *review])
                   if not is_blocked(self.st.main, f"course:{sid}:{code}", current_time)]
+        optional_transfer = [] if spec["launch"].get("assessment_profile") else [
+            code for code, record in mastery.items()
+            if code in completed and record["evidence_vector"]["D"] is True and record["evidence_vector"]["T"] is not True
+            and not is_blocked(self.st.main, f"course:{sid}:{code}", current_time)]
         return {"band_code": band["code"] if band else None, "ready_nodes": ready, "locked_nodes": locked,
+                "optional_transfer_nodes": optional_transfer,
                 "review_nodes": review, "checkpoint_ready": bool(band) and current <= completed and not missing_recheck,
                 "complete": band is None, "remedial_nodes": remedial,
                 "checkpoint_reviews": [code for code, item in results.items() if item["status"] == "needs_review"],
@@ -165,7 +170,7 @@ class LearningProgress:
             return []
         spec = self.st.path_active(sid)["spec"]
         profile = spec["launch"].get("assessment_profile")
-        allowed = set(scope["ready_nodes"]) | set(scope["review_nodes"])
+        allowed = set(scope["ready_nodes"]) | set(scope["review_nodes"]) | set(scope.get("optional_transfer_nodes", ()))
         allowed.update(next((band["nodes"] for band in spec["bands"] if band["code"] == scope["band_code"]), ()))
         return [row for row in pending if row["node_code"] in allowed
                 and not assessment_tag_issue(profile, json.loads(row["assessment"]) if row["assessment"] else None,

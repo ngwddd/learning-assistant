@@ -179,6 +179,8 @@ const labelsEN = {
   "个人能力档案":"Learning progress", "设置学习偏好":"Learning preferences", "返回该课程":"Back to this course",
   "请核对以下步骤":"Review these steps","奇数子列极限":"Odd subsequence limit","偶数子列极限":"Even subsequence limit",
   "数列有界":"Boundedness","子列定理":"Subsequence rule","最终结论":"Conclusion",
+  "开始新情境迁移":"Start applying in a new context","生成迁移题":"Generate transfer exercise",
+  "先完成延迟复测，再进行新情境迁移。":"Complete the delayed review before applying the skill in a new context.",
   "查看证据与补练建议":"Evidence and next steps", "用课程术语卡回忆":"Recall lesson terms",
   "未评估":"Not assessed", "初步证据":"Initial evidence", "可独立作答":"Independent practice",
   "延迟复测通过":"Delayed retest passed", "新情境迁移通过":"Transfer passed",

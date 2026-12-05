@@ -154,6 +154,11 @@ async function abilityProfile(beforeId, previous = []) {
             actions(details, button(item.action === "explain" ? "打开节点讲解" : "打开节点练习",
               () => item.action === "explain" ? nodeActivity(course.session_id, ability.code)
                 : openCourse(course.session_id, undefined, {code: ability.code, goPractice: true})));
+          } else if (item.action === "transfer") {
+            if (ability.evidence_vector?.D === true) {
+              actions(details, button("开始新情境迁移", () =>
+                openCourse(course.session_id, ability.code, {optionalTransfer: true})));
+            } else details.append(node("p", "先完成延迟复测，再进行新情境迁移。", "line-note"));
           } else {
             actions(details, button("查看课程复测", () => openCourse(course.session_id, ability.code, {retest: true})));
           }
