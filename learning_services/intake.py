@@ -5,10 +5,12 @@ from binascii import Error as Base64Error
 from io import BytesIO
 from threading import BoundedSemaphore
 from pathlib import Path, PurePath
+from posixpath import dirname, join, normpath
 from subprocess import DEVNULL, TimeoutExpired, run
 from tempfile import TemporaryDirectory, TemporaryFile
 import shutil
 import sys
+from urllib.parse import unquote, urlsplit
 from xml.etree import ElementTree
 from zipfile import BadZipFile, ZipFile
 
@@ -21,6 +23,15 @@ EXCERPT_LIMIT = 3000
 _WORD = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 _MATH = "{http://schemas.openxmlformats.org/officeDocument/2006/math}"
 _MC = "{http://schemas.openxmlformats.org/markup-compatibility/2006}"
+_OP_REL = "{http://schemas.openxmlformats.org/package/2006/relationships}"
+_STRICT_NAMESPACES = {
+    "{http://purl.oclc.org/ooxml/wordprocessingml/main}": _WORD,
+    "{http://purl.oclc.org/ooxml/officeDocument/math}": _MATH,
+    "{http://purl.oclc.org/ooxml/drawingml/wordprocessingDrawing}":
+        "{http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing}",
+}
+_REL_TYPES = ("http://schemas.openxmlformats.org/officeDocument/2006/relationships/",
+              "http://purl.oclc.org/ooxml/officeDocument/relationships/")
 _WORD_SPACING = {"br": "\n", "cr": "\n", "tab": "\t", "noBreakHyphen": "\u2011"}
 _SUPER = str.maketrans("0123456789+-()", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁽⁾")
 _SUB = str.maketrans("0123456789+-()", "₀₁₂₃₄₅₆₇₈₉₊₋₍₎")
@@ -28,7 +39,9 @@ _SUB = str.maketrans("0123456789+-()", "₀₁₂₃₄₅₆₇₈₉₊₋₍�
 
 def _word_paragraph(paragraph, warnings):
     content = "".join(_word_run(child, warnings) for child in paragraph)
-    if paragraph.find(_WORD + "pPr/" + _WORD + "numPr") is not None:
+    numbering = paragraph.find(_WORD + "pPr/" + _WORD + "numPr")
+    num_id = numbering.find(_WORD + "numId") if numbering is not None else None
+    if numbering is not None and (num_id is None or num_id.get(_WORD + "val") != "0"):
         warnings.add("word_numbering")
         return "〔Word 自动编号〕 " + content
     return content
@@ -55,6 +68,15 @@ def _word_run(element, warnings, depth=0):
     if element.tag in (_WORD + "footnoteReference", _WORD + "endnoteReference"):
         warnings.add("word_notes_omitted")
         return "〔注释见 Word 原件〕"
+    if element.tag in (_WORD + "commentRangeStart", _WORD + "commentReference"):
+        warnings.add("word_comments_omitted")
+        return ""
+    if element.tag == _WORD + "drawing":
+        description = next((str(value).strip() for part in element.iter()
+                            if part.tag.endswith("}docPr")
+                            for value in (part.get("descr"), part.get("title")) if value and value.strip()), "")
+        if description:
+            return "〔图示说明：" + description + "〕"
     if element.tag == _WORD + "sym":
         warnings.add("word_symbol_omitted")
         return "〔符号见 Word 原件〕"
@@ -190,12 +212,12 @@ def _style_reference(properties, name):
 
 def _style_properties(styles, warnings):
     if styles is None:
-        return {}, {}, {}
+        return {}, {}, {}, {}
     default = styles.find(_WORD + "docDefaults/" + _WORD + "rPrDefault/" + _WORD + "rPr")
     entries = {entry.get(_WORD + "styleId"): entry for entry in styles.findall(_WORD + "style")}
     defaults = {entry.get(_WORD + "type"): ident for ident, entry in entries.items()
                 if entry.get(_WORD + "default") in ("1", "true", "on")}
-    resolved = {}
+    resolved, numbering = {}, {}
     for ident in entries:
         chain, visited, current = [], set(), ident
         while current in entries and current not in resolved:
@@ -211,14 +233,21 @@ def _style_properties(styles, warnings):
             chain.append((current, _run_properties(entry.find(_WORD + "rPr"))))
             current = _style_reference(entry, "basedOn")
         inherited = resolved.get(current, {})
+        current_numbered = numbering.get(current, False)
         for key, properties in reversed(chain):
             inherited = {**inherited, **properties}
             resolved[key] = inherited
-    return _run_properties(default), defaults, resolved
+            num = entries[key].find(_WORD + "pPr/" + _WORD + "numPr")
+            if num is not None:
+                num_id = num.find(_WORD + "numId")
+                if num_id is not None:
+                    current_numbered = num_id.get(_WORD + "val") != "0"
+            numbering[key] = current_numbered
+    return _run_properties(default), defaults, resolved, numbering
 
 
 def _materialize_word_styles(body, styles, warnings):
-    base, defaults, indexed = _style_properties(styles, warnings)
+    base, defaults, indexed, numbering = _style_properties(styles, warnings)
     stack = [(body, base)]
     while stack:
         parent, inherited = stack.pop()
@@ -244,6 +273,11 @@ def _materialize_word_styles(body, styles, warnings):
                 role, name = ("paragraph", "p") if child.tag == _WORD + "p" else ("table", "tbl")
                 properties = child.find(_WORD + name + "Pr")
                 style = _style_reference(properties, name + "Style") or defaults.get(role)
+                if role == "paragraph" and numbering.get(style):
+                    if properties is None:
+                        properties = ElementTree.SubElement(child, _WORD + "pPr")
+                    if properties.find(_WORD + "numPr") is None:
+                        ElementTree.SubElement(properties, _WORD + "numPr")
                 stack.append((child, {**inherited, **indexed.get(style, {})}))
             else:
                 stack.append((child, inherited))
@@ -255,19 +289,54 @@ def _word_xml(raw):
     xml = raw.decode("utf-8-sig")
     if "<!DOCTYPE" in xml:
         raise ValueError
-    return ElementTree.fromstring(xml)
+    tree = ElementTree.fromstring(xml)
+    for element in tree.iter():
+        if "}" in element.tag:
+            namespace, local = element.tag.split("}", 1)
+            if normalized := _STRICT_NAMESPACES.get(namespace + "}"):
+                element.tag = normalized + local
+        for key, value in list(element.attrib.items()):
+            if "}" in key:
+                namespace, local = key.split("}", 1)
+                if normalized := _STRICT_NAMESPACES.get(namespace + "}"):
+                    del element.attrib[key]
+                    element.set(normalized + local, value)
+    return tree
+
+
+def _word_part(book, part):
+    with book.open(part) as stream:
+        return _word_xml(stream.read(2 * FILE_LIMIT + 1))
+
+
+def _related_part(book, rels, relationship, base=""):
+    if rels not in book.namelist():
+        return None
+    permitted = {prefix + relationship for prefix in _REL_TYPES}
+    for related in _word_part(book, rels).findall(_OP_REL + "Relationship"):
+        if related.get("Type") not in permitted or related.get("TargetMode") == "External":
+            continue
+        target = urlsplit(related.get("Target", ""))
+        if target.scheme or target.netloc or target.query or target.fragment:
+            raise ValueError("Invalid Word part address")
+        path = unquote(target.path)
+        resolved = normpath(path.lstrip("/") if path.startswith("/") else join(base, path))
+        if not path or resolved in (".", "..") or resolved.startswith("../") or "\\" in resolved:
+            raise ValueError("Invalid Word part address")
+        return resolved
+    return None
 
 
 def _word_text(data):
-    with ZipFile(BytesIO(data)) as book, book.open("word/document.xml") as document:
-        raw = document.read(2 * FILE_LIMIT + 1)
-        styles = None
-        if "word/styles.xml" in book.namelist():
-            with book.open("word/styles.xml") as source:
-                styles = _word_xml(source.read(2 * FILE_LIMIT + 1))
+    with ZipFile(BytesIO(data)) as book:
+        main = _related_part(book, "_rels/.rels", "officeDocument") or "word/document.xml"
+        directory = dirname(main)
+        rels = join(directory, "_rels", main.rsplit("/", 1)[-1] + ".rels")
+        style_part = _related_part(book, rels, "styles", directory) or join(directory, "styles.xml")
+        root = _word_part(book, main)
+        styles = _word_part(book, style_part) if style_part in book.namelist() else None
         headers_present = any(name.startswith(("word/header", "word/footer")) and name.endswith(".xml")
                               for name in book.namelist())
-    root = _word_xml(raw)
     body = root.find(_WORD + "body")
     if body is None:
         body = root
@@ -275,6 +344,10 @@ def _word_text(data):
     _materialize_word_styles(body, styles, warnings)
     lines = list(_word_blocks(body, warnings))
     return "\n".join(lines), sorted(warnings)
+
+
+def pdf_available():
+    return shutil.which("pdftotext") is not None
 
 
 def _pdf_text(data):

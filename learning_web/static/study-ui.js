@@ -12,6 +12,26 @@ const labelsEN = {
   "请选择原资料重新创建自测。":"Select the original material to create a new quiz.",
   "等值卡片序号":"Equivalent card numbers","此附件已暂存。":"This attachment is already staged.",
   "提取内容不完整，原文件不会保存。":"This is a partial extract. The original file is not stored.",
+  "Word 批注未导入，请对照原件。":"Word comments were not imported. Check the original file.",
+  "也可拖入文件":"Or drop files here",
+  "最多 3 份，每份 1 MB。支持文本、表格文本和 Word DOCX。可预览摘录并保存到资料库。":"Up to 3 files, 1 MB each. Text, CSV/TSV and Word DOCX are supported. You can preview and save excerpts.",
+  "最多 3 份，每份 1 MB。支持文本、表格文本、Word DOCX 和文字 PDF。可预览摘录并保存到资料库。":"Up to 3 files, 1 MB each. Text, CSV/TSV, Word DOCX and searchable PDF are supported. You can preview and save excerpts.",
+  "摘录超过 3000 字符，原文未裁剪。请缩短或分段后再提交。":"The excerpt exceeds 3,000 characters. Nothing was cut. Shorten or split it before submitting.",
+  "文件已暂存，会用于本次学习。":"Files are staged for this study activity.",
+  "此工作区未启用 PDF 文本提取。":"PDF text extraction is unavailable in this workspace.",
+  "不支持此文件类型。":"This file type is not supported.",
+  "文件应为 1 字节至 1 MB":"The file must be between 1 byte and 1 MB.",
+  "文件名最多 120 个字符":"File names can be up to 120 characters.",
+  "请先连接工作区再添加文件":"Connect your workspace before adding files.",
+  "正在读取":"Reading file",
+  "正在保存…":"Saving…",
+  "暂存区最多保留 3 份资料。":"You can stage up to 3 files.",
+  "暂存区已满":"The attachment area is full.",
+  "无法读取文件":"Unable to read the file.",
+  "已截取前 3000 字。":"Only the first 3,000 characters were extracted.",
+  "只读取 PDF 的前 12 页。":"Only the first 12 PDF pages were read.",
+  "只保存前 3000 字的摘录。":"Only the first 3,000 characters will be saved.",
+  "只保存已读取的前 12 页以内内容。":"Only text extracted from up to 12 pages will be saved.",
   "将此历史版本设为当前版本？其他版本仍会保留。":"Make this historical version current? Other versions will be retained.",
   "停止后无法继续该计划。如需稍后恢复，请选择暂停。确认停止？":"Stopping is permanent for this plan. To resume later, choose Pause. Stop now?",
   "请先交卷或结束当前测评，再导出资料。":"Submit or end the active assessment before exporting.",
@@ -470,14 +490,41 @@ function studyMarkdownBlocks(response) {
   return blocks;
 }
 
-function inquiryText(response, className = "answer", blocks = studyMarkdownBlocks(response)) {
+function inquiryText(response, className = "answer", blocks = studyMarkdownBlocks(response), {compactSteps = true} = {}) {
   const content = node("div", "", className);
   function inline(el, text) {
-    for (const piece of text.split(/(\*\*[^*\n]+\*\*|`[^`\n]+`)/)) {
-      if (piece.startsWith("**") && piece.endsWith("**")) el.append(node("strong", piece.slice(2,-2)));
-      else if (piece.startsWith("`") && piece.endsWith("`")) el.append(node("code", piece.slice(1,-1)));
-      else el.append(piece);
+    const appendText = value => {
+      for (const piece of value.split(/(\*\*[^*\n]+\*\*)/)) {
+        if (piece.startsWith("**") && piece.endsWith("**")) {
+          const bold = node("strong");
+          bold.textContent = piece.slice(2,-2);
+          el.append(bold);
+        } else el.append(piece);
+      }
+    };
+    const markers = [...text.matchAll(/\x60+/g)];
+    const nextOfLength = new Map();
+    const pairs = markers.map(() => -1);
+    for (let i = markers.length - 1; i >= 0; i--) {
+      const width = markers[i][0].length;
+      pairs[i] = nextOfLength.get(width) ?? -1;
+      nextOfLength.set(width, i);
     }
+    let start = 0;
+    for (let i = 0; i < markers.length; i++) {
+      const end = pairs[i];
+      if (end < 0) continue;
+      const opener = markers[i], closer = markers[end];
+      appendText(text.slice(start, opener.index));
+      const code = node("code");
+      let value = text.slice(opener.index + opener[0].length, closer.index);
+      if (value.startsWith(" ") && value.endsWith(" ") && value.trim()) value = value.slice(1, -1);
+      code.textContent = value;
+      el.append(code);
+      start = closer.index + closer[0].length;
+      i = end;
+    }
+    appendText(text.slice(start));
   }
   for (const {code, lines} of blocks) {
     if (code) {
@@ -488,7 +535,7 @@ function inquiryText(response, className = "answer", blocks = studyMarkdownBlock
     }
     let lists = [];
     const text = lines.join("\n").replace(/([=×÷])[^\S\r\n]*\n[^\S\r\n]*(?![1-9]\d{0,2}(?:\.\s|[）)、]))(?=[\d(（])/gu, "$1 ");
-    const rows = text.split("\n").flatMap(line => compactNumberedSteps(line).split("\n"));
+    const rows = compactSteps ? text.split("\n").flatMap(line => compactNumberedSteps(line).split("\n")) : text.split("\n");
     for (let i = 0; i < rows.length; i += 1) {
       const raw = rows[i];
       const line = raw.trim();

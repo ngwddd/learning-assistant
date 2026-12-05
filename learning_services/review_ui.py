@@ -114,7 +114,8 @@ def _round_history(db, ident, before=None):
 def execute(store, route, args):
     db = store.main
     if route == "workspace/recent":
-        return _history(db, args.get("before_id"))
+        from .intake import pdf_available
+        return {**_history(db, args.get("before_id")), "pdf_intake": pdf_available()}
     ident = args["id"]
     if route == "workspace/discard_draft":
         if not store.get_session(ident):

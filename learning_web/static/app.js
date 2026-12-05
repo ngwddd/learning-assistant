@@ -192,6 +192,7 @@ async function perform(action, control) {
 
 async function recent(before) {
   const data = await api("workspace/recent", before ? {before_id: before} : {});
+  setPdfIntake(data.pdf_intake === true);
   const list = $("#recent");
   if (before) list.querySelector("[data-history-next]")?.remove();
   else list.replaceChildren();
@@ -712,6 +713,7 @@ async function restoreHomeDraft() {
 }
 
 $("#entry").addEventListener("input", saveHomeDraft);
+$("#materials").addEventListener("input", checkExcerptSize);
 $("#cache-excerpt").addEventListener("change", saveHomeDraft);
 
 async function runEntry(mode, content, materials = currentMaterials(), count = 3, scenario) {
@@ -766,6 +768,11 @@ $("#entry").addEventListener("submit", event => {
   event.preventDefault();
   const content = $("#question").value.trim();
   if (!content) return;
+  if (!checkExcerptSize()) {
+    $("#material-row").open = true;
+    $("#materials").focus();
+    return;
+  }
   if (missingAttachmentCount || missingExcerpt) {
     $("#material-row").open = true;
     $("#missing-attachments").focus();
@@ -801,6 +808,7 @@ function resetWorkspace(token) {
   state.session = null;
   state.sessionKey = null;
   state.profile = null;
+  setPdfIntake(false);
   state.draftPolicyKnown = false;
   courseMaterials.clear();
   if (token && !token.startsWith("basic:") && !accountMode) tabStorage.setItem("study-access", token);
