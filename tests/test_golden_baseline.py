@@ -76,6 +76,14 @@ def populate(checks, origin):
 
 class GoldenBaselineTest(unittest.TestCase):
     def test_synthetic_courses_survive_independent_dual_database_restore(self):
+        from store import RUNTIME_SCHEMA
+
+        def assert_runtime_stamp(store):
+            stamp = store.main.execute("SELECT value FROM meta WHERE key=?", (RUNTIME_SCHEMA,)).fetchone()
+            self.assertIsNotNone(stamp)
+            cookies = [db.execute("PRAGMA schema_version").fetchone()[0] for db in (store.main, store.tpl)]
+            self.assertEqual(stamp[0], f"{cookies[0]}:{cookies[1]}")
+
         with TemporaryDirectory(prefix="study-golden-source-") as origin, \
              TemporaryDirectory(prefix="study-golden-restore-") as destination:
             active, path_id, completed, attempt_id, checkpoint_id = populate(self, origin)
@@ -92,7 +100,14 @@ class GoldenBaselineTest(unittest.TestCase):
                     result = target.restore(snapshot["snapshot"])
                     self.assertEqual(result["scope"], scope)
                     self.assertTrue((target.backup_dir / result["recovery_snapshot"]).is_file())
-                    self.assertEqual(table_rows(before, tables), table_rows(after, tables))
+                    assert_runtime_stamp(source)
+                    assert_runtime_stamp(target)
+                    source_rows, target_rows = table_rows(before, tables), table_rows(after, tables)
+                    if scope == "main":
+                        # The runtime stamp belongs to its own SQLite pair, not to the copied data.
+                        for rows in (source_rows, target_rows):
+                            rows["meta"] = [row for row in rows["meta"] if row[0] != RUNTIME_SCHEMA]
+                    self.assertEqual(source_rows, target_rows)
 
             with client(destination) as mcp:
                 resumed = mcp.ok("learning_state", {"session_id": active})
