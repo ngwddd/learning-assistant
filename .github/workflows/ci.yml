@@ -110,6 +110,8 @@ jobs:
       - run: python -X utf8 scripts/verify_web_ui.py
       - run: python -X utf8 scripts/verify_web_ui.py --browser firefox
       - run: python -X utf8 scripts/verify_web_ui.py --browser webkit
+      - run: python -X utf8 -m scripts.verify_web_study_flow_fix206
+      - run: python -X utf8 -m scripts.verify_web_ux_fix206
 
   container:
     runs-on: ubuntu-latest
