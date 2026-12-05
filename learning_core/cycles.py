@@ -91,12 +91,14 @@ def record(db, args):
     if (slot["state"] != "planned" or cycle["state"] != "active" or plan["state"] != "active"):
         raise ToolError("E_CONFLICT", "任务尚未确认，或已经处理")
     current = now()
-    if is_blocked(db, f"practice:{slot['id']}", stamp(current)):
+    # Skipping today's list allows explicitly logging an overdue item as missed.
+    # A pause or genuine defer protects it from both completion and forfeiture.
+    if is_blocked(db, f"practice:{slot['id']}", stamp(current), include_skip=args["outcome"] != "missed"):
         raise ToolError("E_CONFLICT", "这项实践已暂停或延后")
     occurred = parse_time(args["occurred_at"]) if "occurred_at" in args else current
     if occurred > current:
         raise ToolError("E_SCHEMA", "实际观察日期不能在未来")
-    if args["outcome"] == "missed" and is_blocked(db, f"practice:{slot['id']}", stamp(occurred)):
+    if args["outcome"] == "missed" and is_blocked(db, f"practice:{slot['id']}", stamp(occurred), include_skip=False):
         raise ToolError("E_CONFLICT", "实际记录时间早于延期结束时间")
     if args["outcome"] == "missed" and occurred < parse_time(slot["due_at"]):
         raise ToolError("E_CONFLICT", "计划时间未到，不能记为未完成。")
