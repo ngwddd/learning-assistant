@@ -29,6 +29,8 @@ def execute(store, route, args):
                 "imported": len(cards), "skipped": len(args["cards"]) - len(cards)}
     if route == "memory/items":
         return {"items": retention.items(db, args.get("batch"))}
+    if route == "memory/merge_candidates":
+        return {"items": retention.merge_candidates(db, args["id"])}
     if route == "memory/change":
         action = args["action"]
         mandatory = {"edit": ("front",), "merge": ("other_id",), "defer": ("until",)}.get(action, ())

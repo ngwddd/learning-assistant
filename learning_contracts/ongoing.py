@@ -25,6 +25,7 @@ ROUTES = {
                        "cards": CARDS}, ["title", "cards"]),
     "memory/preview_import": ({"cards": CARDS}, ["cards"]),
     "memory/items": ({"batch": ID}, []),
+    "memory/merge_candidates": ({"id": ID}, ["id"]),
     "memory/change": ({"id": ID, "action": {"enum": ["edit", "pause", "resume", "archive", "restore", "promote", "merge", "defer"]},
                        **CARD_FIELDS, "until": ID, "other_id": ID}, ["id", "action"]),
     "memory/round": ({"batch": ID, "mode": {"enum": ["quick", "missed", "reinforce", "test", "long"]}}, ["mode"]),
@@ -62,5 +63,5 @@ ROUTES = {
                        "until": ID, **DAY_ZONE, "priority": {"type": "integer", "minimum": 0, "maximum": 9}},
                       ["task", "action"]),
 }
-READ_ONLY = {"memory/items", "memory/round", "memory/stats", "memory/preview_import", "practice/list", "agenda/today"}
+READ_ONLY = {"memory/items", "memory/merge_candidates", "memory/round", "memory/stats", "memory/preview_import", "practice/list", "agenda/today"}
 MODEL = {"memory/extract", "memory/model_review", "practice/suggest"}
