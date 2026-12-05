@@ -17,9 +17,9 @@ def preferences(db):
 
 def update(db, args):
     if args.get("today_only"):
-        _, begin, end = day_window(retention.now(), args.get("timezone_offset", 0), args.get("timezone"))
+        local, begin, end = day_window(retention.now(), args.get("timezone_offset", 0), args.get("timezone"))
         override = {key: args[key] for key in ("minutes", "new_cards")}
-        records.save_daily_budget(db, retention.stamp(begin), retention.stamp(end), override)
+        records.save_daily_budget(db, retention.stamp(begin), retention.stamp(end), override, local.date().isoformat())
         return override
     db.execute("INSERT INTO study_preferences VALUES (1,?,?) ON CONFLICT(id) DO UPDATE "
                "SET minutes=excluded.minutes,new_cards=excluded.new_cards", (args["minutes"], args["new_cards"]))
@@ -65,7 +65,10 @@ def _course_tasks(store, cutoff, day):
 
 def day_window(current, offset, zone=None):
     try:
-        local_tz = ZoneInfo(zone) if zone else timezone(timedelta(minutes=offset))
+        if zone in ("UTC", "Etc/UTC", "GMT"):
+            local_tz = timezone.utc
+        else:
+            local_tz = ZoneInfo(zone) if zone else timezone(timedelta(minutes=offset))
     except (ValueError, ZoneInfoNotFoundError) as error:
         raise ToolError("E_SCHEMA", "请选择有效的时区") from error
     local = current.astimezone(local_tz)
@@ -100,7 +103,7 @@ def today(store, offset, zone=None):
             deferred.append({**item, "disposition": config["disposition"], "until": config["until"]})
             continue
         ready.append({**item, "priority": config["priority"] if config else 0})
-    prefs = records.daily_budget(db, retention.stamp(begin), retention.stamp(end)) or preferences(db)
+    prefs = records.daily_budget(db, retention.stamp(begin), retention.stamp(end), local.date().isoformat()) or preferences(db)
     usage = db.execute(
         "SELECT COALESCE(SUM(COALESCE(e.introduced,NOT EXISTS(SELECT 1 FROM recall_event p "
          "WHERE p.item_id=e.item_id AND p.revision=e.revision AND p.direction=e.direction "
