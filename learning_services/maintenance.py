@@ -13,9 +13,10 @@ def template_io(st, args):
         elif action == "list":
             res = st.template_io("list")
         elif action == "load":
-            res = st.template_io("load", key=need(args, "key"))
+            res = st.template_io("load", key=need(args, "key"), version=args.get("version"))
         elif action == "review":
             res = st.template_io("review", key=need(args, "key"),
+                                 version=args.get("version"),
                                  verdict=args.get("verdict", "approved"),
                                  reason=args.get("reason", ""))
         else:
@@ -45,6 +46,7 @@ def backup_io(st, args):
 def template_review(st, args):
     try:
         res = st.template_io("review", key=need(args, "key"),
+                             version=args.get("version"),
                              verdict=args.get("verdict", "approved"),
                              reason=args.get("reason", ""))
     except LookupError as exc:

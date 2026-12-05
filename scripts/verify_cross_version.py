@@ -68,17 +68,20 @@ def verify(tree_ref, version, *, same_schema, portable=False):
                     tables = [row[0] for row in before.execute(
                         "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
                     before_rows, after_rows = table_rows(before, tables), table_rows(after, tables)
+                    if scope == "tpl" and all(row[1] != "template_version" for row in before.execute("PRAGMA table_info(tpl_review)")):
+                        # A migration cannot infer which revision a legacy verdict reviewed.
+                        assert all(row[-1] is None for row in after_rows["tpl_review"])
+                        after_rows["tpl_review"] = [row[:-1] for row in after_rows["tpl_review"]]
                     if scope == "main":
                         for name in ("quiz_prompt_fingerprint_v1", "quiz_prompt_fingerprint_v2"):
                             marker = (name, "1")
                             assert marker in after_rows["meta"]
                             if marker not in before_rows["meta"]:
                                 after_rows["meta"].remove(marker)
-                        for marker in list(after_rows["meta"]):
-                            if marker[0] == "runtime_schema_3" and not any(
-                                    old[0] == "runtime_schema_3" for old in before_rows["meta"]):
-                                assert store.prepared()
-                                after_rows["meta"].remove(marker)
+                        # SQLite schema cookies belong to this restored pair, not to the old snapshot.
+                        assert store.prepared()
+                        for rows in (before_rows, after_rows):
+                            rows["meta"] = [marker for marker in rows["meta"] if marker[0] != "runtime_schema_3"]
                     assert before_rows == after_rows
                     added = set(store.table_names(scope)) - set(tables)
                     expected = ({"web_receipt", "web_draft", "web_model_run", "web_memory", "memory_item", "memory_content", "recall_event",

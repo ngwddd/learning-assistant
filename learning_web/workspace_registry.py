@@ -33,6 +33,11 @@ class WorkspaceReadiness:
     def _is_ready(self):
         return self._completed_sweep and not (self._previous_failed or self._cycle_failed)
 
+    def _restart_sweep(self):
+        self._completed_sweep = False
+        self._cycle_failed = False
+        self._after = ""
+
     def check(self):
         with self._lock:
             now = self.clock()
@@ -40,15 +45,13 @@ class WorkspaceReadiness:
                 return self._is_ready()
             try:
                 if not self.identity_ready():
-                    self._completed_sweep = False
-                    self._after = ""
+                    self._restart_sweep()
                     return False
                 keys = self.next_batch(self._after, self.batch_size)
                 if keys:
                     self._cycle_failed |= not self.batch_ready(keys)
             except (sqlite3.Error, OSError, ValueError):
-                self._completed_sweep = False
-                self._after = ""
+                self._restart_sweep()
                 return False
             if len(keys) < self.batch_size:
                 self._after = ""
@@ -114,9 +117,9 @@ class WorkspaceRegistry:
                 pending.append(key)
         return pending
 
-    def ready(self, keys):
+    def ready(self, keys, *, prepared_only=False):
         try:
-            return ready(self.path(key) for key in keys)
+            return ready((self.path(key) for key in keys), prepared_only=prepared_only)
         except ValueError:
             return False
 

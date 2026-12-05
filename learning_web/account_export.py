@@ -7,6 +7,8 @@ import json
 from threading import BoundedSemaphore
 from time import monotonic
 
+from learning_contracts.review_quiz import item_key
+from learning_services.quiz_corrections import corrections
 from storage.security_gateway import connect, query_deadline, restrict
 from storage.workspace_lock import workspace_lock
 from store import STUDY_TABLES
@@ -42,6 +44,27 @@ def _tables(db, allowed, charge):
     return result
 
 
+def _export_quiz_corrections(db, study, charge):
+    # Keep internal registries out of the archive. Attach only the corrections a
+    # learner would see for the frozen items included in this same snapshot.
+    restrict(db, _STUDY | {"quiz_erratum", "quiz_erratum_history"})
+    for table in ("web_quiz", "web_quiz_retest"):
+        rows = study.get(table, ())
+        for start in range(0, len(rows), 32):
+            batch = [(row, json.loads(row["items"])) for row in rows[start:start + 32]]
+            known = corrections(db, [item for _, items in batch for item in items])
+            charge(0)
+            for record, items in batch:
+                retired = []
+                for index, item in enumerate(items):
+                    if match := known.get(item_key(item)):
+                        reason, replacement = match
+                        retired.append({"index": index, "retired": True, "reason": reason, "replacement": replacement})
+                if retired:
+                    charge(len(_canonical(retired)), len(retired))
+                    record["corrections"] = retired
+
+
 def collect(workspace, read_identity, assert_active):
     if not _EXPORTS.acquire(blocking=False):
         raise AuthError(429, "E_RATE_LIMIT", "Another export is in progress", retry=5)
@@ -71,8 +94,9 @@ def collect(workspace, read_identity, assert_active):
                 tpl.execute("BEGIN")
                 if main.execute("SELECT 1 FROM exam_paper WHERE status='active' LIMIT 1").fetchone():
                     raise AuthError(409, "E_EXPORT_ACTIVE_EXAM", "Finish the active exam to export learning data")
-                records = {"identity": account, "study": _tables(main, _STUDY, charge),
-                           "templates": _tables(tpl, _TEMPLATES, charge)}
+                study_records = _tables(main, _STUDY, charge)
+                _export_quiz_corrections(main, study_records, charge)
+                records = {"identity": account, "study": study_records, "templates": _tables(tpl, _TEMPLATES, charge)}
         manifest = {section: sha256(_canonical(value)).hexdigest() for section, value in records.items()}
         charge(0)
         assert_active()

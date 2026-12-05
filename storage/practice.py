@@ -166,6 +166,8 @@ class PracticeRecords:
                 "SELECT COUNT(*) FROM attempt WHERE task_id=?", (tid,)).fetchone()[0]
             if used:
                 raise ValueError("这道题已经有 %d 次作答，不能删" % used)
+            if self.main.execute("SELECT 1 FROM artifact WHERE task_id=? LIMIT 1", (tid,)).fetchone():
+                raise ValueError("这道题已有学习证据，不能删除。请先保留这道题及其关联证据。")
             self.main.execute("DELETE FROM task WHERE id=?", (tid,))
         return {"task_id": tid, "dropped": True}
 

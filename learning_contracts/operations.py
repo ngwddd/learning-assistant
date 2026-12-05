@@ -48,7 +48,7 @@ def operation_inputs(task_kinds):
                                                               'maximum': 9223372036854775807},
              'limit': {'type': 'integer', 'minimum': 1, 'maximum': 100}}},
           'kinds': {'type': 'array', 'items': {'type': 'string'}}}, ['session_id']),
-        'template_io': ({'action': {'type': 'string', 'enum': ['save', 'review', 'list', 'load']}, 'key': {'type': 'string'}, 'body': {'type': 'object'}, 'notes': {'type': 'string'}, 'verdict': {'type': 'string', 'enum': ['approved', 'rejected']}, 'reason': {'type': 'string'}}, ['action']),
+        'template_io': ({'action': {'type': 'string', 'enum': ['save', 'review', 'list', 'load']}, 'key': {'type': 'string'}, 'version': {'type': 'integer', 'minimum': 1}, 'body': {'type': 'object'}, 'notes': {'type': 'string'}, 'verdict': {'type': 'string', 'enum': ['approved', 'rejected']}, 'reason': {'type': 'string'}}, ['action']),
         'backup_io': ({'action': {'type': 'string', 'enum': ['snapshot', 'list', 'restore']}, 'scope': {'type': 'string', 'enum': ['main', 'tpl']}, 'snapshot': {'type': 'string'}, 'confirm': {'type': 'boolean'}}, ['action']),
         'day_start': (daily_params, ['session_id']),
         'lesson_get': ({'session_id': {'type': 'string'}, 'node_code': {'type': 'string'}, 'completed': {'type': 'boolean'}, 'activity': ACTIVITY,
@@ -81,5 +81,5 @@ def operation_inputs(task_kinds):
         'pause_session': ({'session_id': {'type': 'string'}, 'until': {'type': 'string', 'pattern': r'^\d{4}-\d{2}-\d{2}$'}}, ['session_id', 'until']),
         'resume_session': ({'session_id': {'type': 'string'}}, ['session_id']),
         'pass_band_manual': ({'session_id': {'type': 'string'}, 'band_code': {'type': 'string'}, 'note': {'type': 'string'}, 'confirm_external': {'type': 'boolean'}}, ['session_id', 'band_code']),
-        'template_review': ({'key': {'type': 'string'}, 'verdict': {'type': 'string'}, 'reason': {'type': 'string'}}, ['key']),
+        'template_review': ({'key': {'type': 'string'}, 'version': {'type': 'integer', 'minimum': 1}, 'verdict': {'type': 'string'}, 'reason': {'type': 'string'}}, ['key']),
     }

@@ -15,6 +15,7 @@ from storage.workspace_lock import workspace_lock
 from .auth_service import PUBLIC_FIELDS, digest, legacy_hash, new_password, username_key
 from .auth_store import AUTH_VERSION, USERS
 from .account_backup import backup_set
+from .account_retention import RETENTION_SECONDS
 
 
 def legacy_config():
@@ -164,10 +165,12 @@ class AccountAdmin:
     def deletion_requests(self):
         with self.store.connect() as db:
             return [dict(row) for row in db.execute(
-                "SELECT u.username,d.request_id,d.requested_at,(s.key IS NOT NULL) AS approved "
+                "SELECT u.username,d.request_id,d.requested_at,(s.key IS NOT NULL) AS approved,"
+                "CASE WHEN s.key IS NOT NULL THEN u.updated_at END AS approved_at,"
+                "CASE WHEN s.key IS NOT NULL THEN u.updated_at+? END AS eligible_at "
                 "FROM data_requests d JOIN users u ON u.id=d.user_id "
                 "LEFT JOIN auth_settings s ON s.key='deletion_hold:'||u.id "
-                "ORDER BY d.requested_at,d.request_id")]
+                "ORDER BY d.requested_at,d.request_id", (RETENTION_SECONDS,))]
 
     def approve_deletion(self, username, request_id):
         """Freeze an account after a matching owner request, pending retention review."""

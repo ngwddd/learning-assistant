@@ -19,7 +19,7 @@ _TOOLS = (
     ('task_next', '取今天的题（先到期复习，再新题），按分钟预算限题量。', 't_task_next'),
     ('attempt_log', '记一次作答：提示级 / 用时 / 结果。教练判分须提供独立的 judge_reason。', 't_attempt_log'),
     ('evidence_read', '读证据：按 if 分支，有就读、没有就标记不可用（不影响路径成立）。', 't_evidence_read'),
-    ('template_io', '隔离区模板：save / review / list / load。template_review 是审核快捷入口。', 't_template_io'),
+    ('template_io', '隔离区模板：save / review / list / load。加载和审核可指定 version；多版本模板审核必须指定已核对的版号。', 't_template_io'),
     ('backup_io', '建立或列出快照。恢复由用户在本机终端通过 --restore 确认。', 't_backup_io'),
     ('day_start', '安排一次学习。minutes 是本次基础分钟；extension_minutes 是当日额外分钟，将与本次基础分钟相加，可用 0 撤回；lesson_only 可先只读讲解。', 't_day_start'),
     ('lesson_get', '读取讲解。学习者确认读完传 completed=true；确认回看后，用 review_terms 提交本课到期术语。', 't_lesson_get'),
@@ -44,7 +44,7 @@ _TOOLS = (
     ('pause_session', '让路：到某天之前不出日常任务（考试周 / 比赛周）。', 't_pause_session'),
     ('resume_session', '取消让路，立刻恢复出题。', 't_resume_session'),
     ('pass_band_manual', '用户确认外部测评后的例外放行。需 confirm_external=true 和证据说明。', 't_pass_band_manual'),
-    ('template_review', '模板人工审核：approved / rejected，落 tpl_review。', 't_template_review'),
+    ('template_review', '模板人工审核：approved / rejected。按 version 记录审核；有多个版本时必须明确指定。', 't_template_review'),
 )
 
 

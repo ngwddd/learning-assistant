@@ -221,7 +221,7 @@ class StoreTest(unittest.TestCase):
         self.st.template_io("save", key="training", body={"version": 1})
         self.st.template_io("review", key="training", verdict="rejected")
         self.st.template_io("save", key="training", body={"version": 2})
-        self.st.template_io("review", key="training", verdict="approved")
+        self.st.template_io("review", key="training", version=2, verdict="approved")
         self.assertEqual(self.st.template_io("list")["templates"], [
             {"key": "training", "version": 2, "versions": 2, "status": "approved"},
         ])

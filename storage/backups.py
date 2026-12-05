@@ -74,8 +74,13 @@ class BackupRecords:
                     if scope == "main":
                         self._preserve_model_usage(candidate)
                     recovery = self.snapshot(scope)["snapshot"]
+                    was_prepared = self.prepared()
                     # SQLite commits the destination only when the backup completes.
                     candidate.backup(target)
+                    # The restored database was migrated and validated above. Keep the other,
+                    # previously prepared database usable after SQLite changes the schema cookie.
+                    if was_prepared:
+                        self._stamp_runtime_schema()
         except sqlite3.DatabaseError as exc:
             raise ValueError("无法读取、迁移或还原快照：%s" % name) from exc
         result = {"restored": name, "scope": scope, "recovery_snapshot": recovery}
@@ -123,6 +128,8 @@ def _check_database(conn, required, reference=None):
         if name == "web_quiz_retest":
             for optional in {"created_at", "kind"} - actual.keys():
                 expected.pop(optional)  # Older retests have neither a timestamp nor a variant marker.
+        if name == "tpl_review" and "template_version" not in actual:
+            expected.pop("template_version", None)  # Do not fabricate version provenance for legacy reviews.
         if any(actual.get(column) != definition for column, definition in expected.items()):
             raise ValueError("快照表结构不兼容：" + name)
         expected_refs = {tuple(row[2:8]) for row in reference.execute("PRAGMA foreign_key_list(" + name + ")")}
@@ -138,6 +145,11 @@ def _check_database(conn, required, reference=None):
             check_review_quizzes(conn)
         if 'exam_paper' in required:
             check_exam_records(conn)
+    elif any(row[1] == "template_version" for row in conn.execute("PRAGMA table_info(tpl_review)")):
+        if conn.execute("SELECT 1 FROM tpl_review r LEFT JOIN template t "
+                        "ON r.key=t.key AND r.template_version=t.version "
+                        "WHERE r.template_version IS NOT NULL AND t.id IS NULL LIMIT 1").fetchone():
+            raise ValueError("快照包含无法对应模板版本的审核")
     queries = ("SELECT spec FROM path", "SELECT constraints FROM goal") if "path" in required else (
         "SELECT body FROM template",)
     for query in queries:

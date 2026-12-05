@@ -136,12 +136,12 @@
   <form id="account-form" method="post" action="/v1/auth/password/change">
     <h2 id="account-dialog-title">修改密码</h2>
     <label for="account-current">当前密码</label>
-    <input id="account-current" type="password" autocomplete="current-password" maxlength="128" required>
+    <input id="account-current" type="password" autocomplete="current-password" maxlength="256" required>
     <div id="account-new-group">
       <label for="account-new">新密码</label>
-      <input id="account-new" type="password" autocomplete="new-password" maxlength="128" minlength="8">
+      <input id="account-new" type="password" autocomplete="new-password" maxlength="256">
       <label for="account-confirm" data-study-label="再次输入新密码">再次输入新密码</label>
-      <input id="account-confirm" type="password" autocomplete="new-password" maxlength="128" minlength="8">
+      <input id="account-confirm" type="password" autocomplete="new-password" maxlength="256">
     </div>
     <p id="account-message" class="line-note" role="status"></p>
     <div class="button-row"><button id="account-cancel" type="button" class="quiet">取消</button><button type="submit">确认</button></div>

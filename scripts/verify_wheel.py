@@ -8,7 +8,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
-from urllib.request import Request, urlopen
+from urllib.request import ProxyHandler, Request, build_opener
 
 
 COMPATIBILITY_MODULES = {
@@ -30,6 +30,15 @@ COMPATIBILITY_MODULES = {
 }
 
 
+def isolated_environment(environ):
+    # Do not let deployment, provider, Python or proxy settings from the invoking
+    # shell change the behavior of the temporary installation being verified.
+    platform_keys = {"PATH", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT",
+                     "TEMP", "TMP", "TMPDIR", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA"}
+    return {**{key: value for key, value in environ.items() if key.upper() in platform_keys},
+            "PYTHONUTF8": "1", "PIP_CONFIG_FILE": os.devnull, "PIP_NO_INDEX": "1"}
+
+
 def main():
     directory = Path(sys.argv[1]).resolve()
     wheel, = directory.glob("*.whl")
@@ -42,25 +51,26 @@ def main():
         assert not any(n.startswith(("data/", "tests/")) or n.endswith((".db", ".sqlite", ".pyc")) for n in names)
     with TemporaryDirectory(prefix="study-wheel-") as temp:
         root = Path(temp)
-        subprocess.run([sys.executable, "-m", "venv", str(root / "env")], cwd=root, check=True)
+        env = isolated_environment(os.environ)
+        subprocess.run([sys.executable, "-m", "venv", str(root / "env")], cwd=root, env=env, check=True)
         scripts = root / "env" / ("Scripts" if os.name == "nt" else "bin")
         python = scripts / ("python.exe" if os.name == "nt" else "python")
         subprocess.run([str(python), "-m", "pip", "install", "--disable-pip-version-check", "--no-deps", str(wheel)],
-                       cwd=root, check=True)
+                       cwd=root, env=env, check=True)
         server = scripts / ("study-path.exe" if os.name == "nt" else "study-path")
         http = scripts / ("study-path-http.exe" if os.name == "nt" else "study-path-http")
         # A fresh interpreter per alias catches initialization and import-order regressions.
         for legacy, owner in COMPATIBILITY_MODULES.items():
             subprocess.run([str(python), "-I", "-c",
                             "from importlib import import_module as load; import sys; "
-                            "assert load(sys.argv[1]) is load(sys.argv[2])", legacy, owner], cwd=root, check=True)
-        version = subprocess.check_output([str(server), "--version"], text=True, cwd=root)
+                            "assert load(sys.argv[1]) is load(sys.argv[2])", legacy, owner], cwd=root, env=env, check=True)
+        version = subprocess.check_output([str(server), "--version"], text=True, cwd=root, env=env)
         package_version = wheel.name.split("-")[1]
         runtime_version = (package_version.removesuffix("a0") + "-alpha" if package_version.endswith("a0")
                            else package_version.replace("rc", "-rc"))
         assert version.strip() == f"study-path-engine {runtime_version}"
         assert "--root" in subprocess.check_output([str(http), "--help"], encoding="utf-8", cwd=root,
-                                                    env={**os.environ, "PYTHONUTF8": "1"})
+                                                    env=env)
         messages = [
             {"id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25",
                 "capabilities": {}, "clientInfo": {"name": "wheel-verification", "version": "1"}}},
@@ -69,19 +79,16 @@ def main():
         ]
         payload = "".join(json.dumps(dict(message, jsonrpc="2.0")) + "\n" for message in messages)
         proc = subprocess.run([str(server), "--root", str(root / "workspace")], cwd=root, check=True, timeout=20,
-                              input=payload, capture_output=True, encoding="utf-8")
+                              input=payload, capture_output=True, encoding="utf-8", env=env)
         outputs = [json.loads(line)["result"] for line in proc.stdout.splitlines()]
         assert outputs[0]["serverInfo"]["version"] in version
         assert len(outputs[1]["tools"]) == 42
         token = "artifact-install-verification" * 2
-        env = {**os.environ, "STUDY_WEB_CLIENTS": json.dumps({"verify": token}), "PYTHONUTF8": "1"}
-        env.pop("OPENAI_API_KEY", None)
-        env.pop("OPENAI_MODEL", None)
-        env.pop("DEEPSEEK_API_KEY", None)
-        env.pop("DEEPSEEK_MODEL", None)
-        env.pop("STUDY_MODEL_PROVIDER", None)
-        process = subprocess.Popen([str(http), "--root", str(root / "web-root"), "--port", "0"], cwd=root,
-                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", env=env)
+        http_env = {**env, "STUDY_WEB_CLIENTS": json.dumps({"verify": token}), "STUDY_AUTH_MODE": "legacy"}
+        process = subprocess.Popen([str(http), "--root", str(root / "web-root"), "--host", "127.0.0.1", "--port", "0",
+                                    "--provider", "none"], cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                   text=True, encoding="utf-8", env=http_env)
+        urlopen = build_opener(ProxyHandler({})).open
         try:
             start = process.stdout.readline().strip()
             assert start.startswith("Study Path HTTP on http://127.0.0.1:"), start

@@ -159,7 +159,8 @@ def make_server(address, root, credentials, *, provider=None, origins=(), call_l
     request_budget = {}
     verified_logins = {}
     cache_key = os.urandom(32)
-    storage_probe = WorkspaceReadiness(auth.store.ready, auth.readiness_batch, registry.ready) if auth else None
+    storage_probe = WorkspaceReadiness(auth.store.ready, auth.readiness_batch,
+                                       lambda keys: registry.ready(keys, prepared_only=True)) if auth else None
 
     def deployment_ready():
         return storage_probe.check() if storage_probe else ready(workspaces.values())
