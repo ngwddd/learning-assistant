@@ -62,8 +62,14 @@ def verify_accounts(origin, version, username=None, password=None):
         app = call("/app", 200)[0]
         manifest = PageAssets()
         manifest.feed(app.decode("utf8"))
+        if "/app.js" not in manifest.paths:
+            raise ValueError("Application shell does not include its entry script")
         for asset in manifest.paths:
-            call(asset, 200)
+            body, headers = call(asset, 200)
+            expected = {"text/css"} if asset.endswith(".css") else {"text/javascript", "application/javascript"}
+            mime = headers.get("Content-Type", "").split(";", 1)[0].lower().strip()
+            if not body.strip() or mime not in expected or body.lstrip().lower().startswith((b"<!doctype html", b"<html")):
+                raise ValueError(f"Unexpected application asset at {asset}")
         call("/v1/workspace/recent", 403, {})
         call("/v1/workspace/recent", 200, {}, state["csrf_token"])
     finally:

@@ -23,6 +23,10 @@ def resolve(store, paper_id, item_id, decision, reason):
                 continue
             if decision == "uphold" and candidate["id"] != paper_id:
                 continue
+            prior = next((entry for entry in reversed(candidate["reviews"]) if entry["item_id"] == i["id"]
+                          and entry.get("source") == "local_operator"), {})
+            if (prior.get("action"), prior.get("reason")) == (decision, reason):
+                continue
             candidate["reviews"].append({"item_id": i["id"], "action": decision, "reason": reason,
                                           "at": now(), "source": "local_operator"})
             exam_records.update(store.main, candidate)

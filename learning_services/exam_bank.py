@@ -176,7 +176,8 @@ def _build_bank(track, *, generated=False):
             for sentence, answer in variants:
                 if choices.split(" / ").count(answer) != 1 or sentence.count("___") != 1:
                     raise ValueError("Invalid constrained language item: " + family)
-                skill = "一般现在时与过去时" if family == "past" else objective
+                skill = ("一般现在时与过去时" if family == "past" else
+                         ("主格代词" if answer == "she" else "宾格代词") if family == "pronoun" else objective)
                 rubric = tense_feedback(answer) if family == "past" else skill + "；按句中语境选择，忽略大小写。"
                 add(family, skill, f"Choose {choices}. {sentence} 只填所选单词。", answer, "exact", rubric, "lexical")
     if len({row["fingerprint"] for row in rows}) != len(rows):

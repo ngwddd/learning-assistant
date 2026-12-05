@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from project_version import SERVER_VERSION
 
 IMAGE = "study-path:ci"
-URL = "http://127.0.0.1:18770"
+URL = None  # Docker assigns a private ephemeral loopback port for each test container.
 NAME = "study-path-" + uuid4().hex
 TOKEN = "local-ci-only-" + uuid4().hex
 
@@ -32,12 +32,18 @@ def request(path, body=None, *, key=None):
 
 
 def start(workspace="ci-test", *, accounts=False):
+    global URL
     mode = "accounts" if accounts else "legacy"
-    docker("run", "-d", "--name", NAME, "-p", "127.0.0.1:18770:8080", "-e", "PORT=8080",
+    docker("run", "-d", "--name", NAME, "-p", "127.0.0.1::8080", "-e", "PORT=8080",
            "-e", "STUDY_WEB_CLIENTS", "-e", "STUDY_MODEL_PROVIDER=none", "-e", "STUDY_AUTH_MODE=" + mode,
            "-e", "STUDY_WEB_ORIGINS=https://example.test",
            "-v", NAME + ":/data", IMAGE,
            env={**os.environ, "STUDY_WEB_CLIENTS": json.dumps({workspace: TOKEN})})
+    mapped = subprocess.check_output(["docker", "port", NAME, "8080/tcp"], text=True).strip()
+    host, port = mapped.rsplit(":", 1)
+    if host != "127.0.0.1" or not port.isdigit():
+        raise RuntimeError("Could not resolve private smoke-test port")
+    URL = f"http://{host}:{port}"
     for _ in range(30):
         try:
             if request("/readyz")["ok"]:

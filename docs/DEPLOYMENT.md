@@ -56,13 +56,13 @@ Schedule the command where the volume is accessible, copy the archive off the vo
 
 ## 发布前检查与事故排查 / Release smoke and incident triage
 
-从私有终端加载工作区令牌到 `STUDY_PREVIEW_TOKEN`，再对已部署的实际 HTTPS origin 运行以下命令。脚本校验证书，不跟随重定向，记录状态、服务器请求 ID、耗时及响应摘要。
+默认账号模式可先运行下面的匿名检查。要检查已登录前端，请通过私有终端设置 `STUDY_PREVIEW_PASSWORD`，并用 `--username USER` 替换 `--anonymous-only`。旧式工作区才需要 `--legacy --workspace WORKSPACE` 和 `STUDY_PREVIEW_TOKEN`。脚本校验证书，不跟随重定向，记录状态、服务器请求 ID、耗时及响应摘要。
 
 ```sh
-python scripts/verify_hosted_preview.py https://your-host.example --version 0.2.4 --workspace verify
+python scripts/verify_hosted_preview.py https://your-host.example --version 0.4.5 --anonymous-only
 ```
 
-匿名首页应返回 401，健康与就绪应返回 200。如果容器内和外网结果不同，使用请求 ID 与托管访问日志核对域名、环境、目标端口和源实例。如果容器内也异常，先核对启动日志、部署提交或镜像摘要、挂载和就绪状态。只有实际外网探针通过后才公布在线入口。可在试点环境设置 `STUDY_WEB_REQUEST_LOG=1` 输出脱敏请求日志。容器默认要求至少 16 MiB 可用空间，可用 `STUDY_WEB_MIN_FREE_BYTES` 调整。
+账号模式的匿名首页应返回登录页（200），受保护的会话接口返回 401，健康与就绪应返回 200。如果容器内和外网结果不同，使用请求 ID 与托管访问日志核对域名、环境、目标端口和源实例。如果容器内也异常，先核对启动日志、部署提交或镜像摘要、挂载和就绪状态。只有实际外网探针通过后才公布在线入口。可在试点环境设置 `STUDY_WEB_REQUEST_LOG=1` 输出脱敏请求日志。容器默认要求至少 16 MiB 可用空间，可用 `STUDY_WEB_MIN_FREE_BYTES` 调整。
 
 ### 计费工作区恢复与异地备份
 

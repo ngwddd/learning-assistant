@@ -182,6 +182,8 @@ def backup(workspace, destination, *, locked=False):
 def restore(archive_path, destination, *, expected_sha256=None, require_manifest=False, verification=None):
     """Restore to a new model-disabled workspace, leaving existing workspaces untouched."""
     destination = Path(destination).absolute()
+    if destination.exists() or destination.is_symlink():
+        raise FileExistsError("Restore destination already exists")
     archive_path = Path(archive_path)
     if archive_path.stat().st_size > MAX_ARCHIVE_BYTES:
         raise ValueError("Compressed workspace archive exceeds the size limit")
@@ -262,7 +264,7 @@ def restore_main(argv=None):
     verification = {}
     target = restore(args.archive, args.destination, expected_sha256=args.sha256,
                      require_manifest=args.require_manifest, verification=verification)
-    print(json.dumps({"destination": str(target), **verification}, ensure_ascii=False))
+    print(json.dumps({"destination": str(target), **verification}, ensure_ascii=True))
     return 0
 
 
@@ -271,7 +273,11 @@ def main(argv=None):
     parser.add_argument("workspace", help="One workspace directory under STUDY_WEB_ROOT")
     parser.add_argument("destination", help="Directory for completed backup archives")
     args = parser.parse_args(argv)
-    print(backup(args.workspace, args.destination))
+    completed = str(backup(args.workspace, args.destination))
+    try:
+        print(completed)
+    except UnicodeEncodeError:
+        print(json.dumps(completed, ensure_ascii=True))
     return 0
 
 

@@ -18,6 +18,8 @@ def connect(path, *, mode="rw", timeout=5):
         db.create_function("study_casefold", 1,
                            lambda value: normalize("NFC", width_fold(value).casefold()) if isinstance(value, str) else None,
                            deterministic=True)
+        db.create_function("study_compact", 1, lambda text: "".join(width_fold(text).casefold().split())
+                           if isinstance(text, str) else None, deterministic=True)
         db.execute("PRAGMA foreign_keys=ON")
         # JSON expression indexes require SQLite 3.45+ to run with trusted_schema disabled.
         if sql.sqlite_version_info >= (3, 45):

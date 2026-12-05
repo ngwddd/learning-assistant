@@ -168,11 +168,12 @@ def exercise_concurrent_api(root, repetitions, size, worker_counts, workspace_co
             self.lock.release()
 
     def measure(label, invoke, workers):
+        run = secrets.token_hex(8)
         waits.clear()
 
         def sample(index):
             try:
-                kind, elapsed = exercise(index, invoke, f"{label}-{workers}")
+                kind, elapsed = exercise(index, invoke, f"{label}-{workers}-{run}")
                 return kind, elapsed, None
             except AssertionError:
                 raise

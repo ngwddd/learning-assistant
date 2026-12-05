@@ -24,7 +24,7 @@ def width_fold(text):
 
 
 def _numeric_text(text):
-    text = width_fold(text).strip().replace("−", "-")
+    text = width_fold(text).strip().replace("−", "-").replace("⁄", "/")
     exponent = rf"([⁺⁻]?[{_SUPER_DIGITS}]+)"
     if match := re.fullmatch(r"([+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+))\s*[×·*]\s*10" + exponent, text):
         return match[1] + "e" + match[2].translate(_SUPERSCRIPT)
@@ -32,6 +32,8 @@ def _numeric_text(text):
         return match[1] + "1e" + match[2].translate(_SUPERSCRIPT)
     if re.fullmatch(r"[+-]?[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]+)?", text):
         return text.replace(",", "")
+    if re.fullmatch(r"[+-]?[0-9]{1,3}(?:[ \u2009\u202f\u00a0][0-9]{3})+(?:\.[0-9]+)?", text):
+        return "".join(text.split())
     return text
 
 
@@ -63,7 +65,7 @@ def _scalar(text):
         base = Fraction(source.strip("()"))
         exponent = int(power[2] or power[3].translate(_SUPERSCRIPT))
         if abs(exponent) <= 100 and (base or exponent >= 0):
-            return base ** exponent if source.startswith("(") else (abs(base) ** exponent) * (-1 if base < 0 else 1)
+            return base ** exponent if source.startswith("(") else (abs(base) ** exponent) * (-1 if source.startswith("-") else 1)
         return None
     match = _NUMBER.fullmatch(text)
     if not match or abs(int(match.group(1) or 0)) > 100:
@@ -95,7 +97,11 @@ def quantity(text):
         dimension, factor = _UNITS[parts[2]]
         return dimension, Fraction(number) * Fraction(factor)
 
-    main, marker, alias = width_fold(text).partition("(")
+    folded = width_fold(text)
+    direct = parse(folded)
+    if direct is not None:
+        return direct
+    main, marker, alias = folded.rpartition("(") if "(" in folded else (folded, "", "")
     measured = parse(main)
     if marker and (not alias.endswith(")") or parse(alias[:-1]) != measured):
         return None
@@ -118,6 +124,11 @@ def validate_key(rule):
         raise ToolError("E_SCHEMA", "数值答案的单位应是简短的单位符号")
 
 
+def _unit_spelling(value):
+    # Preserve meaningful subscript/superscript differences and SI case.
+    return width_fold(value).replace("·", "*").replace("²", "^2").replace("³", "^3")
+
+
 def check_answer(rule, answer):
     if not answer.strip():
         return "undecidable", "缺少原始作答，无法使用预设答案键核对"
@@ -125,14 +136,14 @@ def check_answer(rule, answer):
         unit = rule.get("unit")
         numeric = width_fold(answer).strip()
         if unit:
-            normalized_unit = normalize("NFKC", unit).replace("·", "*")
+            normalized_unit = _unit_spelling(unit)
             unit_parts = _UNITS.get(width_fold(unit))
             measured = quantity(numeric) if unit_parts else None
             if measured and measured[0] == unit_parts[0]:
                 observed = measured[1] / Fraction(unit_parts[1])
             else:
                 suffix = next((index for index in range(max(0, len(numeric) - 24), len(numeric))
-                               if normalize("NFKC", numeric[index:]).replace("·", "*") == normalized_unit), None)
+                               if _unit_spelling(numeric[index:]) == normalized_unit), None)
                 candidate = numeric[:suffix] if suffix is not None else numeric
                 observed = _number(candidate) if "%" not in candidate else None
         else:

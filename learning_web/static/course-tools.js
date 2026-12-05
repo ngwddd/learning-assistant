@@ -167,7 +167,16 @@ function researchResults(record) {
 }
 
 function outputsReader(input) {
-  return () => ({outputs: JSON.parse(input.value)});
+  return () => {
+    const value = input.value.trim();
+    try {
+      const outputs = value.includes("、") ? value.split("、").map(part => JSON.parse(part.trim())) : JSON.parse(value);
+      if (!Array.isArray(outputs) || outputs.length !== 4 || !outputs.every(Array.isArray)) throw new Error();
+      return {outputs};
+    } catch {
+      throw new Error(translate("请输入四组列表，例如 [72,90,60]、[]、[60,61]、[60,60]"));
+    }
+  };
 }
 
 function proofForm() {

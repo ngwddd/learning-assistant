@@ -64,15 +64,12 @@ def list_notes(db, args):
         filters.append("parent_id=?")
         params.append(args["parent_id"])
     if query := args.get("query", "").strip():
-        if re.fullmatch(r"[\u3400-\u9fff\s]+", query):
-            filters.append("(instr(replace(study_casefold(question),' ',''),?)>0 OR "
-                           "instr(replace(study_casefold(answer),' ',''),?)>0)")
-            joined = "".join(query.split())
-            params.extend((joined, joined))
-        else:
-            filters.append("(instr(study_casefold(question),study_casefold(?))>0 OR "
-                           "instr(study_casefold(answer),study_casefold(?))>0)")
-            params.extend((query, query))
+        cjk = re.fullmatch(r"[\u3400-\u9fff\s]+", query)
+        fold = "study_compact" if cjk else "study_casefold"
+        filters.append(f"(instr({fold}(question),{fold}(?))>0 OR instr({fold}(answer),{fold}(?))>0 OR "
+                       f"EXISTS(SELECT 1 FROM web_inquiry_languages l WHERE l.note_id=knowledge_note.id "
+                       f"AND instr({fold}(l.answer),{fold}(?))>0))")
+        params.extend((query, query, query))
     if args.get("before_id"):
         filters.append("rowid < (SELECT rowid FROM knowledge_note WHERE id=?)")
         params.append(args["before_id"])
