@@ -26,6 +26,7 @@ const copy = {
   limit: ["尝试过于频繁，请稍后再试。", "Too many attempts. Please wait before trying again."],
   network: ["暂时无法连接。请检查网络并重试。", "Could not connect. Check your network and try again."],
   expired: ["登录已过期，请重新登录。", "Your session expired. Sign in again."],
+  cookies: ["登录需要允许本站 Cookie。请在浏览器设置中允许后重试。", "Sign-in requires cookies for this site. Allow them in your browser settings and try again."],
   light: ["浅色", "Light"], dark: ["深色", "Dark"], logout: ["退出登录", "Sign out"]
 };
 
@@ -75,6 +76,10 @@ function setMode(next) {
   submitLogin.dataset.copy = mode;
   message = null;
   paint();
+  requestAnimationFrame(() => {
+    const first = mode === "change" ? secret : username;
+    if (mode === next && !first.disabled) first.focus();
+  });
 }
 
 function lock(value) {
@@ -127,6 +132,7 @@ for (const input of [secret, replacement, confirmation]) {
 form.onsubmit = async event => {
   event.preventDefault();
   if (submitLogin.disabled) return;
+  if (!navigator.cookieEnabled) { message = "cookies"; paint(); return; }
   if ((mode !== "change" && !username.value) || !secret.value || (mode !== "signIn" && !replacement.value)) {
     message = "missing";
     paint();
@@ -145,6 +151,12 @@ form.onsubmit = async event => {
     }) : mode === "change" ? await accountRequest("password/change", {
       current_password: secret.value, new_password: replacement.value
     }, session.csrf_token) : await accountRequest("login", {username: username.value, password: secret.value});
+    try {
+      session = await accountRequest("session");
+    } catch (error) {
+      if (error.status === 401) { message = "cookies"; return; }
+      throw error;
+    }
     accountChannel?.postMessage("changed");
     if (session.must_change_password) return setMode("change");
     secret.value = replacement.value = confirmation.value = "";

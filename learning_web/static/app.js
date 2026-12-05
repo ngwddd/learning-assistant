@@ -1044,7 +1044,10 @@ function showAccountDialog(operation, title) {
 $("#change-password").addEventListener("click", () => showAccountDialog("password/change", "修改密码"));
 $("#logout-all").addEventListener("click", () => showAccountDialog("logout-all", "退出所有设备"));
 $("#account-cancel").addEventListener("click", () => $("#account-dialog").close());
-$("#account-dialog").addEventListener("close", () => $("#account-form").reset());
+$("#account-dialog").addEventListener("close", () => {
+  $("#account-form").reset();
+  if (!document.body.hidden) $("#settings-menu summary").focus();
+});
 $("#account-form").addEventListener("submit", async event => {
   event.preventDefault();
   const current = $("#account-current"), replacement = $("#account-new"), confirmation = $("#account-confirm");

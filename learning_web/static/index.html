@@ -53,11 +53,11 @@
         <details id="mode-choice">
           <summary><span>学习方式</span><span id="selected-mode">自动</span></summary>
           <div class="modes" role="group" aria-label="学习方式">
-            <button type="button" data-mode="auto" aria-pressed="true"><strong>自动</strong><span>识别需求</span></button>
-            <button type="button" data-mode="answer" aria-pressed="false"><strong>了解</strong><span>解释与示例</span></button>
-            <button type="button" data-mode="explore" aria-pressed="false"><strong>探索</strong><span>主题与分支</span></button>
-            <button type="button" data-mode="learn" aria-pressed="false"><strong>学会</strong><span>课程与练习</span></button>
-            <button type="button" data-mode="memory" aria-pressed="false"><strong>记住</strong><span>选择题自测</span></button>
+            <button type="button" data-mode="auto" aria-pressed="true"><strong>自动</strong><span class="mode-selected-mark" aria-hidden="true">✓</span><span>识别需求</span></button>
+            <button type="button" data-mode="answer" aria-pressed="false"><strong>了解</strong><span class="mode-selected-mark" aria-hidden="true">✓</span><span>解释与示例</span></button>
+            <button type="button" data-mode="explore" aria-pressed="false"><strong>探索</strong><span class="mode-selected-mark" aria-hidden="true">✓</span><span>主题与分支</span></button>
+            <button type="button" data-mode="learn" aria-pressed="false"><strong>学会</strong><span class="mode-selected-mark" aria-hidden="true">✓</span><span>课程与练习</span></button>
+            <button type="button" data-mode="memory" aria-pressed="false"><strong>记住</strong><span class="mode-selected-mark" aria-hidden="true">✓</span><span>选择题自测</span></button>
           </div>
         </details>
         <button type="submit" id="go">开始</button>
@@ -78,7 +78,7 @@
         <label for="materials">粘贴摘录</label><textarea id="materials" rows="2" aria-describedby="excerpt-limit excerpt-size" placeholder="输入相关的知识、例题或笔记"></textarea>
         <p id="excerpt-limit" class="line-note">每条摘录最多 3000 字符。较长资料可分段添加。</p>
         <p id="excerpt-size" class="line-note" role="status" hidden></p>
-        <label><input id="cache-excerpt" type="checkbox"><span>允许同一标签页恢复粘贴摘录，最长 30 分钟</span></label>
+        <label class="excerpt-cache"><input id="cache-excerpt" type="checkbox"><span>允许同一标签页恢复粘贴摘录，最长 30 分钟</span></label>
         <p class="line-note">默认只在当前页面使用摘录。刷新后需要重新选择附件。</p>
         <div id="missing-attachments" role="status"></div>
         <div id="material-drop" class="material-drop">
