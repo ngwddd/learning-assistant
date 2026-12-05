@@ -109,11 +109,12 @@ async function openCourse(sid, focusReview, stage) {
       button("返回能力档案", () => abilityProfile()));
     return;
   }
-  const review = practice.review_nodes?.includes(focusReview) ? focusReview : practice.review_nodes?.[0];
+  const review = stage?.optionalTransfer || practice.review_nodes?.includes(focusReview) ? focusReview : practice.review_nodes?.[0];
   const code = stage?.code || review || practice.ready_nodes?.[0] ||
     (data.pending_judgments || [])[0]?.node_code;
   const unit = data.path.spec.nodes.find(item => item.code === code);
-  const course = {sid, data, title, code, unit, review: code != null && code === review};
+  const course = {sid, data, title, code, unit, review: code != null && code === review,
+    optionalTransfer: !!stage?.optionalTransfer};
   if (stage?.expectedPath && data.path.path_id !== stage.expectedPath) {
     show("来源路径已变更");
     result.append(node("p", "这个来源属于旧路径。可以从课程目录查看历史版本。"));
@@ -243,7 +244,8 @@ function courseExample(course, allowPractice = true) {
 }
 
 async function coursePractice(course, retry, {retryPaused = false, selectedTaskId} = {}) {
-  const {sid, data, code, review} = course;
+  const {sid, data, code, review, optionalTransfer} = course;
+  const variant = optionalTransfer ? {optional_transfer: true} : {};
   if (!review && data.practice?.method_nodes?.[code]) {
     const chain = await api("domain/execution", courseScope(course));
     if (!chain.execution_passed) {
@@ -255,7 +257,7 @@ async function coursePractice(course, retry, {retryPaused = false, selectedTaskI
   }
   let day, task;
   if (review) {
-    const current = await api("learning/review_tasks", courseScope(course));
+    const current = await api("learning/review_tasks", {...courseScope(course), ...variant});
     task = selectedTaskId ? current.tasks.find(item => item.id === selectedTaskId) : current.tasks[0];
   } else {
     day = await api("learning/day", {session_id: sid});
@@ -283,7 +285,7 @@ async function coursePractice(course, retry, {retryPaused = false, selectedTaskI
     failure.hidden = true;
     let response;
     try {
-      response = await api("learning/next_exercise", {...courseScope(course), review, ...(retry && {retry_task_id: retry})});
+      response = await api("learning/next_exercise", {...courseScope(course), ...variant, review, ...(retry && {retry_task_id: retry})});
     } catch (error) {
       if (!["E_MODEL_OUTPUT", "E_SCHEMA", "E_EXERCISE_ALIGNMENT"].includes(error.code)) throw error;
       failure.hidden = false;
@@ -293,9 +295,10 @@ async function coursePractice(course, retry, {retryPaused = false, selectedTaskI
     }
     await coursePractice(course, undefined, retry ? {selectedTaskId: response.task_id} : {});
   };
-  const control = button(retry ? "重试生成" : "开始练习", generate, true);
+  const control = button(retry ? "重试生成" : optionalTransfer ? "生成迁移题" : "开始练习", generate, true);
   control.hidden = !!retry && !retryPaused;
-  actions(result, control, button("回看例子", () => readCourseExample(course,
+  if (optionalTransfer) actions(result, control, button("返回能力档案", () => abilityProfile()));
+  else actions(result, control, button("回看例子", () => readCourseExample(course,
     button("返回练习", () => coursePractice(course, retry, {retryPaused: !!retry})))));
   if (retry && !retryPaused) {
     try { await generate(); } finally { control.hidden = false; }

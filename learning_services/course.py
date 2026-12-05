@@ -188,15 +188,20 @@ def execute_local(store, route, args):
     if route == "learning/review_tasks":
         active = replanning.active_plan(store, sid)
         code = args["node_code"]
-        scope = Coach(store).practice_scope(sid, active["spec"])
-        if code not in scope["review_nodes"]:
-            raise ToolError("E_CONFLICT", "此复测未到期或已经暂停")
+        coach = Coach(store)
+        scope = coach.practice_scope(sid, active["spec"])
+        optional = args.get("optional_transfer", False)
+        allowed = scope["optional_transfer_nodes"] if optional else scope["review_nodes"]
+        if code not in allowed or (optional and store.is_paused(sid)):
+            raise ToolError("E_CONFLICT", "此复测未开放、未到期或已经暂停")
         professional = scope["mastery_practice"].get(code, {}).get("professional_review_id")
+        remaining = optional_transfer_minutes(coach, sid) if optional else None
         tasks = store.main.execute("SELECT * FROM task "
                                    "WHERE session_id=? AND node_code=? AND kind='review' AND state='pending' "
                                    "AND (? IS NULL OR json_extract(problem_context,'$.problem_family')=?) "
+                                   "AND (NOT ? OR (practice_role='transfer' AND est_minutes<=?)) "
                                    "ORDER BY rowid DESC LIMIT 1",
-                                   (sid, code, professional, f"professional_review:{professional}"))
+                                   (sid, code, professional, f"professional_review:{professional}", optional, remaining))
         return {"tasks": [_public_task(task) for task in tasks]}
     if route == "learning/sources":
         need_session(store, sid)
@@ -440,15 +445,25 @@ def prepare_model(app, route, args):
             node = next((node for node in active["spec"]["nodes"] if node["code"] == args["node_code"]), None)
             kind = "review" if args.get("review", False) else "new"
             eligible = "review_nodes" if kind == "review" else "ready_nodes"
-            practice = Coach(store).practice_scope(sid, active["spec"])
-            if node is None or node["code"] not in practice[eligible]:
+            coach = Coach(store)
+            practice = coach.practice_scope(sid, active["spec"])
+            optional = args.get("optional_transfer", False)
+            if optional and (kind != "review" or args.get("activity_revision") or args.get("diagnostic")):
+                raise ToolError("E_SCHEMA", "新情境迁移必须作为明确的复测选项")
+            allowed = practice["optional_transfer_nodes"] if optional else practice[eligible]
+            if node is None or node["code"] not in allowed or (optional and store.is_paused(sid)):
                 raise ToolError("E_CONFLICT", "能力点尚未开放练习")
+            remaining = optional_transfer_minutes(coach, sid) if optional else None
+            if optional and remaining <= 0:
+                raise ToolError("E_CONFLICT", "今天没有剩余时间可做新情境迁移")
             target = practice["mastery_practice"].get(node["code"], {}) if kind == "review" else {}
+            if optional:
+                target = {**target, "available": True, "practice_role": "transfer", "purpose": "transfer"}
             if target and not target["available"]:
                 raise ToolError("E_CONFLICT", "专项复测尚未到期")
             transfer = target.get("practice_role") == "transfer"
             professional_id = target.get("professional_review_id")
-            transfer_ready = transfer and (bool(professional_id) or any(
+            transfer_ready = transfer and (optional or bool(professional_id) or any(
                 row["node_code"] == node["code"] and row["result"] == "ok" and not row["hint_level"] and verified_attempt(row)
                 and row["task_problem_context"].get("problem_family") == "web_learning_objective"
                 for row in store.attempts(sid)))
@@ -502,6 +517,8 @@ def prepare_model(app, route, args):
         instructions = prompts.TRANSFER if transfer else prompts.PRACTICE
         if transfer:
             context["practice_role"] = "transfer"
+        if optional:
+            instructions += f" 练习预计时长不得超过 {remaining:g} 分钟。"
         if diagnostic:
             context["prior_ability_candidate"] = diagnostic
             instructions += " 用不同情境诊断旧能力在当前节点的应用，要求独立作答。旧课程记录仅作为出题线索。"
@@ -549,6 +566,8 @@ def prepare_model(app, route, args):
                                 transfer_criterion=answer["transfer_criterion"])
             if diagnostic and diagnostic != _diagnostic_basis(store, sid, node, args["diagnostic"]):
                 raise ToolError("E_CONFLICT", "源课程的能力证据已更新")
+            if optional and exercise["est_minutes"] > optional_transfer_minutes(Coach(store), sid):
+                raise ToolError("E_CONFLICT", "新情境迁移题超出剩余时间，请下次继续或生成较短的题")
             result = add_task(store, {"session_id": sid, "node_code": node["code"], "kind": kind, **exercise})
             if diagnostic:
                 store.main.execute("INSERT INTO course_diagnostic "
@@ -560,6 +579,12 @@ def prepare_model(app, route, args):
         return {**result, "usage": usage, **({"alignment_usage": alignment} if alignment else {})}
 
     return finish
+
+
+def optional_transfer_minutes(coach, sid):
+    day = coach.daily_study(sid)
+    hard_limits = [day.get(key) for key in ("remaining_daily_minutes", "remaining_weekly_minutes")]
+    return min([value for value in hard_limits if value is not None] or [day["minutes"]])
 
 
 def _diagnostic_basis(store, sid, node, requested):

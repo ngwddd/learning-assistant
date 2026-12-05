@@ -20,7 +20,9 @@ def require_current_task_plan(st, task_id):
             scope = Coach(st).practice_scope(sid, spec)
             if scope:
                 eligible = scope["review_nodes"] if task["kind"] == "review" else scope["ready_nodes"]
-                if task["node_code"] not in eligible:
+                transfer_ready = (task["kind"] == "review" and task["practice_role"] == "transfer"
+                                  and task["node_code"] in scope.get("optional_transfer_nodes", ()) and not st.is_paused(sid))
+                if task["node_code"] not in eligible and not transfer_ready:
                     raise ToolError("E_CONFLICT", "这道题的前置能力或阶段尚未就绪，请先继续今日学习")
 
 
@@ -109,7 +111,9 @@ def add_task(st, args):
     scope = Coach(st).practice_scope(sid, spec)
     if scope:
         allowed = scope["review_nodes"] if args.get("kind") == "review" else scope["ready_nodes"]
-        if node_code not in allowed:
+        transfer_ready = (args.get("kind") == "review" and args.get("practice_role") == "transfer"
+                          and node_code in scope.get("optional_transfer_nodes", ()))
+        if node_code not in allowed and not transfer_ready:
             raise ToolError("E_CONFLICT", "当前可练的能力点：%s，请先读 learning_state" % allowed)
     profile = spec.get("launch", {}).get("assessment_profile")
     prompt = need(args, "prompt")
