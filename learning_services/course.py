@@ -158,7 +158,10 @@ def execute_local(store, route, args):
         return Coach(store).explanation(task["id"])
     if route == "learning/feedback":
         need_session(store, sid)
-        if store.main.execute("SELECT 1 FROM web_hidden_course WHERE session_id=?", (sid,)).fetchone():
+        # Hiding a course hides its row in the learning history. An explicit
+        # attempt link from the retained ability profile can still be opened.
+        if not args.get("attempt_id") and store.main.execute(
+                "SELECT 1 FROM web_hidden_course WHERE session_id=?", (sid,)).fetchone():
             raise ToolError("E_NOTFOUND", "课程记录不可用")
         row = store.main.execute(
             """SELECT a.id,a.answer,a.judge_reason,a.judge_checks,a.hint_level,a.evidence,a.created_at,

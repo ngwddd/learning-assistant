@@ -176,6 +176,8 @@ const labelsEN = {
   "打开节点讲解":"Open lesson", "打开节点练习":"Open lesson practice",
   "该知识点当前没有已开放的复测。可查看讲解或返回能力档案。":"No retest is available for this topic. Open the lesson or return to progress.",
   "个人能力档案":"Learning progress", "设置学习偏好":"Learning preferences", "返回该课程":"Back to this course",
+  "请核对以下步骤":"Review these steps","奇数子列极限":"Odd subsequence limit","偶数子列极限":"Even subsequence limit",
+  "数列有界":"Boundedness","子列定理":"Subsequence rule","最终结论":"Conclusion",
   "查看证据与补练建议":"Evidence and next steps", "用课程术语卡回忆":"Recall lesson terms",
   "未评估":"Not assessed", "初步证据":"Initial evidence", "可独立作答":"Independent practice",
   "延迟复测通过":"Delayed retest passed", "新情境迁移通过":"Transfer passed",

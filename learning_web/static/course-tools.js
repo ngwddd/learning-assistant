@@ -273,7 +273,15 @@ function methodSteps(values, sid) {
   actions(block, button("提交此步骤", async () => {
     const updated = await api("domain/step", {session_id: sid, node_code: values.node_code,
       path_id: values.path_id, revision_id: values.revision_id, step: next.id, evidence: read()});
-    if (updated.feedback) feedback.textContent = updated.feedback.detail;
+    if (updated.feedback?.assurance === "structured_proof_steps" && updated.feedback.checks) {
+      const labels = {odd_limit: "奇数子列极限", even_limit: "偶数子列极限",
+        bounded: "数列有界", rule: "子列定理", conclusion: "最终结论"};
+      const errors = Object.entries(updated.feedback.checks)
+        .filter(([key, passed]) => !passed && labels[key]).map(([key]) => translate(labels[key]));
+      feedback.textContent = errors.length ? translate("请核对以下步骤") + " · " + errors.join(" · ")
+        : updated.feedback.detail;
+      feedback.setAttribute("role", "status");
+    } else if (updated.feedback) feedback.textContent = updated.feedback.detail;
     else if (updated.required && updated.execution_passed) await openCourse(sid);
     else block.replaceWith(methodSteps(updated, sid));
   }));
