@@ -132,6 +132,120 @@ def check_font_scale(browser_type, origin):
         context.close()
 
 
+
+def open_profile(page):
+    page.locator("#settings-menu summary").click()
+    page.locator("#privacy-center").click()
+    expect(page.locator("#result select").last).to_be_visible()
+
+
+def save_profile(page):
+    with page.expect_response("**/v1/profile/update") as response:
+        page.get_by_role("button", name="Save settings" if page.locator("html").get_attribute("lang") == "en"
+                         else "保存设置", exact=True).click()
+    assert response.value.ok
+
+
+def check_recovery_and_privacy(browser, origin):
+    page = browser.new_page(viewport={"width": 390, "height": 844})
+    login(page, origin)
+    def unavailable(route):
+        route.fulfill(status=503, json={"code": "E_BUSY"})
+    page.route("**/v1/profile/me", unavailable, times=1)
+    page.reload()
+    expect(page.get_by_role("heading", name="未能载入账号工作区")).to_be_visible()
+    assert page.url.endswith("/app")
+    page.get_by_role("button", name="重试连接工作区").click()
+    expect(page.locator("#question")).to_be_visible()
+    open_profile(page)
+    name = page.get_by_role("textbox", name="昵称", exact=True)
+    name.fill("课代表 👩‍🔬")
+    page.get_by_role("button", name="保存设置", exact=True).click()
+    expect(name).to_be_focused()
+    expect(name).to_have_attribute("aria-invalid", "true")
+    expect(page.locator("#account-display-name-help")).to_contain_text("隐藏控制字符")
+    name.fill("课代表 👩")
+    roles = page.locator("#result select")
+    roles.last.select_option("same_tab_explicit")
+    held = []
+    def hold(route):
+        held.append(route)
+    page.route("**/v1/profile/update", hold)
+    page.get_by_role("button", name="保存设置", exact=True).click()
+    expect(name).to_be_disabled()
+    expect(roles.first).to_be_disabled()
+    assert len(held) == 1
+    with page.expect_response("**/v1/profile/update") as updated:
+        held[0].continue_()
+    assert updated.value.ok
+    page.unroute("**/v1/profile/update", hold)
+    expect(name).to_be_enabled()
+    page.locator("#home").click()
+    expect(page.locator("#question")).to_be_visible()
+    page.locator("#question").fill("合成问题")
+    page.locator("#material-row summary").click()
+    page.locator("#cache-excerpt").check()
+    page.locator("#materials").fill("合成摘录：2V")
+    expect(page.locator("#draft-status")).to_contain_text("可在本标签页恢复草稿")
+    page.route("**/v1/privacy/settings", unavailable, times=1)
+    with page.expect_response(lambda r: r.url.endswith("/v1/privacy/settings") and r.status == 503):
+        page.evaluate("window.dispatchEvent(new Event('focus'))")
+    expect(page.locator("#cache-excerpt")).to_be_disabled()
+    page.reload()
+    expect(page.locator("#question")).to_have_value("合成问题")
+    expect(page.locator("#materials")).to_have_value("合成摘录：2V")
+    page.close()
+
+
+def check_language_settings(browser, origin):
+    a = browser.new_page()
+    login(a, origin)
+    open_profile(a)
+    a.locator("#result select").first.select_option("en")
+    save_profile(a)
+    expect(a.locator("html")).to_have_attribute("lang", "en")
+    b = browser.new_page()
+    b.add_init_script("localStorage.setItem('study-locale','zh')")
+    login(b, origin)
+    open_profile(b)
+    expect(b.locator("html")).to_have_attribute("lang", "zh-Hans")
+    options = b.locator("#result select").first
+    expect(options).to_have_value("en")
+    options.select_option("zh")
+    options.select_option("en")
+    save_profile(b)
+    expect(b.locator("html")).to_have_attribute("lang", "en")
+    a.close()
+    b.close()
+
+
+def check_dictation(browser, origin):
+    page = browser.new_page()
+    page.add_init_script("""window.SpeechRecognition = class {
+      start() { window.recognition = this; }
+      abort() { this.aborted = true; }
+      stop() { this.onend?.(); }
+    }""")
+    login(page, origin)
+    page.on("dialog", lambda d: d.accept())
+    page.locator("#settings-menu summary").click()
+    page.locator("#locale").click()
+    page.locator("#settings-menu summary").click()
+    field = page.locator("#question")
+    field.fill("Velocity equals divided by time.")
+    field.evaluate("e=>e.setSelectionRange(16,16)")
+    page.locator(".voice-tools summary").click()
+    page.locator("#voice-input").click()
+    assert page.evaluate("window.recognition.lang") == "en-US"
+    page.evaluate("""window.recognition.onresult({
+      resultIndex:0, results:[{isFinal:true,0:{transcript:"displacement"}}]
+    })""")
+    expect(field).to_have_value("Velocity equals displacement divided by time.")
+    page.locator(".voice-tools summary").click()
+    expect(page.locator("#voice-input")).to_have_text("Start dictation")
+    assert page.evaluate("window.recognition.aborted")
+    page.close()
+
 def check_cookie_feedback(browser_type, origin):
     browser = browser_type.launch(firefox_user_prefs={"network.cookie.cookieBehavior": 2})
     page = browser.new_page(viewport={"width": 390, "height": 844})
@@ -153,6 +267,9 @@ if __name__ == "__main__":
             browser = launch(runtime.chromium)
             check_forms(browser, origin)
             check_long_username(browser, origin, username)
+            check_recovery_and_privacy(browser, origin)
+            check_dictation(browser, origin)
+            check_language_settings(browser, origin)
             browser.close()
             check_font_scale(runtime.chromium, origin)
             check_cookie_feedback(runtime.firefox, origin)
