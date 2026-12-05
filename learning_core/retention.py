@@ -266,7 +266,8 @@ def change(db, ident, action, args):
         db.execute("UPDATE memory_item SET state=?, hold_until=COALESCE(?,hold_until) WHERE id=?",
                    (target, stamp(until) if until else None, ident))
         if action == "archive":
-            supersede(db, item)
+            # Reversible archive leaves submitted reviews intact, but closes an in-flight prompt.
+            supersede(db, item, include_pending=False)
         if action == "promote":
             for direction in directions(item):
                 last = db.execute("SELECT id,submitted_at,verdict,assurance FROM recall_event WHERE item_id=? AND revision=? "
@@ -328,6 +329,18 @@ def items(db, batch=None):
     return [summary(db, _read(db, row[0])) for row in db.execute(sql, (batch,) if batch else ())]
 
 
+def merge_candidates(db, ident):
+    item = _read(db, ident)
+    if item["state"] == "archived":
+        return []
+    peers = db.execute("SELECT i.id,i.title,i.revision,c.front,c.back,c.kind FROM memory_item i "
+                       "JOIN memory_content c ON c.item_id=i.id AND c.revision=i.revision "
+                       "WHERE i.id<>? AND i.state<>'archived' AND c.kind=? ORDER BY i.rowid DESC",
+                       (ident, item["kind"]))
+    return [{key: peer[key] for key in ("id", "title", "front", "revision")} for peer in peers
+            if all(matches(item[key], peer[key], item["kind"]) for key in ("front", "back"))]
+
+
 def round_items(db, batch, mode):
     if mode == "long":
         return [item for item in due(db, now()) if not batch or item["batch"] == batch]
@@ -335,9 +348,13 @@ def round_items(db, batch, mode):
     current = now()
     pending = pending_recall(db)
     dispositions = memory_dispositions(db, current)
-    outcomes = {(row["item_id"], row["revision"], row["direction"]): row["verdict"] for row in db.execute(
-        "SELECT item_id,revision,direction,verdict FROM recall_event WHERE status='finished' "
-        "AND verdict NOT IN ('skipped','superseded') ORDER BY rowid")}
+    attempts, outcomes = {}, {}
+    for row in db.execute("SELECT rowid,item_id,revision,direction,verdict FROM recall_event "
+                          "WHERE status='finished' AND submitted_at IS NOT NULL ORDER BY rowid"):
+        key = (row["item_id"], row["revision"], row["direction"])
+        attempts[key] = row["rowid"]
+        if row["verdict"] not in ("skipped", "superseded"):
+            outcomes[key] = row["verdict"]
     for item in items(db, batch):
         if item["state"] not in ("quick", "active"):
             continue
@@ -351,12 +368,13 @@ def round_items(db, batch, mode):
                 continue
             if mode == "reinforce" and last not in ("miss", "assisted", "inconclusive"):
                 continue
-            candidates.append({"id": item["id"], "direction": name, "tag": item["tag"]})
+            candidates.append(({"id": item["id"], "direction": name, "tag": item["tag"]}, attempts.get(key, 0)))
     if mode == "test":
         SystemRandom().shuffle(candidates)
     else:
-        candidates.sort(key=lambda row: row["tag"])
-    return candidates
+        # An upper limit should walk through new and least recently tested directions first.
+        candidates.sort(key=lambda entry: (entry[1], entry[0]["tag"]))
+    return [item for item, _ in candidates]
 
 
 def memory_dispositions(db, current):
@@ -478,7 +496,8 @@ def evidence(db, ident, action, args):
 def review_details(db, ident):
     event = db.execute("SELECT e.answer,e.direction,c.front,c.back FROM recall_event e "
                        "JOIN memory_content c ON c.item_id=e.item_id AND c.revision=e.revision "
-                       "WHERE e.id=? AND e.verdict='pending'", (ident,)).fetchone()
+                       "JOIN memory_item i ON i.id=e.item_id AND i.revision=e.revision "
+                       "WHERE e.id=? AND e.verdict='pending' AND i.state<>'archived'", (ident,)).fetchone()
     if not event:
         raise ToolError("E_NOTFOUND", "没有待复核的回忆")
     db.execute("UPDATE recall_event SET exposed_at=? WHERE id=?", (stamp(now()), ident))
@@ -601,6 +620,7 @@ def statistics(db, batch):
               "evaluated_at,scheduled_at,retention_s,exposed_at,contact_source FROM recall_event" + filters)
     history = [{**dict(row), "reviewable": row["verdict"] == "pending" and active.get(row["item_id"]) == row["revision"]}
                for row in db.execute(ancestors + recent + " ORDER BY rowid DESC LIMIT 300", params)]
+    history_items = {row["item_id"] for row in history}
     pending = [{**dict(row), "reviewable": True} for row in db.execute(
         ancestors + recent + (" AND " if filters else " WHERE ") + "verdict='pending' ORDER BY rowid", params)
         if active.get(row["item_id"]) == row["revision"]]
@@ -627,16 +647,21 @@ def statistics(db, batch):
         if verdict not in ("correct", "miss") or assurance in ("self_review", "recorded"):
             continue
         independent.add(item)
+        trial = (item, direction)
+        if trial not in first:
+            first.add(trial)
+            measure("first_recall", verdict)
         if mode != "long":
             measure("immediate", verdict)
-            trial = (item, direction)
-            if trial not in first:
-                first.add(trial)
-                measure("first_recall", verdict)
         elif duration is not None and scheduled and duration >= 86400:
             bucket = "24h" if duration < 604800 else "7d" if duration < 2592000 else "30d" if duration < 7776000 else "90d"
             measure(bucket, verdict)
     return {"total": len(active), "covered": len(covered), "uncovered": len(active) - len(covered),
             **rates, "independent_coverage": len(independent), "merged_historical_events": historical_count,
+            "event_labels": {row["id"]: {"title": row["title"], "current_revision": row["revision"],
+                                        "archived": row["state"] == "archived", "merged": bool(row["merged_into"])}
+                             for row in db.execute(ancestors + "SELECT id,title,revision,state,merged_into FROM memory_item"
+                                                   + (" WHERE id IN (SELECT id FROM selected)" if batch else ""), params)
+                             if row["id"] in history_items},
             "archived_current_events": archived_count,
             "legacy_timed_records": legacy_count, "predicted": None, "events": history[::-1], "pending_reviews": pending}

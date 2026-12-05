@@ -73,6 +73,12 @@ async function memoryDesk(seed = "", anchor = {}, batch) {
     field.dataset.studyPlaceholder = "每行：问题 [Tab] 答案 [Tab] 类型 [Tab] 分组 [Tab] 提示";
     field.placeholder = translate(field.dataset.studyPlaceholder);}, "textarea");
   const matching = selection("默认答案匹配", panel, [["front_back", "常规"], ["strict", "区分大小写和符号（标识符、公式）"]]);
+  if (anchor.material_id || anchor.session_id || anchor.knowledge_id) {
+    panel.append(node("p", translate("本次导入将关联打开的来源。"), "line-note"));
+  }
+  const importError = node("p", "", "line-note");
+  importError.setAttribute("role", "alert");
+  panel.append(importError);
   const anchorId = [anchor.session_id, anchor.node_code, anchor.material_id, anchor.material_revision].filter(Boolean).join(":");
   const clearImport = !seed || anchorId
     ? practiceDraft("card-import:" + anchorId, {title, material, count, confirmation, matching})
@@ -94,7 +100,17 @@ async function memoryDesk(seed = "", anchor = {}, batch) {
       if (!confirmation.value.trim() || confirm(translate("用新候选替换已编辑的卡片？"))) apply(false);
     }));
   }), button("确认导入", async () => {
-    const cards = cardLines(confirmation.value || material.value, matching.value);
+    importError.textContent = "";
+    let cards;
+    const sourceField = confirmation.value ? confirmation : material;
+    try {
+      cards = cardLines(sourceField.value, matching.value);
+      if (!cards.length) throw new Error(translate("请至少填写一张卡片。"));
+    } catch (error) {
+      importError.textContent = error.message;
+      importError.scrollIntoView({block: "nearest"});
+      return;
+    }
     const preview = await api("memory/preview_import", {cards});
     if (preview.duplicates.length) {
       const links = preview.duplicates.map(({line, same_as}) => line + " → " + same_as).join(", ");
@@ -103,14 +119,16 @@ async function memoryDesk(seed = "", anchor = {}, batch) {
     }
     const pack = await api("memory/import", {...anchor, material_label: title.value.trim(), title: title.value.trim(), cards});
     clearImport();
-    await memoryDesk("", anchor, pack.batch);
+    await memoryDesk("", {}, pack.batch);
     labelText(status, translate("有效记忆卡") + " · " + pack.imported + "/" + cards.length);
   }, true));
   result.append(panel);
   const recall = section("主动回忆");
   if (savedRound()) actions(recall, button("继续本轮回忆", resumeRecall));
-  const deck = selection("学习范围", recall, [["", "全部记忆项"],
-    ...Array.from(new Map(items.items.map(card => [card.batch, card.title + " · " + card.batch.slice(-6)])))]);
+  const eligibleDecks = new Map(items.items.filter(card => card.state === "quick" || card.state === "active")
+    .map(card => [card.batch, card.title + " · " + card.batch.slice(-6)]));
+  if (current && !eligibleDecks.has(current)) current = undefined;
+  const deck = selection("学习范围", recall, [["", "全部记忆项"], ...eligibleDecks]);
   deck.value = current || "";
   deck.addEventListener("change", () => {current = deck.value || undefined;});
   const maxCards = input("本轮项目上限", recall, field => {field.type = "number"; field.min = "1"; field.max = "200"; field.value = "50";});
@@ -159,20 +177,46 @@ async function memoryDesk(seed = "", anchor = {}, batch) {
     }));
     if (card.state === "active") actions(entry, cardAction("pause", "暂停"));
     if (card.state === "paused") actions(entry, cardAction("resume", "恢复"));
-    const front = input("新问题", entry, field => {field.value = card.front;});
+    const front = input("新问题", entry, field => {field.rows = 3; field.value = card.front;}, "textarea");
     const back = input("新答案（留空保留旧答案）", entry);
     const kind = selection("记忆类型", entry, [["front_back", "常规"], ["strict", "严格匹配"], ["cloze", "填空"],
       ["bidirectional", "双向"], ["open", "开放回忆"]]);
     kind.value = card.kind;
-    const duplicate = selection("并入的重复项", entry, [["", "选择"],
-      ...items.items.filter(other => other.id !== card.id && other.state !== "archived")
-        .map(other => [other.id, other.front + " · " + other.title + " · v" + other.revision + " · " + other.id.slice(-6)])]);
+    const merge = node("details");
+    merge.append(node("summary", "选择要合并的重复项"));
+    const duplicate = selection("并入的重复项", merge, [["", "选择"]]);
+    duplicate.disabled = true;
+    const mergeStatus = node("p", "", "line-note");
+    mergeStatus.setAttribute("role", "status");
+    merge.append(mergeStatus);
+    let loaded = false;
+    merge.addEventListener("toggle", () => {
+      if (!merge.open || loaded) return;
+      perform(async () => {
+        const candidates = await api("memory/merge_candidates", {id: card.id});
+        if (loaded) return;
+        loaded = true;
+        for (const other of candidates.items) {
+          const option = node("option", other.front + " · " + other.title + " · v" + other.revision + " · " + other.id.slice(-6));
+          option.value = other.id;
+          duplicate.append(option);
+        }
+        duplicate.disabled = !candidates.items.length;
+        if (duplicate.disabled) mergeStatus.textContent = translate("没有找到内容一致的其他卡片。");
+      });
+    });
+    actions(merge, button("合并重复项", async () => {
+      if (!duplicate.value) {
+        mergeStatus.textContent = translate("请先选择要并入的卡片。");
+        return;
+      }
+      await api("memory/change", {id: card.id, action: "merge", other_id: duplicate.value});
+      await memoryDesk("", {}, current);
+    }));
+    entry.append(merge);
     actions(entry, button("另存内容修订", async () => {
       await api("memory/change", {id: card.id, action: "edit", front: front.value, ...(back.value.trim() && {back: back.value}),
         kind: kind.value, tag: card.tag});
-      await memoryDesk("", {}, current);
-    }), button("合并重复项", async () => {
-      await api("memory/change", {id: card.id, action: "merge", other_id: duplicate.value});
       await memoryDesk("", {}, current);
     }), cardAction("archive", "归档"));
     list.append(entry);
@@ -237,6 +281,24 @@ async function memoryResults(batch, round) {
     review.append(details);
     result.append(review);
   }
+  const history = node("details");
+  history.append(node("summary", "查看回忆历史"));
+  const labels = {correct: "答对", miss: "未通过", assisted: "使用了帮助", skipped: "已跳过", pending: "等待复核",
+    inconclusive: "证据不足", superseded: "已结束或替代"};
+  const recorded = data.events.filter(event => event.verdict);
+  history.append(node("p", "最多显示最近 300 条回忆记录，包括旧版本与合并来源。", "line-note"));
+  if (!recorded.length) history.append(node("p", "暂无回忆记录。", "line-note"));
+  const entries = node("ul");
+  for (const event of recorded.toReversed()) {
+    const card = data.event_labels?.[event.item_id];
+    const flags = [card?.merged ? "已合并来源" : card?.archived ? "已归档" : "",
+      event.revision !== card?.current_revision ? "旧版本" : ""].filter(Boolean).map(translate);
+    entries.append(node("li", [card?.title, event.item_id.slice(-6), "v" + event.revision,
+      translate(labels[event.verdict] || event.verdict),
+      formatAccountTime(event.submitted_at || event.started_at), ...flags].filter(Boolean).join(" · ")));
+  }
+  history.append(entries);
+  result.append(history);
   actions(result, button("返回记忆工作台", () => memoryDesk("", {}, batch)));
 }
 

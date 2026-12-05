@@ -21,7 +21,7 @@ def complete_course_deck(db, path_id, code, lesson_digest, expected):
     rows = db.execute(
         "SELECT i.batch,c.front,c.back,c.kind FROM memory_item i JOIN memory_content c "
         "ON c.item_id=i.id AND c.revision=i.revision "
-        "WHERE i.state IN ('active','quick') AND json_extract(i.source,'$.origin')='course_lesson' "
+        "WHERE i.state IN ('active','quick','paused','archived') AND json_extract(i.source,'$.origin')='course_lesson' "
         "AND json_extract(i.source,'$.path_id')=? AND json_extract(i.source,'$.node_code')=? "
         "AND json_extract(i.source,'$.lesson_digest')=? ORDER BY i.rowid DESC", (path_id, code, lesson_digest))
     decks = {}
@@ -30,9 +30,10 @@ def complete_course_deck(db, path_id, code, lesson_digest, expected):
     return next((batch for batch, cards in decks.items() if cards == expected), None)
 
 
-def supersede(db, item):
+def supersede(db, item, *, include_pending=True):
+    eligible = "(verdict='pending' OR status='open')" if include_pending else "status='open'"
     db.execute("UPDATE recall_event SET verdict='superseded',status='finished' WHERE item_id=? AND revision=? "
-               "AND (verdict='pending' OR status='open')", (item["id"], item["revision"]))
+               f"AND {eligible}", (item["id"], item["revision"]))
 
 
 def recently_exposed_cards(db, since, until):
