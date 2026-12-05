@@ -14,6 +14,19 @@ def execute(store, route, args):
         ident = args["id"]
         result = knowledge.open_note(store.main, ident)
         note = result["note"]
+        provenance = note.get("generation") or {}
+        if provenance.get("used_materials") and "requires_temporary_materials" not in provenance:
+            from errors import ToolError
+            from storage.knowledge import material_scope, source_scope
+            pins = []
+            for ref in provenance.get("material_versions", []):
+                try:
+                    pins.append(knowledge.read_material(store.main, ref["id"], ref["revision"])["content"])
+                except ToolError as error:
+                    if error.code != "E_NOTFOUND":
+                        raise
+            scope = source_scope(store.main, note)
+            provenance["requires_temporary_materials"] = scope is None or not scope <= material_scope(pins)
         cached = apply_inquiry_erratum(note["question"], note["answer"], note.get("generation")) or review_ui.translation(store.main, ident)
         if cached:
             result["localized_answer"] = cached

@@ -208,6 +208,27 @@ function materialDraftCopy(draft) {
   return view;
 }
 
+function watchUnsavedMaterial(field, changed) {
+  function warn(event) {
+    if (!field.isConnected || !changed()) return;
+    event.preventDefault();
+    event.returnValue = true;
+  }
+  function update() {
+    if (field.isConnected && changed()) {
+      addEventListener("beforeunload", warn);
+      observer.observe(result, {childList: true, subtree: true});
+    } else {
+      removeEventListener("beforeunload", warn);
+      observer.disconnect();
+    }
+  }
+  const observer = new MutationObserver(() => {
+    if (!field.isConnected) update();
+  });
+  return update;
+}
+
 function materialEditor(item, returnTo = materialLibrary) {
   show(item ? (item.title || "未保存历史标题") + " · v" + item.revision : "新增资料");
   if (item?.extraction?.truncated) result.append(node("p", "此版本保存的是前 3000 字摘录。", "line-note"));
@@ -238,13 +259,31 @@ function materialEditor(item, returnTo = materialLibrary) {
       field.maxLength = 3000;
       field.classList.add("material-edit");
     }, "textarea");
-    const changed = () => title.value !== (item?.title || "") || content.value !== (item?.content || "");
+    const contentChanged = () => content.value !== (item?.content || "").replace(/\r\n?/g, "\n");
+    const changed = () => title.value !== (item?.title || "") || contentChanged();
+    const updateLeaveGuard = watchUnsavedMaterial(content, changed);
+    const extraction = item?.extraction;
+    let replaceAll;
+    if (extraction?.truncated || extraction?.page_limit || extraction?.warnings?.length) {
+      replaceAll = input("正文已完整替换，不再沿用原文件的提取提示", result, field => {
+        field.type = "checkbox";
+        field.disabled = !contentChanged();
+      });
+    }
     let unresolved = Boolean(draft && draft.base !== item?.revision);
-    const storeDraft = () => draftCache.write(key, changed()
-      ? {title: title.value, content: content.value, base: item?.revision} : null, {urgent: true});
+    const storeDraft = () => {
+      updateLeaveGuard();
+      return draftCache.write(key, changed()
+        ? {title: title.value, content: content.value, base: item?.revision} : null, {urgent: true});
+    };
     const conflict = node("div");
     const count = node("p", "", "line-note");
     const updateCount = () => { count.textContent = content.value.length + " / 3000"; };
+    const updateReplacement = () => {
+      if (!replaceAll) return;
+      replaceAll.disabled = !contentChanged();
+      if (replaceAll.disabled) replaceAll.checked = false;
+    };
     const showConflict = copy => {
       conflict.replaceChildren(node("p", "资料已有新版本。当前版本和你的草稿分别保留。"));
       conflict.append(materialDraftCopy(copy));
@@ -258,6 +297,7 @@ function materialEditor(item, returnTo = materialLibrary) {
         conflict.replaceChildren();
         storeDraft();
         updateCount();
+        updateReplacement();
       }), button("放弃此冲突草稿", () => {
         if (!confirm(translate("放弃未保存的资料草稿？"))) return;
         draftCache.write(key, null);
@@ -273,18 +313,23 @@ function materialEditor(item, returnTo = materialLibrary) {
       result.append(node("p", "已恢复未保存的资料草稿。", "line-note"));
     }
     updateCount();
+    updateReplacement();
+    updateLeaveGuard();
     result.append(count, conflict);
     title.addEventListener("input", () => { if (!unresolved) storeDraft(); });
     content.addEventListener("input", () => {
       if (!unresolved) storeDraft();
       updateCount();
+      updateReplacement();
     });
     actions(result, button("保存资料", async () => {
       if (unresolved) throw new Error(translate("请先处理与新版本冲突的草稿。"));
+      if (item && !changed()) return returnTo();
       title.readOnly = content.readOnly = true;
       try {
         await api("library/save", {title: title.value.trim(), content: content.value,
-          ...(item && {id: item.id, base_revision: item.revision})});
+          ...(item && {id: item.id, base_revision: item.revision}),
+          ...(replaceAll?.checked && {full_replacement: true})});
         draftCache.write(key, null);
         await returnTo();
       } catch (error) {
@@ -305,12 +350,8 @@ function materialEditor(item, returnTo = materialLibrary) {
   if (item) actions(result, button("从此版本制卡", () => memoryDesk(item.content,
     {material_id: item.id, material_revision: item.revision})),
     button("查看资料版本", () => materialVersions(item.id, returnTo)));
-  if (item && !item.archived) actions(result, button("用此版本提问", () => {
-    showHome([pinnedMaterial(item)]);
-    $("#material-row").open = true;
-    saveHomeDraft();
-    $("#question").focus();
-  }));
+  if (item && !item.archived) actions(result, button("用此版本提问", () =>
+    showHome([pinnedMaterial(item)], {append: true})));
   let comparison;
   if (historical && !item.archived) actions(result, button("与当前版本比较", async () => {
     const current = await api("library/detail", {id: item.id});
