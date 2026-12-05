@@ -126,7 +126,8 @@ def validate_key(rule):
 
 def _unit_spelling(value):
     # Preserve meaningful subscript/superscript differences and SI case.
-    return width_fold(value).replace("·", "*").replace("²", "^2").replace("³", "^3")
+    return (width_fold(value).replace("·", "*").replace("²", "^2").replace("³", "^3")
+            .replace("℃", "°C").replace("℉", "°F"))
 
 
 def check_answer(rule, answer):
