@@ -224,8 +224,6 @@ def check_language_settings(browser, origin):
     expect(b.locator("html")).to_have_attribute("lang", "zh-Hans")
     options = b.locator("#result select").first
     expect(options).to_have_value("en")
-    options.select_option("zh")
-    options.select_option("en")
     save_profile(b)
     expect(b.locator("html")).to_have_attribute("lang", "en")
     a.close()

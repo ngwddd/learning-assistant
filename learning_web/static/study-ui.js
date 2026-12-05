@@ -2,6 +2,7 @@
 
 let studyLocale = deviceStorage.getItem("study-locale") === "en" ? "en" : "zh";
 const labelsEN = {
+  "保存时会同时把所选语言应用到此页面。":"Saving also applies the selected language to this page.",
   "建议方式":"Suggested mode",
   "只从学习记录隐藏此问答。仍可在知识网络查找。继续？":"Hide only from study history? This question will still be available in the knowledge network.",
   "请先输入实际内容，不能只有空格。":"Enter a question or learning goal, not just spaces.",
