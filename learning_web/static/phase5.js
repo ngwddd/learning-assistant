@@ -61,7 +61,21 @@ async function knowledgeDetail(id, back = () => knowledgeNetwork()) {
   actions(links, button("查看探索分支", () => knowledgeNetwork(note.id, undefined, false, "", 0, [], () => knowledgeDetail(id, back))),
     button("返回知识网络", back));
   for (const course of data.courses) actions(links, button("课程 · " + course.title, () => openCourse(course.id)));
-  for (const card of data.memory) actions(links, button("记忆 · " + card.front, () => memoryDesk("", {}, card.batch)));
+  const memoryLinks = node("div");
+  function appendMemory(page) {
+    for (const card of page.memory) actions(memoryLinks,
+      button("记忆 · " + card.front, () => memoryDesk("", {}, card.batch, card.id)));
+    if (page.memory_next) {
+      const more = button("加载更多关联卡片", async () => {
+        const next = await api("network/detail", {id: note.id, memory_before_id: page.memory_next});
+        more.parentElement.remove();
+        appendMemory(next);
+      });
+      actions(memoryLinks, more);
+    }
+  }
+  appendMemory(data);
+  links.append(memoryLinks);
   actions(links, button(note.archived ? "恢复知识记录" : "归档知识记录", async () => {
     await api("network/archive", {id, archive: !note.archived});
     await back();
@@ -348,13 +362,13 @@ function materialEditor(item, returnTo = materialLibrary) {
     }));
   }
   if (item) actions(result, button("从此版本制卡", () => memoryDesk(item.content,
-    {material_id: item.id, material_revision: item.revision})),
+    {material_id: item.id, material_revision: item.revision, title: item.title})),
     button("查看资料版本", () => materialVersions(item.id, returnTo)));
   if (item && !item.archived) actions(result, button("用此版本提问", () =>
     showHome([pinnedMaterial(item)], {append: true})));
   let comparison;
   if (historical && !item.archived) actions(result, button("与当前版本比较", async () => {
-    const current = await api("library/detail", {id: item.id});
+    const current = await api("library/open", {id: item.id});
     comparison?.remove();
     comparison = section("比较资料版本");
     result.append(comparison);

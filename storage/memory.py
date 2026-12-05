@@ -66,18 +66,21 @@ def schedule(db, item, direction):
 
 def pending_recall(db):
     return {(row[0], row[1], row[2]) for row in db.execute(
-        "SELECT item_id,revision,direction FROM recall_event WHERE verdict='pending'")}
+        "SELECT e.item_id,e.revision,e.direction FROM recall_event e "
+        "JOIN memory_item i ON i.id=e.item_id AND i.revision=e.revision "
+        "WHERE e.verdict='pending' AND i.state<>'archived'")}
 
 
-def due_candidates(db, time):
+def due_candidates(db, time, *, forecast=False):
     schedules = {(r["item_id"], r["revision"], r["direction"]): r for r in db.execute("SELECT * FROM memory_schedule")}
     started = {(r[0], r[1], r[2]) for r in db.execute(
         "SELECT item_id,revision,direction FROM recall_event WHERE status='open' AND mode='long'")}
-    sql = ("SELECT i.id,i.batch,i.title,i.revision,i.snooze_until,c.kind FROM memory_item i "
+    sql = ("SELECT i.id,i.batch,i.title,i.revision,i.hold_until,i.snooze_until,c.kind FROM memory_item i "
            "JOIN memory_content c ON c.item_id=i.id AND c.revision=i.revision "
-           "WHERE i.state='active' AND (i.hold_until IS NULL OR i.hold_until>?) "
-           "AND (i.snooze_until IS NULL OR i.snooze_until<=?)")
-    return schedules, started, db.execute(sql, (time, time))
+           "WHERE i.state='active' AND (i.hold_until IS NULL OR i.hold_until>?)")
+    if not forecast:
+        sql += " AND (i.snooze_until IS NULL OR i.snooze_until<=?)"
+    return schedules, started, db.execute(sql, (time,) if forecast else (time, time))
 
 
 def pending_review(db, ident):

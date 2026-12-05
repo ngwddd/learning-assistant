@@ -239,10 +239,17 @@ def change(db, ident, action, args):
     if action == "edit":
         if state == "archived":
             raise ToolError("E_CONFLICT", "已归档的记忆项不可编辑")
+        if args.get("base_revision", item["revision"]) != item["revision"]:
+            raise ToolError("E_CONFLICT", "卡片已在其他页面更新，请核对最新版本后重新保存。")
         edited = {"front": args["front"].strip(), "back": args.get("back", item["back"]).strip(),
                   "kind": args.get("kind", item["kind"]), "tag": args.get("tag", item["tag"]), "hint": args.get("hint", item["hint"])}
         if all(item[key] == value for key, value in edited.items()):
             return {**summary(db, item), "reused": True}
+        if all(item[key] == edited[key] for key in ("front", "back", "kind", "hint")):
+            # A grouping label is presentation metadata, not a different recall prompt or answer.
+            db.execute("UPDATE memory_content SET tag=? WHERE item_id=? AND revision=?",
+                       (edited["tag"], ident, item["revision"]))
+            return {**summary(db, _read(db, ident)), "reused": True}
         revision = item["revision"] + 1
         _revision(db, ident, revision, edited)
         supersede(db, item)
@@ -368,7 +375,8 @@ def round_items(db, batch, mode):
                 continue
             if mode == "reinforce" and last not in ("miss", "assisted", "inconclusive"):
                 continue
-            candidates.append(({"id": item["id"], "direction": name, "tag": item["tag"]}, attempts.get(key, 0)))
+            candidates.append(({"id": item["id"], "direction": name, "tag": item["tag"],
+                                "revision": item["revision"]}, attempts.get(key, 0)))
     if mode == "test":
         SystemRandom().shuffle(candidates)
     else:
@@ -383,26 +391,39 @@ def memory_dispositions(db, current):
         "AND (until IS NULL OR until>?)", (stamp(current),))}
 
 
-def due(db, current, *, include_disposition=False):
+def due(db, current, *, include_disposition=False, forecast_until=None):
     time = stamp(current)
     result = []
     pending = pending_recall(db)
-    dispositions = set() if include_disposition else memory_dispositions(db, current)
-    schedules, started, candidates = due_candidates(db, time)
+    dispositions = set() if include_disposition else memory_dispositions(db, forecast_until or current)
+    schedules, started, candidates = due_candidates(db, time, forecast=bool(forecast_until))
+    if forecast_until:
+        holds = dict(db.execute("SELECT id,until FROM study_agenda WHERE id LIKE 'memory:%' "
+                                "AND disposition IN ('skip','defer','pause') AND until>?", (time,)))
+        cutoff = stamp(forecast_until)
     for row in candidates:
         for direction in directions(row):
             key = (row["id"], row["revision"], direction)
             timing = schedules.get(key)
-            if key not in pending and f"memory:{row['id']}:{direction}" not in dispositions and (not timing or timing["due_at"] <= time):
-                result.append({"id": row["id"], "direction": direction, "batch": row["batch"],
-                               "title": row["title"], "due_at": timing["due_at"] if timing else time,
-                               "new": timing is None and key not in started})
+            task = f"memory:{row['id']}:{direction}"
+            if key in pending or task in dispositions:
+                continue
+            due_at = timing["due_at"] if timing else time
+            if forecast_until:
+                due_at = max(due_at, time, row["snooze_until"] or time, holds.get(task, time))
+                if due_at > cutoff or (row["hold_until"] and due_at >= row["hold_until"]):
+                    continue
+            elif due_at > time:
+                continue
+            result.append({"id": row["id"], "revision": row["revision"], "direction": direction, "batch": row["batch"],
+                           "title": row["title"], "due_at": due_at, "new": timing is None and key not in started})
     return sorted(result, key=lambda row: row["due_at"])
 
 
-def start(db, ident, direction, mode, timezone_offset):
+def start(db, ident, direction, mode, timezone_offset, revision=None):
     item = _read(db, ident)
-    if item["state"] not in ("quick", "active") or direction not in directions(item):
+    if (item["state"] not in ("quick", "active") or direction not in directions(item)
+            or (revision is not None and revision != item["revision"])):
         raise ToolError("E_RECALL_UNAVAILABLE", "当前记忆项不可回忆")
     current = now()
     slug = (ident, item["revision"], direction)
@@ -432,20 +453,30 @@ def start(db, ident, direction, mode, timezone_offset):
         db.execute( "INSERT INTO recall_event (id,item_id,revision,direction,mode,started_at,timezone_offset,exposed_at,introduced) "
                    "VALUES (?,?,?,?,?,?,?,?,?)", (event_id, *slug, mode, stamp(current), timezone_offset,
                                                   stamp(current), introduced))
+    return _recall_prompt(item, event_id, direction, mode, previous["assistance"] if previous else "none")
+
+
+def _recall_prompt(item, event_id, direction, mode, assistance):
     return {"event_id": event_id, "prompt": item["front" if direction == "forward" else "back"],
-            "mode": mode, "assistance": previous["assistance"] if previous else "none",
+            "mode": mode, "assistance": assistance,
             "card_label": " · ".join(filter(None, (item["title"], item["tag"], item["id"][-6:])))}
 
 
 def require_available(db, item, direction, current):
     time = stamp(current)
     if (item["snooze_until"] or "") > time or is_blocked(db, f"memory:{item['id']}:{direction}", time):
-        raise ToolError("E_CONFLICT", "这项回忆已暂停或延后")
+        raise ToolError("E_RECALL_UNAVAILABLE", "这项回忆已暂停或延后")
 
 
-def lately_revealed(db, item):
+def lately_revealed(db, item, direction):
     current = now()
-    rows = recently_exposed_cards(db, stamp(current - RECENT_REVEAL_WINDOW), stamp(current))
+    since, until = stamp(current - RECENT_REVEAL_WINDOW), stamp(current)
+    # The reverse prompt shows the very answer tested by the forward direction, and vice versa.
+    if item["kind"] == "bidirectional" and db.execute(
+            "SELECT 1 FROM recall_event WHERE item_id=? AND revision=? AND direction<>? AND started_at BETWEEN ? AND ? LIMIT 1",
+            (item["id"], item["revision"], direction, since, until)).fetchone():
+        return True
+    rows = recently_exposed_cards(db, since, until)
     for row in rows:
         kind = "strict" if "strict" in (row["kind"], item["kind"]) else item["kind"]
         if matches(row["front"], item["front"], kind) and matches(row["back"], item["back"], kind):
@@ -453,7 +484,7 @@ def lately_revealed(db, item):
     return False
 
 
-def evidence(db, ident, action, args):
+def _open_recall(db, ident):
     event = db.execute("SELECT * FROM recall_event WHERE id=?", (ident,)).fetchone()
     if not event:
         raise ToolError("E_NOTFOUND", "回忆记录不存在")
@@ -461,8 +492,21 @@ def evidence(db, ident, action, args):
     if item["revision"] != event["revision"] or item["state"] not in ("quick", "active"):
         raise ToolError("E_RECALL_UNAVAILABLE", "记忆项已更新或不可回忆")
     if event["status"] != "open":
-        raise ToolError("E_CONFLICT", "回忆已经提交或轮次已有更新")
+        raise ToolError("E_RECALL_UNAVAILABLE", "回忆已经提交或轮次已有更新")
     require_available(db, item, event["direction"], now())
+    return event, item
+
+
+def current_recall(db, ident):
+    event, item = _open_recall(db, ident)
+    return _recall_prompt(item, ident, event["direction"], event["mode"], event["assistance"])
+
+
+def evidence(db, ident, action, args):
+    if action == "abandon":
+        supersede_open_recall(db, ident)
+        return {"abandoned": True}
+    event, item = _open_recall(db, ident)
     if db.execute("SELECT 1 FROM recall_event WHERE item_id=? AND revision=? AND direction=? AND verdict='pending'",
                   (item["id"], item["revision"], event["direction"])).fetchone():
         raise ToolError("E_CONFLICT", "此记忆项仍有待复核的作答")
@@ -478,7 +522,7 @@ def evidence(db, ident, action, args):
     answer = args.get("answer", "").strip()
     if action != "skip" and not answer:
         raise ToolError("E_SCHEMA", "请填写回忆答案，或明确选择跳过")
-    prior_reveal = action != "skip" and event["assistance"] == "none" and lately_revealed(db, item)
+    prior_reveal = action != "skip" and event["assistance"] == "none" and lately_revealed(db, item, event["direction"])
     if action == "skip":
         answer = ""
         verdict = "skipped"

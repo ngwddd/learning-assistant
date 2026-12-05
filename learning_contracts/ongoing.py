@@ -27,12 +27,15 @@ ROUTES = {
     "memory/items": ({"batch": ID}, []),
     "memory/merge_candidates": ({"id": ID}, ["id"]),
     "memory/change": ({"id": ID, "action": {"enum": ["edit", "pause", "resume", "archive", "restore", "promote", "merge", "defer"]},
-                       **CARD_FIELDS, "until": ID, "other_id": ID}, ["id", "action"]),
+                       **CARD_FIELDS, "until": ID, "other_id": ID, "base_revision": {"type": "integer", "minimum": 1}},
+                      ["id", "action"]),
     "memory/round": ({"batch": ID, "mode": {"enum": ["quick", "missed", "reinforce", "test", "long"]}}, ["mode"]),
-    "memory/start": ({"id": ID, "direction": {"enum": ["forward", "reverse"]},
+    "memory/start": ({"id": ID, "revision": {"type": "integer", "minimum": 1},
+                      "direction": {"enum": ["forward", "reverse"]},
                       "mode": {"enum": ["quick", "missed", "reinforce", "test", "long"]}, "timezone_offset": OFFSET},
                      ["id", "direction", "mode"]),
-    "memory/recall": ({"event_id": ID, "action": {"enum": ["hint", "reveal", "submit", "skip"]},
+    "memory/current_recall": ({"event_id": ID}, ["event_id"]),
+    "memory/recall": ({"event_id": ID, "action": {"enum": ["hint", "reveal", "submit", "skip", "abandon"]},
                        "answer": {"type": "string", "maxLength": 4000}}, ["event_id", "action"]),
     "memory/manual_review": ({"event_id": ID, "verdict": {"enum": ["correct", "miss", "inconclusive"]}}, ["event_id", "verdict"]),
     "memory/model_review": ({"event_id": ID}, ["event_id"]),
@@ -63,5 +66,5 @@ ROUTES = {
                        "until": ID, **DAY_ZONE, "priority": {"type": "integer", "minimum": 0, "maximum": 9}},
                       ["task", "action"]),
 }
-READ_ONLY = {"memory/items", "memory/merge_candidates", "memory/round", "memory/stats", "memory/preview_import", "practice/list", "agenda/today"}
+READ_ONLY = {"memory/items", "memory/current_recall", "memory/merge_candidates", "memory/round", "memory/stats", "memory/preview_import", "practice/list", "agenda/today"}
 MODEL = {"memory/extract", "memory/model_review", "practice/suggest"}

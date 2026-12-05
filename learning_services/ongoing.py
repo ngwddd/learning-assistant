@@ -43,7 +43,10 @@ def execute(store, route, args):
     if route == "memory/round":
         return {"queue": retention.round_items(db, args.get("batch"), args["mode"])}
     if route == "memory/start":
-        return retention.start(db, args["id"], args["direction"], args["mode"], args.get("timezone_offset", 0))
+        return retention.start(db, args["id"], args["direction"], args["mode"], args.get("timezone_offset", 0),
+                               args.get("revision"))
+    if route == "memory/current_recall":
+        return retention.current_recall(db, args["event_id"])
     if route == "memory/recall":
         return retention.evidence(db, args["event_id"], args["action"], args)
     if route == "memory/manual_review":

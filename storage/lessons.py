@@ -25,10 +25,12 @@ class LessonRecords:
                 completed.add(code)
         return drafts, completed
 
-    def lesson_events(self, sid, path_id):
+    def lesson_events(self, sid, path_id, *, include_edits=False):
+        kinds = ("lesson_completed", "term_review", "lesson") if include_edits else ("lesson_completed", "term_review")
+        placeholders = ",".join("?" for _ in kinds)
         for row in self.main.execute(
-            "SELECT kind, body, created_at FROM eval WHERE session_id=?"
-            " AND kind IN ('lesson_completed', 'term_review') ORDER BY rowid", (sid,)
+            f"SELECT kind, body, created_at FROM eval WHERE session_id=? AND kind IN ({placeholders}) ORDER BY rowid",
+            (sid, *kinds),
         ):
             body = _load(row["body"], {})
             if body.get("path_id") == path_id:
@@ -57,9 +59,9 @@ class LessonRecords:
                 seen.add(identity)
                 self._insert_eval(sid, kind, updated, recorded_at=recorded_at)
 
-    def record_term_reviews(self, sid, path_id, code, terms, date):
+    def record_term_reviews(self, sid, path_id, code, terms, date, *, definitions):
         return self._insert_eval(sid, "term_review", {
-            "path_id": path_id, "node_code": code, "terms": terms, "date": date,
+            "path_id": path_id, "node_code": code, "terms": terms, "date": date, "definitions": definitions,
         })
 
     def lesson_save(self, sid, path_id, code, lesson, *, expected=None, editing=False):

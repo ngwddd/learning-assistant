@@ -36,7 +36,10 @@ def _day(value):
             **({"next_task": _pick(value["next_task"], "node_code kind assessment_purpose practice_role minutes")}
                if value.get("next_task") else {}),
             "tasks": [_pick(t, "id node_code prompt task_kind verification_type answer_unit due_at") for t in value.get("tasks", [])],
-            "lessons": [lesson(row) for row in value.get("lessons", [])]}
+            "lessons": [lesson(row) for row in value.get("lessons", [])],
+            "term_reviews": [{**_pick(group, "node_code title"),
+                              "cards": [_pick(card, "term due_date review_number") for card in group["cards"]]}
+                             for group in value.get("term_reviews", [])]}
 
 
 def _state(value):
@@ -128,6 +131,9 @@ def public_result(route, value):
         result = _pick(value, "ok found node_code completed next_action lesson_minutes elapsed_s")
         if value.get("lesson"):
             result["lesson"] = lesson(value["lesson"])
+        for key in ("reviewed_terms", "terms_not_due"):
+            if key in value:
+                result[key] = _strings(value[key])
         return result
     if route == "plans/publish":
         return {**_pick(value, "ok stage version path_id status reused"),
