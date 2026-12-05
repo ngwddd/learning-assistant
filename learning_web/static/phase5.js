@@ -131,7 +131,8 @@ async function abilityProfile(beforeId) {
       }
       if (ability.latest_node_exam) {
         const exam = ability.latest_node_exam;
-        row.append(node("p", "最近节点测评 " + exam.correct + "/" + exam.possible +
+        if (!exam.possible) row.append(node("p", "本卷全部题目已作废 · 证据不足", "line-note"));
+        else row.append(node("p", "最近节点测评 " + exam.correct + "/" + exam.possible +
           " · " + translate(exam.self_reported_independent === true ? "自报独立" :
             exam.self_reported_independent === false ? "使用过帮助" : "未声明独立完成"), "line-note"));
       }

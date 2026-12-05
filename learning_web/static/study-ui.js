@@ -302,6 +302,21 @@ const labelsEN = {
   "开始或继续节点训练":"Continue this lesson","生成本次新题":"Create an exercise","先看讲解":"Read the lesson",
   "独立尝试":"Try on your own","记录我的回忆":"Submit recall","核对最新作答":"Check latest answer",
   "看完整讲解":"Read full explanation","再给一点提示":"Show a hint","跳过讲解去练习":"Skip to practice",
+  "返回已交卷记录":"Back to submitted papers",
+  "本卷全部题目已作废 · 证据不足":"All questions voided · Insufficient evidence",
+  "第 {N} 题":"Question {N}","申请复核":"Review requested","已作废":"Voided","维持原判":"Original grade upheld",
+  "使用过帮助":"Used assistance","自报独立完成":"Reported independent work",
+  "请选择作答时限":"Select a time limit",
+  "开始后暂停工作区辅导。限时卷到期后只核对已保存答案。":"Starting pauses workspace coaching. When time runs out, only saved answers are reviewed.",
+  "开始作答":"Start answering","中止此卷并返回课程":"Abort paper and return to course",
+  "已加载服务器草稿":"Server draft loaded","核对到期交卷内容":"Review saved answers for submission",
+  "正在保存…":"Saving…","草稿已保存":"Draft saved","有新修改尚未保存":"Unsaved changes",
+  "草稿已与服务器同步":"Draft synced","已到作答截止时间":"The deadline has passed",
+  "本标签页和服务器的草稿有冲突。请先核对服务器草稿。":"This tab's draft conflicts with the server draft. Review the server draft first.",
+  "第 {N} 题在两处同时修改。保留这些题的本地答案，其余自动合并？取消可继续核对现有草稿。":
+    "Both copies changed questions {N}. Keep this tab's answers for those questions and merge the others? Cancel to review without merging.",
+  "还有 {N} 道未答题。确认交卷？":"There are {N} unanswered questions. Submit anyway?",
+  "中止后这份试卷将关闭。继续吗？":"Aborting will close this paper. Continue?",
   "独立专项测评":"Independent assessment","视频与主动回忆":"Video and recall","直接进入文字活动":"Continue with text"
 };
 

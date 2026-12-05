@@ -29,6 +29,18 @@ class StudioTest(TestCase):
             self.assertEqual(exam_bank.grade([item], {item["id"]: item["key"]["expected"]}, set())["correct"], 1)
             self.assertEqual(exam_bank.grade([item], {}, set())["correct"], 0)
 
+    def test_node_objective_accepts_common_labels_without_conflating_integrals(self):
+        for family, names in (
+            ("force", ("Newton's second law", "Newton’s second law", "牛顿第二定律")),
+            ("integral", ("Definite integral", "Definite integrals", "定积分", "不定积分与定积分的区别")),
+        ):
+            aliases = exam_bank.OBJECTIVE_ALIASES[family]
+            for name in names:
+                with self.subTest(name=name):
+                    self.assertTrue(exam_bank.objective_matches({"name": name}, "", aliases))
+        for unrelated in ("不定积分", "Indefinite integrals", "indefinite integral"):
+            self.assertFalse(exam_bank.objective_matches({"name": unrelated}, "", exam_bank.OBJECTIVE_ALIASES["integral"]))
+
     def test_independent_paper_and_media(self):
         with TemporaryDirectory() as root, running(root, WebModel()) as call:
             scope, _ = create(call)
@@ -54,6 +66,8 @@ class StudioTest(TestCase):
             attempt = {**identity, "revision": active["revision"], "answers": [{"id":active["items"][0]["id"], "answer":"0"}]}
             saved = expect(call, "exam/save", attempt)["paper"]
             expect(call, "exam/save", attempt, 409)
+            restarted = expect(call, "exam/start", identity)["paper"]
+            self.assertEqual(restarted, saved)
             self.assertEqual(expect(call, "exam/state", scope)["paper"], saved)
             submission = {**attempt, "revision":saved["revision"], "independent":False}
             scored = expect(call, "exam/submit", submission, key="submit")

@@ -22,10 +22,11 @@ def paper(db, ident):
     return result
 
 
-def latest(db, sid=None):
+def latest(db, sid=None, node_code=None):
     row = db.execute("SELECT id FROM exam_paper WHERE status IN ('prepared','active') LIMIT 1").fetchone()
     if not row and sid:
-        row = db.execute("SELECT id FROM exam_paper WHERE session_id=? ORDER BY rowid DESC LIMIT 1", (sid,)).fetchone()
+        row = db.execute("SELECT id FROM exam_paper WHERE session_id=? AND (? IS NULL OR node_code=?) "
+                         "ORDER BY rowid DESC LIMIT 1", (sid, node_code, node_code)).fetchone()
     return paper(db, row[0]) if row else None
 
 

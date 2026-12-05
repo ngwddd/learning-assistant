@@ -98,7 +98,7 @@ async function openCourse(sid, focusReview, stage) {
   }
   if (job) clearCourseJob(storage, sid);
   const exam = await api("exam/state", {session_id: sid});
-  if (["active", "prepared"].includes(exam.paper?.status)) return examDesk(sid, exam.paper.node_code, exam);
+  if (exam.paper?.status === "active") return examDesk(exam.paper.session_id, exam.paper.node_code, exam);
   const practice = data.practice || {};
   if (stage?.retest && !practice.review_nodes?.includes(focusReview)) {
     const due = practice.mastery_practice?.[focusReview]?.available_at;

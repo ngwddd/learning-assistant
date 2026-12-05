@@ -70,17 +70,19 @@ def node_exam_results(db, path_id):
 
     evidence = {}
     latest = db.execute("""
-        SELECT id, node_code FROM (
-            SELECT id, node_code, ROW_NUMBER() OVER (PARTITION BY node_code ORDER BY rowid DESC) AS rank
-            FROM exam_paper WHERE path_id=? AND status='scored'
-              AND json_extract(items, '$[0].node_bound')=1
-        ) WHERE rank=1
+        SELECT id, node_code FROM exam_paper
+        WHERE path_id=? AND status='scored' AND json_extract(items, '$[0].node_bound')=1
+        ORDER BY rowid DESC
     """, (path_id,))
     for ident, code in latest:
+        if evidence.get(code, {}).get("possible"):
+            continue
         paper = exam_records.paper(db, ident)
         if not all(i.get("node_bound") for i in paper["items"]):
             continue
         score, _ = exam_bank.effective_grade(paper["items"], paper["answers"], paper["reviews"])
+        if code in evidence and not score["possible"]:
+            continue
         evidence[code] = {"paper_id": ident, "correct": score["correct"],
                                         "possible": score["possible"], "self_reported_independent": (
                                             None if paper["independent"] is None else bool(paper["independent"]))}

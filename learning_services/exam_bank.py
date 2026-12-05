@@ -189,7 +189,7 @@ def _build_bank(track, *, generated=False):
 
 OBJECTIVE_ALIASES = {
     "power": ("幂法则", "power rule", "幂函数求导"), "chain": ("链式法则", "chain rule", "复合求导"),
-    "integral": ("定积分", "definite integral"), "force": ("牛顿第二定律", "newton's second law"),
+    "integral": ("定积分", "definite integral", "definite integrals"), "force": ("牛顿第二定律", "newton's second law"),
     "count": ("可数名词", "countable nouns"), "article": ("不定冠词", "indefinite articles"),
 }
 
@@ -200,9 +200,17 @@ def tense_feedback(answer):
 
 
 def objective_matches(node, objective, aliases=()):
-    label = (node.get("name", "") + " " + node.get("desc", "")).casefold()
-    return any(re.search(r"(?<![a-z])" + re.escape(term.casefold()) + r"(?![a-z])", label)
-               for term in (objective, *aliases) if term)
+    def normalize_label(value):
+        return " ".join(value.casefold().replace("’", "'").replace("‘", "'").split())
+
+    label = normalize_label(node.get("name", "") + " " + node.get("desc", ""))
+    for term in (objective, *aliases):
+        if term:
+            term = normalize_label(term)
+            boundary = r"(?<![a-z不])" if term.startswith("定积分") else r"(?<![a-z])"
+            if re.search(boundary + re.escape(term) + r"(?![a-z])", label):
+                return True
+    return False
 
 
 def eligible_tracks(node):
