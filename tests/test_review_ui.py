@@ -79,6 +79,25 @@ class ReviewFlowTest(TestCase):
             with self.assertRaisesRegex(ValueError, "原题自测来源无效"):
                 restore(invalid, Path(root) / "invalid-restored")
 
+    def test_repeat_completed_variant_without_falling_back_to_original(self):
+        with TemporaryDirectory() as root, running(root, QuizModel()) as call:
+            quiz = expect(call, "quiz/prepare", {"question": "Database basics", "count": 1})
+            ident = quiz["id"]
+            expect(call, "quiz/submit", {"id": ident, "index": 0, "option": 0})
+            first = expect(call, "quiz/variant", {"id": ident})["retest"]
+            choice = first["items"][0]["options_en"].index("Pencil")
+            expect(call, "quiz/submit", {"id": ident, "index": 0, "option": choice, "retest_id": first["id"]})
+            repeated = expect(call, "quiz/retest", {"id": ident, "variant_round_id": first["id"]})["retest"]
+            self.assertEqual(repeated["kind"], "variant")
+            self.assertNotEqual(repeated["id"], first["id"])
+            self.assertEqual(repeated["items"][0]["zh"], first["items"][0]["zh"])
+            self.assertNotEqual(repeated["items"][0]["zh"], quiz["items"][0]["zh"])
+            self.assertNotIn("selected", repeated["items"][0])
+            self.assertNotIn("correct", repeated["items"][0])
+            expect(call, "quiz/retest", {"id": ident, "variant_round_id": first["id"]}, 409)
+            old = expect(call, "quiz/history", {"id": ident, "retest_id": first["id"]})
+            self.assertEqual(old["items"][0]["selected"], choice)
+
     def test_pinned_quiz_source_survives_recovery(self):
         with TemporaryDirectory() as root, running(root, QuizModel()) as call:
             material = expect(call, "library/save", {"title": "Database notes", "content": "Database definition"})

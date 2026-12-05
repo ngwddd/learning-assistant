@@ -201,7 +201,7 @@ async function recent(before) {
     const open = button(title, () => {
       resetView();
       return entry.kind === "course" ? openCourse(entry.id) :
-        entry.mode === "memory" ? openQuiz(entry.id, title, undefined, () => studyPage("history")) : openInquiry(entry.id, title);
+        entry.mode === "memory" ? openQuiz(entry.id, title, undefined, showHistory) : openInquiry(entry.id, title);
     });
     const kind = entry.kind === "course" ? (entry.pending ? "课程草案" : "已开始课程") :
       ({memory: "自测", explore: "探索"}[entry.mode] || "单次回答");
@@ -228,9 +228,7 @@ async function recent(before) {
     remove.setAttribute("aria-label", translate(removeLabel) + " " + title);
     row.append(open);
     if (entry.kind === "course" && !entry.pending) {
-      row.append(button("查看上次反馈", () => savedFeedback(entry.id, undefined, () => {
-        studyPage("history");
-      })));
+      row.append(button("查看上次反馈", () => savedFeedback(entry.id, undefined, showHistory)));
     }
     row.append(remove);
     list.append(row);
@@ -853,8 +851,15 @@ function showHome(materials = []) {
 }
 $("#home").addEventListener("click", () => perform(() => leaveActiveExam(showHome)));
 $("#history-page").addEventListener("click", () => {
-  perform(() => leaveActiveExam(async () => { resetView(); await recent(); studyPage("history"); }));
+  perform(() => leaveActiveExam(showHistory));
 });
+async function showHistory() {
+  resetView();
+  await recent();
+  if (state.sessionKey) tabStorage.removeItem(state.sessionKey + ":quiz");
+  studyPage("history");
+  rememberActivity({type: "history"});
+}
 $("#refresh").addEventListener("click", () => perform(recent, $("#refresh")));
 $("#usage").addEventListener("click", () => perform(async () => {
   const info = await api("model/status");
@@ -879,6 +884,7 @@ async function restoreWorkspace() {
   const history = await recent();
   const activity = tabStorage.json(state.sessionKey + ":activity");
   if (activity?.type === "home") return restoreHomeDraft();
+  if (activity?.type === "history") return studyPage("history");
   const resume = async action => {
     try { await action(); return true; }
     catch (error) { if (error.code !== "E_NOTFOUND") throw error; return false; }
