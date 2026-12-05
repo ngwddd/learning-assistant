@@ -344,6 +344,9 @@ function studyPage(page) {
   $("#learning-points").hidden = true;
   document.body.dataset.studyPage = page;
   $("#composer").hidden = page !== "home";
+  const hero = $(".hero");
+  if (page === "home") hero.setAttribute("aria-labelledby", "main-title");
+  else hero.removeAttribute("aria-labelledby");
   $("#exam-resume").hidden = true;
   $(".sidebar").hidden = page !== "history";
   if (page !== "lesson") $("#result").hidden = true;
@@ -393,6 +396,16 @@ function setupStudyUI() {
     studyLocale = studyLocale === "zh" ? "en" : "zh";
     deviceStorage.setItem("study-locale", studyLocale);
     applyStudyLanguage();
+  });
+  const settings = $("#settings-menu");
+  const closeSettings = event => { if (settings.open && !settings.contains(event.target)) settings.open = false; };
+  document.addEventListener("focusin", closeSettings);
+  document.addEventListener("pointerdown", closeSettings);
+  settings.addEventListener("keydown", event => {
+    if (event.key !== "Escape" || !settings.open) return;
+    event.preventDefault();
+    settings.open = false;
+    settings.querySelector("summary").focus();
   });
   studyPage("home");
   applyStudyLanguage();

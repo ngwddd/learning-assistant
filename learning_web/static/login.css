@@ -19,7 +19,8 @@
 .login-card p { margin:0; overflow-wrap:anywhere; }
 .login-card form { display:grid; gap:.95rem; margin-top:1.65rem; }
 .login-card label { display:block; margin-bottom:.4rem; font-weight:650; }
-.login-card input { width:100%; min-height: 2.95rem; font-size:1rem; }
+.login-card input { width:100%; min-height: 2.95rem; font-size:1rem; border-color: #82837b; }
+:root[data-theme="dark"] .login-card input { border-color: #82867b; }
 .password-field { position:relative; }
 .password-field input { padding-inline-end:5.5rem; }
 .password-field button { position:absolute; inset-inline-end:.2rem; top:.25rem; bottom:.25rem;
