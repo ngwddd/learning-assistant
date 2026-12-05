@@ -16,12 +16,25 @@ function offset(now = new Date()) {
   return -now.getTimezoneOffset();
 }
 
-function accountWallTime(day, clock, dayShift = 0, preferLater = false) {
+function wallCandidates(day, clock, dayShift = 0) {
   const scalar = Date.parse(day + "T" + clock + "Z") + dayShift * 86_400_000;
   const possibleOffsets = new Set([-86_400_000, 0, 86_400_000].map(delta => offset(new Date(scalar + delta))));
   const matches = [...possibleOffsets].map(minutes => new Date(scalar - minutes * 60_000))
     .filter(candidate => candidate.getTime() + offset(candidate) * 60_000 === scalar).sort((a, b) => a - b);
-  if (!matches.length) throw new Error(translate("这个当地时间不存在，请换一个日期。"));
+  return {matches, scalar, possibleOffsets};
+}
+
+function accountWallTime(day, clock, dayShift = 0, preferLater = false, rollForward = false) {
+  const {matches, scalar, possibleOffsets} = wallCandidates(day, clock, dayShift);
+  if (!matches.length) {
+    if (rollForward) {
+      // Move ahead by the size of the actual jump, preserving minutes and seconds.
+      const options = [...possibleOffsets].map(n => new Date(scalar - n * 60_000))
+        .filter(d => d.getTime() + offset(d) * 60_000 > scalar).sort((a, b) => a - b);
+      if (options.length) return options[0];
+    }
+    throw new Error(translate("这个当地时间不存在，请换一个日期。"));
+  }
   return matches[preferLater ? matches.length - 1 : 0];
 }
 
@@ -366,7 +379,7 @@ function planEditor(host, send, options = [], context, scopeId, initialFields = 
   const rest = input("休息与停止条件", host, field => {field.value = translate("根据实际状态安排休息，必要时取消");});
   const addedFrom = document.createElement("input");
   addedFrom.type = "hidden";
-  const clear = practiceDraft(scopeId, {...initialFields, goal, firstDay, lines, minutes, rest, addedFrom});
+  const draftFields = {...initialFields, goal, firstDay, lines, minutes, rest, addedFrom};
   const preview = node("section");
   let basis;
   const signature = () => JSON.stringify([goal.value.trim(), context?.().domain.trim()]);
@@ -409,6 +422,8 @@ function planEditor(host, send, options = [], context, scopeId, initialFields = 
   }));
   host.append(preview);
   const replacement = options.map(task => [task, input("替换「" + task.title + "」", host, field => {field.type = "checkbox";})]);
+  for (const [task, field] of replacement) draftFields["replace:" + task.id] = field;
+  const clear = practiceDraft(scopeId, draftFields);
   actions(host, button("保存计划", async () => {
     if (addedFrom.value && addedFrom.value !== signature() &&
         !confirm(translate("目标已变更。仍要保留之前采用的候选待办？"))) return;
@@ -435,9 +450,10 @@ function practiceDraft(scope, fields) {
   if (!key) return () => {};
   const stored = draftCache.read(key) || {};
   for (const [name, field] of Object.entries(fields)) {
-    field.value = stored[name] ?? field.value;
+    if (field.type === "checkbox") field.checked = stored[name] === true;
+    else field.value = stored[name] ?? field.value;
     field.addEventListener("input", () => {
-      const values = Object.fromEntries(Object.entries(fields).map(([name, field]) => [name, field.value]));
+      const values = Object.fromEntries(Object.entries(fields).map(([name, field]) => [name, field.type === "checkbox" ? field.checked : field.value]));
       draftCache.write(key, Object.values(values).some(Boolean) ? values : null);
     });
   }
@@ -453,9 +469,10 @@ async function practiceDesk(anchor = {}, focus = "") {
   planEditor(create, body => api("practice/create", {...anchor, title: title.value, domain: domain.value, ...body}),
     [], () => ({domain: domain.value}), "new", {title, domain});
   result.append(create);
+  let focusedTask;
   for (const plan of data.plans) {
     const panel = section(plan.title);
-    const planLabel = plan.state === "active" && plan.cycles.every(cycle => cycle.state === "candidate") ?
+    const planLabel = plan.state === "active" && plan.cycles.at(-1)?.state === "candidate" ?
       "等待确认" : ({active: "进行中", paused: "已暂停", stopped: "已停止"})[plan.state];
     panel.append(node("p", plan.domain + " · " + translate(planLabel)));
     const stateButton = (action, label) => button(label, async () => {
@@ -485,9 +502,11 @@ async function practiceDesk(anchor = {}, focus = "") {
         const detail = node("details");
         detail.open = task.id === focus;
         detail.append(node("summary", task.title + " · " + formatAccountTime(task.due_at)));
+        if (focus === task.id) focusedTask = detail.querySelector("summary");
         detail.append(node("p", "计划 " + task.minutes + " 分钟。 " + task.recovery));
         if (task.observation) {
           const log = task.observation;
+          if (task.occurred_at) detail.append(node("p", translate("实际时间") + " · " + formatAccountTime(task.occurred_at)));
           detail.append(node("p", (log.outcome === "completed" ? "已完成" : "未完成") + " · " +
             (log.origin === "external_observation" ? "外部资料" : "用户自报") +
             (log.actual_minutes == null ? "" : " · " + log.actual_minutes + " 分钟")));
@@ -513,7 +532,17 @@ async function practiceDesk(anchor = {}, focus = "") {
           const fatigue = input("主观疲劳 0–10", detail, field => {field.type = "number"; field.min = "0"; field.max = "10";});
           const day = input("实际日期（留空则记录现在）", detail, field => {field.type = "date";});
           const clock = input("实际时间", detail, field => {field.type = "time"; field.value = "12:00";});
-          const clearDraft = practiceDraft(task.id, {activity, time, recovery, conditions, output, fatigue, day, clock});
+          const occurrence = selection("重复时刻", detail, [["first","第一次"],["second","第二次"]]);
+          occurrence.setAttribute("aria-label", translate("重复时刻"));
+          const syncClock = () => {
+            clock.disabled = !day.value;
+            const ambiguous = day.value && clock.value && wallCandidates(day.value, clock.value).matches.length > 1;
+            occurrence.parentElement.hidden = !ambiguous;
+          };
+          const clearDraft = practiceDraft(task.id, {activity, time, recovery, conditions, output, fatigue, day, clock, occurrence});
+          day.addEventListener("input", syncClock);
+          clock.addEventListener("input", syncClock);
+          syncClock();
           for (const [outcome, label] of [["completed", "记录实际完成"], ["missed", "记录未完成"]]) {
             actions(detail, button(label, async () => {
               if (outcome === "missed" && Date.parse(task.due_at) > Date.now()) {
@@ -521,7 +550,7 @@ async function practiceDesk(anchor = {}, focus = "") {
               }
               if (outcome === "missed" && !confirm(translate("将这项实践记为未完成？"))) return;
               const entry = {task_id: task.id, outcome};
-              if (day.value) entry.occurred_at = accountWallTime(day.value, clock.value, 0, true).toISOString();
+              if (day.value) entry.occurred_at = accountWallTime(day.value, clock.value || "12:00", 0, occurrence.value === "second").toISOString();
               for (const [key, field] of [["activity", activity], ["recovery", recovery], ["performance", output], ["conditions", conditions]]) {
                 if (field.value.trim()) entry[key] = field.value.trim();
               }
@@ -557,6 +586,10 @@ async function practiceDesk(anchor = {}, focus = "") {
       panel.append(block);
     }
     result.append(panel);
+  }
+  if (focusedTask) {
+    focusedTask.focus({preventScroll: true});
+    focusedTask.scrollIntoView({block:"center", behavior:"instant"});
   }
 }
 
@@ -596,7 +629,7 @@ async function todayDesk() {
         actions(row, button("恢复", async () => {await disposition("resume"); await todayDesk();}));
       } else {
         const start = button("开始", () => item.kind === "memory" ? recallCard([item], "long", item.batch) :
-          item.kind === "practice" ? practiceDesk({}, item.key) : openCourse(item.session_id, item.node_code), true);
+          item.kind === "practice" ? practiceDesk({}, item.key) : openCourse(item.session_id, item.node_code, {retest:true}), true);
         start.dataset.studyAria = "开始";
         start.dataset.ariaSubject = item.title;
         start.setAttribute("aria-label", translate("开始") + " " + item.title);
@@ -610,7 +643,7 @@ async function todayDesk() {
           button("延后一天", async () => {
             const now = new Date();
             const local = new Date(now.getTime() + offset(now) * 60_000).toISOString();
-            const later = accountWallTime(local.slice(0, 10), local.slice(11, 19), 1);
+            const later = accountWallTime(local.slice(0, 10), local.slice(11, 19), 1, false, true);
             await disposition("defer", {until: later.toISOString()});
             await todayDesk();
           }));

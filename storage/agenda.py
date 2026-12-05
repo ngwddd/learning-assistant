@@ -16,14 +16,16 @@ def daily_minutes(db, observation_window, review_window):
     return practice, review
 
 
-def save_daily_budget(db, begin, end, budget):
+def save_daily_budget(db, begin, end, budget, local_day=None):
     db.execute("INSERT INTO meta VALUES ('agenda_daily_budget',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-               (_json({"begin": begin, "end": end, "budget": budget}),))
+               (_json({"begin": begin, "end": end, "budget": budget, "local_day": local_day}),))
 
 
-def daily_budget(db, begin, end):
+def daily_budget(db, begin, end, local_day=None):
     row = db.execute("SELECT value FROM meta WHERE key='agenda_daily_budget'").fetchone()
     override = _load(row[0], {}) if row else {}
+    if local_day and override.get("local_day") == local_day:
+        return override.get("budget")
     return override.get("budget") if override.get("begin") == begin and override.get("end") == end else None
 
 
