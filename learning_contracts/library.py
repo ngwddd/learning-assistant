@@ -27,7 +27,7 @@ ROUTES = {
                       **QUIZ_SOURCES,
                       "scenario": {"enum": ["original", "variant"]},
                       "question": {"type": "string", "maxLength": 8000, "pattern": r"\S"}}, []),
-    "quiz/retest": ({"id": ID}, ["id"]),
+    "quiz/retest": ({"id": ID, "variant_round_id": ID}, ["id"]),
     "quiz/variant": ({"id": ID, **QUIZ_SOURCES}, ["id"]),
     "quiz/submit": ({"id": ID, "index": {"type": "integer", "minimum": 0, "maximum": 3},
                      "option": {"type": "integer", "minimum": 0, "maximum": 3}, "retest_id": ID},

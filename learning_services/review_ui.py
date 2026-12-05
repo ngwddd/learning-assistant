@@ -148,11 +148,17 @@ def execute(store, route, args):
     if route == "quiz/retest":
         if not items or any(str(i) not in answers and item_key(item) not in errata for i, item in enumerate(items)):
             raise ToolError("E_CONFLICT", "先完成首次自测")
+        variant_round_id = args.get("variant_round_id")
+        if variant_round_id and (not retest or retest["id"] != variant_round_id or retest["kind"] != "variant"):
+            raise ToolError("E_CONFLICT", "这轮变式已不是最新复测，请重新打开")
         if not retest or all("selected" in item or item.get("retired") for item in _retest_state(db, ident, retest)["items"]):
-            revised = _repeat_items(items, errata)
-            _validate_generated(revised, len(items), legacy=True)
-            db.execute("INSERT INTO web_quiz_retest(id,note_id,items,created_at) VALUES (?,?,?,?)",
-                       (nid("qr"), ident, json.dumps(revised, ensure_ascii=False), _retest_time()))
+            source = json.loads(retest["items"]) if variant_round_id else items
+            retired = corrections(db, source) if variant_round_id else errata
+            revised = _repeat_items(source, retired)
+            _validate_generated(revised, len(source), legacy=True)
+            db.execute("INSERT INTO web_quiz_retest(id,note_id,items,created_at,kind) VALUES (?,?,?,?,?)",
+                       (nid("qr"), ident, json.dumps(revised, ensure_ascii=False), _retest_time(),
+                        "variant" if variant_round_id else "repeat"))
             quiz_fingerprints.remember(db, ident, revised)
             retest = _latest_retest(db, ident)
     if route == "quiz/submit":

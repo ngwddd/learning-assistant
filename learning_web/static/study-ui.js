@@ -252,7 +252,8 @@ const labelsEN = {
   "原题复习，不计入独立掌握度。":"Review of previously seen questions. It does not count as independent mastery.",
   "复测记录":"Retake history","较早记录，时间未知":"Earlier retake, date unavailable",
   "旧题已纠正，原作答保留，该题不计分。":"This question was corrected. Your original choice is retained and this item is unscored.",
-  "原作答":"Original choice","答案单位":"Answer unit","填写最终数值":"Enter the final number",
+  "原作答":"Original choice","勘误说明":"Correction note","重做这组变式":"Retry these variants",
+  "答案单位":"Answer unit","填写最终数值":"Enter the final number",
   "必做":"Required","补充":"Optional","作答原文":"Quoted answer",
   "这道练习没能生成。可以重试，或回看例子。":"The exercise could not be generated. Try again or revisit the example.",
   "临时资料仅供本次草案生成，刷新后如需使用请重新选择。":"Temporary materials are used for this draft only. Select them again after reloading.",
@@ -659,8 +660,8 @@ async function openQuiz(id, title, initial, back, {omitExplanation = false, coun
       panel.append(node("h3", "复习完成"), node("p", right + " / " + graded.length));
       if (items.some(item => item.retired)) panel.append(node("p", "旧题已纠正，原作答保留，该题不计分。", "line-note"));
       actions(panel, button(!retest && data.retest && data.retest.items.some(item => item.selected == null)
-        ? "继续复测" : "再测一次", async () => {
-        data = await api("quiz/retest", {id});
+        ? "继续复测" : variant ? "重做这组变式" : "再测一次", async () => {
+        data = await api("quiz/retest", {id, ...(variant && {variant_round_id: data.retest.id})});
         retest = true;
         index = position();
         render(true);
@@ -705,10 +706,14 @@ async function openQuiz(id, title, initial, back, {omitExplanation = false, coun
             if (error.code !== "E_CONFLICT") throw error;
             const current = await api("quiz/state", {id});
             if (requestedRound && current.retest?.id !== requestedRound) throw error;
-            const saved = (requestedRound ? current.retest.items : current.items)[requestedIndex]?.selected;
-            if (saved == null || saved === choice) throw error;
-            data = current;
-            conflictingChoices.set((requestedRound || "first") + ":" + requestedIndex, choice);
+            const item = (requestedRound ? current.retest.items : current.items)[requestedIndex];
+            if (item?.retired) data = current;
+            else {
+              const saved = item?.selected;
+              if (saved == null || saved === choice) throw error;
+              data = current;
+              conflictingChoices.set((requestedRound || "first") + ":" + requestedIndex, choice);
+            }
           } finally {
             if (panel.isConnected) render(true);
           }
@@ -738,7 +743,10 @@ async function openQuiz(id, title, initial, back, {omitExplanation = false, coun
       if (selected != null || item.retired) {
         const label = item.retired ? "旧题已纠正，原作答保留，该题不计分。" :
           selected === item.correct ? "正确" : "这题还没答对";
-        panel.append(node("h3", label), inquiryText(item["explanation_" + studyLocale], "lesson-copy"));
+        panel.append(node("h3", label));
+        if (item.retired) {
+          if (item.correction) panel.append(node("p", translate("勘误说明") + " · " + item.correction, "line-note"));
+        } else panel.append(inquiryText(item["explanation_" + studyLocale], "lesson-copy"));
         if (item.retired && selected != null) panel.append(node("p", translate("原作答") + " · " + item["options_" + studyLocale][selected]));
         actions(panel, button(index === items.length - 1 ? "查看结果" : "下一题",
           () => { index += 1; render(true); }, true));
@@ -802,17 +810,28 @@ async function openRetestHistory(id, retestId, title, back) {
   const data = await api("quiz/history", {id, retest_id: retestId});
   const pending = data.items.some(item => !item.retired && item.selected == null);
   show(title);
-  result.append(node("h3", data.kind === "variant" ? "变式复测" : "原题复测"),
-    node("p", retestDate(data.created_at), "line-note"));
-  for (const item of data.items) {
-    const panel = node("section");
-    panel.append(inquiryText(item[studyLocale]));
-    if (item.selected != null) panel.append(node("p", translate("原作答") + " · " + item["options_" + studyLocale][item.selected]));
-    if (item.selected != null && !item.retired) panel.append(node("p", item.selected === item.correct ? "✓ " + translate("正确") : "✗ " + translate("正确答案") + " · " + item["options_" + studyLocale][item.correct]));
-    if (item.retired || item.selected != null) panel.append(inquiryText(item["explanation_" + studyLocale] || ""));
-    else panel.append(node("p", "未答"));
-    result.append(panel);
-  }
+  const panel = node("div");
+  result.append(panel);
+  const render = () => {
+    panel.replaceChildren(node("h3", data.kind === "variant" ? "变式复测" : "原题复测"),
+      node("p", retestDate(data.created_at), "line-note"));
+    for (const item of data.items) {
+      const row = node("section");
+      row.append(inquiryText(item[studyLocale]));
+      if (item.selected != null) row.append(node("p", translate("原作答") + " · " + item["options_" + studyLocale][item.selected]));
+      if (item.retired) {
+        row.append(node("p", "旧题已纠正，原作答保留，该题不计分。"));
+        if (item.correction) row.append(node("p", translate("勘误说明") + " · " + item.correction, "line-note"));
+      } else if (item.selected != null) {
+        row.append(node("p", item.selected === item.correct ? "✓ " + translate("正确") :
+          "✗ " + translate("正确答案") + " · " + item["options_" + studyLocale][item.correct]),
+        inquiryText(item["explanation_" + studyLocale] || ""));
+      } else row.append(node("p", "未答"));
+      panel.append(row);
+    }
+  };
+  localeRendered = {panel, render};
+  render();
   if (pending) actions(result, button("继续这轮复测", async () => {
     const current = await api("quiz/state", {id});
     if (current.retest?.id !== retestId) throw new Error(translate("请重新打开最新的复测。"));
