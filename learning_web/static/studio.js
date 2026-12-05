@@ -25,15 +25,27 @@ async function showExamResume() {
   if (view === state.view && !view.signal.aborted) renderExamResume(data);
 }
 
+function requestedExamInteger(text) {
+  const digits = "零一二三四五六七八九";
+  if (/^\d+$/.test(text)) return Number(text);
+  if (text === "两") return 2;
+  if (text.length === 1 && digits.includes(text)) return digits.indexOf(text);
+  const tens = text.match(/^([一二三四五六七八九两]?)十([一二三四五六七八九]?)$/);
+  if (!tens) return NaN;
+  return (tens[1] === "两" ? 2 : tens[1] ? digits.indexOf(tens[1]) : 1) * 10 +
+    (tens[2] ? digits.indexOf(tens[2]) : 0);
+}
+
 async function chooseTimedExam(request, cursor, previous = []) {
   const current = await api("exam/state");
   if (["active", "prepared"].includes(current.paper?.status)) {
     return examDesk(current.paper.session_id, current.paper.node_code, current);
   }
-  const count = Number(request.match(/(^|\D)(\d{1,3})\s*(?:道?题|questions?)/i)?.[2] ||
-    ({三: 3, 六: 6})[request.match(/([三六])\s*道?题/)?.[1]] || 3);
-  const duration = Number(request.match(/\b(\d{1,3})\s*(?:分钟|minutes?)/i)?.[1] ||
-    ({五: 5, 十: 10, 二十: 20})[request.match(/(二十|十|五)\s*分钟/)?.[1]] || 5);
+  const normalized = request.normalize("NFKC");
+  const countText = normalized.match(/([0-9零一二三四五六七八九十百千万两]+)\s*(?:道?题|questions?)/i)?.[1];
+  const timeText = normalized.match(/([0-9零一二三四五六七八九十百千万两]+)\s*(?:分钟|minutes?)/i)?.[1];
+  const count = countText ? requestedExamInteger(countText) : 3;
+  const duration = timeText ? requestedExamInteger(timeText) : 5;
   const history = await api("workspace/recent", cursor ? {before_id: cursor} : {});
   show("选择限时测评的课程");
   result.append(node("p", request, "line-note"));
@@ -53,14 +65,18 @@ async function chooseTimedExam(request, cursor, previous = []) {
   focusLearningResult();
 }
 
-async function examDesk(sid, code, initial, request) {
+async function examDesk(sid, code, initial, request, historyBack, appealDrafts = new Map()) {
   const active = initial?.paper && ["prepared", "active"].includes(initial.paper.status);
-  const data = active ? initial :
+  const data = active || historyBack ? initial :
     {...await api("exam/state", {session_id: sid, node_code: code, include_choices: true}),
       ...(initial ? {paper: initial.paper} : {})};
   const p = data.paper;
   show("独立专项测评");
-  const change = async (action, args) => examDesk(sid, code, await api("exam/" + action, args));
+  const change = async (action, args) => {
+    const updated = await api("exam/" + action, args);
+    if (action === "appeal") appealDrafts.delete(args.item_id);
+    return examDesk(sid, code, updated, undefined, historyBack, appealDrafts);
+  };
   const abort = async current => {
     await api("exam/abort", {paper_id: current.id, revision: current.revision});
     await openCourse(current.session_id);
@@ -69,7 +85,7 @@ async function examDesk(sid, code, initial, request) {
     if (p?.status === "scored") {
       const score = p.score;
       result.append(node("h3", score.possible ? score.correct + " / " + score.possible : "本卷全部题目已作废 · 证据不足"),
-        node("p", p.independent ? "自报独立完成" : "未声明独立完成"));
+        node("p", p.independent == null ? "未声明独立完成" : p.independent ? "自报独立完成" : "使用过帮助"));
       if (p.original_score) {
         result.append(node("p", "作废前按原判分规则计 " + p.original_score.correct + " / " + p.original_score.possible));
       }
@@ -82,6 +98,8 @@ async function examDesk(sid, code, initial, request) {
         const reason = node("input");
         const question = studyLocale === "en" ? "Question " + (index + 1) : "第 " + (index + 1) + " 题";
         reason.placeholder = translate("题目或评分争议的具体原因");
+        reason.value = appealDrafts.get(item.id) ?? "";
+        reason.addEventListener("input", () => appealDrafts.set(item.id, reason.value));
         reason.setAttribute("aria-label", question + " · " + reason.placeholder);
         box.querySelector("h3").id = "exam-review-question-" + index;
         reason.setAttribute("aria-describedby", "exam-review-question-" + index);
@@ -93,8 +111,15 @@ async function examDesk(sid, code, initial, request) {
       }
       for (const review of p.reviews) {
         const source = review.policy_version ? " · 规则 " + review.policy_version + " · " + review.approved_by : "";
-        result.append(node("p", review.action + " · " + review.reason + source));
+        const index = score.items.findIndex(item => item.id === review.item_id);
+        const question = index < 0 ? "" : translate("第 {N} 题").replace("{N}", index + 1) + " · ";
+        const action = {appeal: "申请复核", void: "已作废", uphold: "维持原判"}[review.action] || review.action;
+        result.append(node("p", question + translate(action) + " · " + review.reason + source));
       }
+    }
+    if (historyBack) {
+      actions(result, button("返回已交卷记录", historyBack));
+      return;
     }
     examChoices(sid, code, data, change, request);
     actions(result, button("查看已交卷", () => examHistory(sid, code)),
@@ -107,7 +132,11 @@ async function examDesk(sid, code, initial, request) {
     result.append(node("p", "开始后暂停工作区辅导。限时卷到期后只核对已保存答案。"));
     actions(result, button("开始作答", () => change("start", {paper_id: p.id}), true),
       button("中止此卷并返回课程", async () => {
-        if (window.confirm("中止后这份试卷将关闭。继续吗？")) await abort(p);
+        if (!window.confirm(translate("中止后这份试卷将关闭。继续吗？"))) return;
+        const current = await api("exam/state", {paper_id: p.id});
+        if (current.paper.status === "active") return examDesk(sid, code, current);
+        if (current.paper.status === "prepared") return abort(current.paper);
+        return examDesk(sid, code, current);
       }));
     return;
   }
@@ -119,9 +148,11 @@ async function examHistory(sid, code, before, previous = []) {
   show("已交卷记录");
   for (const item of history.papers) {
     const date = formatAccountTime(item.ended_at);
+    const summary = item.possible ? item.correct + "/" + item.possible : translate("本卷全部题目已作废 · 证据不足");
     actions(result, button(translate(item.subject) + " · " + translate(item.purpose === "node" ? "当前知识点" : "专项") +
-      " · " + item.correct + "/" + item.possible + " · " + date,
-    async () => examDesk(item.session_id, item.node_code, await api("exam/state", {paper_id: item.id}))));
+      " · " + summary + " · " + date,
+    async () => examDesk(item.session_id, item.node_code, await api("exam/state", {paper_id: item.id}),
+      undefined, () => examHistory(sid, code, before, previous))));
     result.append(node("p", item.title, "line-note"));
   }
   if (!history.papers.length) result.append(node("p", "还没有已交卷记录。"));
@@ -138,7 +169,10 @@ function examChoices(sid, code, data, change, request) {
   }
   if (request && [5, 10, 20].includes(request.duration)) clock.value = String(request.duration);
   else if (request) {
-    clock.value = "5";
+    const placeholder = new Option(translate("请选择作答时限"), "");
+    placeholder.disabled = true;
+    clock.prepend(placeholder);
+    clock.value = "";
     result.append(node("p", "该时限暂不可用，请选择 5、10 或 20 分钟。", "line-note"));
   }
   const matching = Object.values(data.choices).some(track => request ? track.node.includes(request.count) : track.node.length);
@@ -156,8 +190,14 @@ function examChoices(sid, code, data, change, request) {
       for (const size of choices[purpose]) {
         if (request && (purpose !== "node" || size !== request.count)) continue;
         options.push(button(translate(title) + " · " + translate(label) + " · " + size + (studyLocale === "en" ? " questions" : " 题"),
-          () => change("prepare", {session_id: sid, node_code: code, track, purpose, size,
-            duration_minutes: Number(clock.value)}), purpose === "node"));
+          () => {
+            if (!clock.value) {
+              clock.focus();
+              throw new Error(translate("请选择作答时限"));
+            }
+            return change("prepare", {session_id: sid, node_code: code, track, purpose, size,
+              duration_minutes: Number(clock.value)});
+          }, purpose === "node"));
       }
     }
     if (options.length) actions(result, ...options);
@@ -207,8 +247,8 @@ function activeExam(sid, code, data, change, abort) {
   let saved = p.items.map(({id, answer}) => ({id, answer}));
   let lastServerTime = 0;
   let sampledAt = 0;
-  let sampledWallClock = 0;
   let expired = false;
+  let reviewRequired = false;
   let finalizing = false;
   let dirtyTimer;
   let queue = Promise.resolve();
@@ -219,13 +259,34 @@ function activeExam(sid, code, data, change, abort) {
     left.length === right.length && left.every((answer, i) => answer.id === right[i].id && answer.answer === right[i].answer);
   const draftKey = state.sessionKey && state.sessionKey + ":exam-draft:" + p.id;
   const previousDraft = draftCache.read(draftKey);
-  const restoreDraft = previousDraft && (p.expired || previousDraft.revision === revision) &&
-    previousDraft.answers?.length === inputs.length && previousDraft.answers.every(
-      (answer, index) => answer.id === inputs[index][0] && typeof answer.answer === "string");
-  if (restoreDraft) {
-    inputs.forEach(([, input], index) => {input.value = previousDraft.answers[index].answer;});
-    if (!sameAnswers(draft(), saved)) labelText(feedback, "已恢复本标签页的答案，尚未同步到服务器。");
-    else draftCache.write(draftKey, null);
+  const validAnswers = answers => Array.isArray(answers) && answers.length === inputs.length && answers.every(
+    (answer, index) => answer.id === inputs[index][0] && typeof answer.answer === "string");
+  // Keep the version of the server answers this local edit was based on. Without
+  // that ancestor (old cache versions), let the learner resolve any difference.
+  let draftBase = saved;
+  function writeLocalDraft() {
+    return draftCache.write(draftKey, {revision, answers: draft(), base: draftBase, reviewRequired}, {urgent: true});
+  }
+  if (validAnswers(previousDraft?.answers)) {
+    const sameRevision = previousDraft.revision === revision && !previousDraft.reviewRequired;
+    draftBase = validAnswers(previousDraft.base) ? previousDraft.base
+      : sameRevision ? saved : null;
+    reviewRequired = !sameRevision && previousDraft.answers.some((item, index) => {
+      if (item.answer === saved[index].answer) return false;
+      return !draftBase || (item.answer !== draftBase[index].answer && saved[index].answer !== draftBase[index].answer);
+    });
+    inputs.forEach(([, input], index) => {
+      const local = previousDraft.answers[index].answer;
+      input.value = draftBase && local === draftBase[index].answer ? saved[index].answer : local;
+    });
+    if (reviewRequired) labelText(feedback, "本标签页和服务器的草稿有冲突。请先核对服务器草稿。");
+    else if (!sameAnswers(draft(), saved)) {
+      draftBase = saved;
+      labelText(feedback, "已恢复本标签页的答案，尚未同步到服务器。");
+    } else {
+      draftBase = saved;
+      draftCache.write(draftKey, null);
+    }
   } else if (previousDraft) {
     draftCache.write(draftKey, null);
     labelText(feedback, "服务器已更新或时间已到。请核对显示的服务器答案。");
@@ -253,12 +314,11 @@ function activeExam(sid, code, data, change, abort) {
     if (!p.deadline) return;
     lastServerTime = Date.parse(snapshot.server_time);
     sampledAt = performance.now();
-    sampledWallClock = Date.now();
-    expired ||= snapshot.expired;
+    expired = Boolean(snapshot.expired);
   };
   const remaining = () => {
     if (!p.deadline) return Infinity;
-    const elapsed = Math.max(performance.now() - sampledAt, Date.now() - sampledWallClock);
+    const elapsed = performance.now() - sampledAt;
     return Date.parse(p.deadline) - lastServerTime - elapsed;
   };
   syncClock(p);
@@ -280,8 +340,9 @@ function activeExam(sid, code, data, change, abort) {
         translate("开始时间") + " " + formatAccountTime(p.started_at);
       const threshold = seconds <= 60 ? "剩余一分钟。" : seconds <= 300 ? "剩余五分钟。" : "";
       if (threshold && announcement.dataset.studyLabel !== threshold) labelText(announcement, threshold);
-      if (p.deadline) setTimeout(tick, 250);
+      if (!threshold && announcement.textContent) labelText(announcement, "");
     }
+    if (p.deadline) setTimeout(tick, 250);
   };
   function failed(error) {
     if (current()) feedback.textContent = "尚未确认保存 · " + error.message + "。可重试或核对服务器草稿。";
@@ -290,26 +351,29 @@ function activeExam(sid, code, data, change, abort) {
     clearTimeout(dirtyTimer);
     const operation = queue.catch(() => {}).then(async () => {
       if (!current()) return;
-      if (expired || remaining() <= 0) throw new Error("已到作答截止时间");
+      if (expired || remaining() <= 0) throw new Error(translate("已到作答截止时间"));
+      if (reviewRequired) throw new Error(translate("本标签页和服务器的草稿有冲突。请先核对服务器草稿。"));
       const answers = draft();
       if (sameAnswers(answers, saved)) return;
-      feedback.textContent = "正在保存…";
+      labelText(feedback, "正在保存…");
       const {paper} = await api("exam/save", {paper_id: p.id, revision, answers});
       if (paper.status !== "active" || !sameAnswers(answers, paper.items)) {
         throw new Error("服务器草稿已变更，请先核对");
       }
       revision = paper.revision;
       saved = answers;
+      draftBase = answers;
       if (sameAnswers(draft(), saved)) draftCache.write(draftKey, null);
+      else writeLocalDraft();
       updateReloadWarning();
       syncClock(paper);
-      feedback.textContent = sameAnswers(draft(), saved) ? "草稿已保存" : "有新修改尚未保存";
+      labelText(feedback, sameAnswers(draft(), saved) ? "草稿已保存" : "有新修改尚未保存");
     });
     queue = operation;
     return operation;
   }
   function sendOnExit() {
-    if (!current() || finalizing || expired || remaining() <= 0 || sameAnswers(draft(), saved)) return;
+    if (!current() || finalizing || expired || reviewRequired || remaining() <= 0 || sameAnswers(draft(), saved)) return;
     clearTimeout(dirtyTimer);
     const headers = {"Content-Type": "application/json", "Idempotency-Key": crypto.randomUUID()};
     if (accountMode) headers["X-CSRF-Token"] = state.account.csrf_token;
@@ -341,8 +405,8 @@ function activeExam(sid, code, data, change, abort) {
   for (const [, input] of inputs) input.addEventListener("input", () => {
     if (finalizing || expired) return;
     clearTimeout(dirtyTimer);
-    feedback.textContent = "有新修改尚未保存";
-    draftCache.write(draftKey, {revision, answers: draft()}, {urgent: true});
+    labelText(feedback, reviewRequired ? "本标签页和服务器的草稿有冲突。请先核对服务器草稿。" : "有新修改尚未保存");
+    writeLocalDraft();
     updateReloadWarning();
     // Near the deadline avoid waiting for another full debounce interval.
     dirtyTimer = setTimeout(() => flush().catch(failed), remaining() <= 1000 ? 0 : 250);
@@ -354,18 +418,22 @@ function activeExam(sid, code, data, change, abort) {
     if (paper.status !== "active") return examDesk(sid, code, {...data, paper});
     if (paper.expired) return showSubmission(paper);
     const server = paper.items.map(({id, answer}) => ({id, answer}));
-    const conflicts = local.flatMap((item, i) => item.answer !== saved[i].answer && server[i].answer !== saved[i].answer
-      && item.answer !== server[i].answer ? [i + 1] : []);
-    if (conflicts.length && !window.confirm("第 " + conflicts.join("、") +
-        " 题在两处同时修改。保留这些题的本地答案，其余自动合并？取消可继续核对现有草稿。")) return;
-    inputs.forEach(([, input], i) => { input.value = local[i].answer === saved[i].answer ? server[i].answer : local[i].answer; });
+    const base = reviewRequired ? draftBase : saved;
+    const conflicts = local.flatMap((item, i) => item.answer !== server[i].answer &&
+      (!base || (item.answer !== base[i].answer && server[i].answer !== base[i].answer)) ? [i + 1] : []);
+    if (conflicts.length && !window.confirm(translate("第 {N} 题在两处同时修改。保留这些题的本地答案，其余自动合并？取消可继续核对现有草稿。")
+      .replace("{N}", conflicts.join(", ")))) return;
+    inputs.forEach(([, input], i) => { input.value = base && local[i].answer === base[i].answer ? server[i].answer : local[i].answer; });
     revision = paper.revision;
     saved = server;
+    draftBase = server;
+    reviewRequired = false;
     if (sameAnswers(draft(), saved)) draftCache.write(draftKey, null);
-    else draftCache.write(draftKey, {revision, answers: draft()}, {urgent: true});
+    else writeLocalDraft();
     updateReloadWarning();
     syncClock(paper);
-    feedback.textContent = sameAnswers(draft(), saved) ? "草稿已与服务器同步" : "草稿已合并，尚未保存";
+    if (!expired) confirmation.hidden = true;
+    labelText(feedback, sameAnswers(draft(), saved) ? "草稿已与服务器同步" : "草稿已合并，尚未保存");
   };
   function showSubmission(paper) {
     syncClock(paper);
@@ -402,9 +470,9 @@ function activeExam(sid, code, data, change, abort) {
   }
   const finish = async submit => {
     if (finalizing) return;
-    if (!submit && !window.confirm("中止后这份试卷将关闭。继续吗？")) return;
+    if (!submit && !window.confirm(translate("中止后这份试卷将关闭。继续吗？"))) return;
     const unanswered = submit && !expired && remaining() > 0 ? draft().filter(item => !item.answer.trim()).length : 0;
-    if (unanswered && !window.confirm("还有 " + unanswered + " 道未答题。确认交卷？")) return;
+    if (unanswered && !window.confirm(translate("还有 {N} 道未答题。确认交卷？").replace("{N}", unanswered))) return;
     finalizing = true;
     lockFields();
     clearTimeout(dirtyTimer);
@@ -417,12 +485,15 @@ function activeExam(sid, code, data, change, abort) {
           await queue;
         } catch (error) {
           failed(error);
-          if (!submit) throw error;
+          // A rejected save cannot prevent an explicitly confirmed abort.
         }
       }
       if (!current()) return;
       if (!submit) {
-        await abort({id: p.id, revision, session_id: p.session_id});
+        const {paper} = await readServer();
+        if (paper.status !== "active") return examDesk(sid, code, {...data, paper});
+        await abort(paper);
+        draftCache.write(draftKey, null);
       } else if (expired || remaining() <= 0) {
         const {paper} = await readServer();
         if (paper.status !== "active") return examDesk(sid, code, {...data, paper});

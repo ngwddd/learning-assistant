@@ -876,7 +876,7 @@ async function restoreWorkspace() {
   tabStorage.removeItem(await workspaceKey("material-intake"));
   const assessment = await api("exam/state", {});
   renderExamResume(assessment);
-  if (["prepared", "active"].includes(assessment.paper?.status)) {
+  if (assessment.paper?.status === "active") {
     state.session = assessment.paper.session_id;
     tabStorage.setItem(state.sessionKey, state.session);
     return examDesk(state.session, assessment.paper.node_code, assessment);

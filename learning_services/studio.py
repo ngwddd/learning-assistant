@@ -90,7 +90,7 @@ def exam(store, route, args):
         if args.get("node_code") and args.get("session_id"):
             _, node, _ = _method_target(store, args["session_id"], args["node_code"])
             node_tracks = exam_bank.eligible_tracks(node)
-        p = records.paper(db, args["paper_id"]) if args.get("paper_id") else records.latest(db, args.get("session_id"))
+        p = records.paper(db, args["paper_id"]) if args.get("paper_id") else records.latest(db, args.get("session_id"), args.get("node_code"))
         if p:
             if p["status"] == "scored":
                 records.guard(db, False)
@@ -126,6 +126,8 @@ def exam(store, route, args):
         ids = {i["id"] for i in p["items"]}
         if "revision" in args and args["revision"] != p["revision"]:
             raise ToolError("E_CONFLICT", "试卷已更新，请重新打开最新草稿")
+        if route == "exam/start" and p["status"] == "active":
+            return {"paper": project(p), "tracks": exam_bank.TRACKS, "node_tracks": node_tracks}
         if route == "exam/start" and p["status"] == "prepared":
             active, _, _ = _method_target(store, p["session_id"], p["node_code"])
             if active["id"] != p["path_id"]:
