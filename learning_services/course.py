@@ -47,6 +47,12 @@ def _read_draft(store, ident):
 
 
 def infer_intent(question):
+    question = question.replace("’", "'").replace("‘", "'")
+    definition = re.search(r"^\s*(?:what\s+(?:is|are)|what's|how\s+does)\s+"
+                           r"(?:(?:a|an|the)\s+)?(?:flashcards?|timed\s+(?:test|exam|quiz))\b",
+                           question, re.I)
+    if definition:
+        return "answer"
     exam = re.search(r"限时.{0,10}(?:测评|测验|考试|试卷)|timed\s+(?:test|exam|quiz)", question, re.I)
     if exam and not re.search(r"^\s*(?:what is|what are|how does)\b|(?:是什么|什么意思)[？?。]?\s*$", question, re.I):
         return "exam"
@@ -56,7 +62,7 @@ def infer_intent(question):
         return "learn"
     if re.search(r"(是什么|什么意思|有什么区别|区别是什么)[？?。]?\s*$", question):
         return "answer"
-    if re.search(r"记忆卡|闪卡|帮我记|记住|背诵|背下|flashcards?|memorize", question, re.IGNORECASE):
+    if re.search(r"记忆卡|闪卡|帮我记|记住|背诵|背下|flashcards?|memorize|^\s*(?:quiz|test)\s+me\b", question, re.IGNORECASE):
         return "memory"
     if re.search(r"深入探索|循序探索|逐步探究|explore (?:how|why|the)", question, re.IGNORECASE):
         return "explore"

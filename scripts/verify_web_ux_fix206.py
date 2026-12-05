@@ -9,8 +9,16 @@ from playwright.sync_api import expect, sync_playwright
 from tests.test_accounts import AccountTests, Client, NEW_PASSWORD, OLD_PASSWORD, account_server
 
 
+def chrome_executable():
+    override = os.environ.get("STUDY_TEST_CHROME")
+    if override:
+        return override
+    system_chrome = Path("C:/Program Files/Google/Chrome/Application/chrome.exe")
+    return str(system_chrome) if system_chrome.is_file() else None
+
+
 def launch(browser_type, **options):
-    executable = os.environ.get("STUDY_TEST_CHROME")
+    executable = chrome_executable()
     return browser_type.launch(**({"executable_path": executable} if executable else {}), **options)
 
 
@@ -118,18 +126,23 @@ def check_font_scale(browser_type, origin):
         path = Path(profile, "Default", "Preferences")
         path.parent.mkdir()
         path.write_text(json.dumps({"webkit": {"webprefs": {"default_font_size": 32}}}), encoding="utf-8")
-        executable = os.environ.get("STUDY_TEST_CHROME")
+        executable = chrome_executable()
+        if not executable:
+            print("Skipping native Chrome font-preference case: set STUDY_TEST_CHROME to test a system Chrome.")
+            return
         context = browser_type.launch_persistent_context(
             profile, **({"executable_path": executable} if executable else {}),
             viewport={"width": 320, "height": 568}
         )
-        context.add_init_script("localStorage.setItem('study-locale','en')")
-        page = context.pages[0]
-        login(page, origin)
-        assert page.evaluate("getComputedStyle(document.documentElement).fontSize") == "32px"
-        expect(page.locator("#settings-menu summary")).to_have_text("Settings")
-        assert page.evaluate("document.documentElement.scrollWidth") == 320
-        context.close()
+        try:
+            context.add_init_script("localStorage.setItem('study-locale','en')")
+            page = context.pages[0]
+            login(page, origin)
+            assert page.evaluate("getComputedStyle(document.documentElement).fontSize") == "32px"
+            expect(page.locator("#settings-menu summary")).to_have_text("Settings")
+            assert page.evaluate("document.documentElement.scrollWidth") == 320
+        finally:
+            context.close()
 
 
 

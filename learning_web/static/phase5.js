@@ -5,9 +5,12 @@ $("#ability-profile").addEventListener("click", () => perform(() => abilityProfi
 
 const relationLabels = {followup: "追问", explanation: "解释", prerequisite: "先修", counterexample: "反例", application: "应用"};
 
+let knowledgeRequest = 0;
 async function knowledgeNetwork(parentId, beforeId, archived = false, query = "", scroll = 0, previous = [], parentBack) {
+  const request = ++knowledgeRequest, view = state.view;
   const data = await api("network/list", {...(parentId && {parent_id: parentId}),
     ...(beforeId && {before_id: beforeId}), include_archived: archived, ...(query && {query})});
+  if (request !== knowledgeRequest || view !== state.view) return;
   show(parentId ? "探索分支" : "知识网络");
   const search = input("搜索问题或回答", result, field => {field.value = query; field.maxLength = 200;});
   const runSearch = () => knowledgeNetwork(parentId, undefined, archived, search.value.trim(), 0, [], parentBack);
@@ -47,7 +50,12 @@ async function knowledgeDetail(id, back = () => knowledgeNetwork()) {
   }
   if (note.generation?.quiz_only) return openQuiz(id, inquiryTitle(note.question), undefined, back);
   drawInquiry(note.question, data.localized_answer || note.answer, note.id, note.generation?.followups || [],
-    {mode: note.generation?.mode || "answer", parent_id: note.parent_id}, note.generation || {});
+    {mode: note.generation?.mode || "answer", parent_id: note.parent_id, decorate: () => knowledgeLinks(data, back)},
+    {...note.generation, archived_parent: Boolean(note.archived)});
+}
+
+function knowledgeLinks(data, back) {
+  const note = data.note, id = note.id;
   const links = section("知识关联");
   if (note.parent_id) actions(links, button("来源 · " + (relationLabels[note.relation] || "追问"), () => knowledgeDetail(note.parent_id, () => knowledgeDetail(id, back))));
   if (note.memory_basis) {
@@ -83,7 +91,7 @@ async function knowledgeDetail(id, back = () => knowledgeNetwork()) {
   result.append(links);
 }
 
-async function abilityProfile(beforeId) {
+async function abilityProfile(beforeId, previous = []) {
   const data = await api("profile/abilities", beforeId ? {before_id: beforeId} : {});
   show("个人能力档案");
   actions(result, button("设置学习偏好", learningPreferences));
@@ -157,7 +165,9 @@ async function abilityProfile(beforeId) {
     result.append(group);
   }
   if (!data.courses.length) result.append(node("p", "发布学习路径后可查看分节点的能力证据。"));
-  if (data.next) actions(result, button("下一页", () => abilityProfile(data.next)));
+  if (previous.length) actions(result, button("上一页", () =>
+    abilityProfile(previous.at(-1), previous.slice(0, -1))));
+  if (data.next) actions(result, button("下一页", () => abilityProfile(data.next, [...previous, beforeId])));
 }
 
 function versionComparison(data) {

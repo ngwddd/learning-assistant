@@ -210,13 +210,22 @@ async function recent(before) {
     delete open.dataset.studyLabel;
     open.textContent = title;
     open.append(node("span", " · "), node("span", kind));
+    const at = formatAccountTime(entry.created_at);
+    const identity = [at === "—" ? "" : at, entry.question_preview !== title ? entry.question_preview : ""].filter(Boolean);
+    if (identity.length) {
+      const summary = node("span", "", "history-subtitle");
+      summary.textContent = identity.join(" · ");
+      open.append(summary);
+    }
     const removeLabel = entry.kind === "course" && entry.pending ? "删除" : "从记录隐藏";
     const remove = button(removeLabel, async () => {
       if (entry.kind === "course" && entry.pending) {
         await discardCourse({sessionId: entry.id}, await workspaceKey("course"));
         return;
       }
-      if (!confirm(translate("只从学习记录隐藏此项。课程和能力证据仍会保留。继续？"))) return;
+      const prompt = entry.kind === "course" ? "只从学习记录隐藏此项。课程和能力证据仍会保留。继续？" :
+        "只从学习记录隐藏此问答。仍可在知识网络查找。继续？";
+      if (!confirm(translate(prompt))) return;
       await api("workspace/hide", {id: entry.id, kind: entry.kind});
       if (entry.kind === "course" && tabStorage.getItem(state.sessionKey) === entry.id) {
         tabStorage.removeItem(state.sessionKey);
@@ -226,8 +235,8 @@ async function recent(before) {
       await recent();
     });
     remove.dataset.studyAria = removeLabel;
-    remove.dataset.ariaSubject = title;
-    remove.setAttribute("aria-label", translate(removeLabel) + " " + title);
+    remove.dataset.ariaSubject = [title, ...identity].join(" · ");
+    remove.setAttribute("aria-label", translate(removeLabel) + " " + remove.dataset.ariaSubject);
     row.append(open);
     if (entry.kind === "course" && !entry.pending) {
       row.append(button("查看上次反馈", () => savedFeedback(entry.id, undefined, showHistory)));
@@ -249,6 +258,7 @@ async function answer(question, context = {}, materials = []) {
   if (!question) throw new Error("请输入想了解的问题");
   const parameters = {...context};
   delete parameters.returnTo;
+  delete parameters.decorate;
   const request = {question, ...parameters, bilingual: true, with_practice: context.mode === "answer"};
   const sources = materials.filter(item => item.reference);
   if (sources.length) request.material_refs = sources.map(item => item.reference);
@@ -274,9 +284,10 @@ function drawInquiry(question, response, knowledgeId, followups = [], context = 
       " · v" + source.revision, "line-note"));
   }
   renderInquiryPoints(answerBlock);
+  let practicePanel;
   if (reading.inquiry_practice?.prompt_zh && reading.inquiry_practice?.prompt_en &&
       reading.inquiry_practice?.solution_zh && reading.inquiry_practice?.solution_en) {
-    const practice = inquiryPractice(reading.inquiry_practice);
+    const practice = practicePanel = inquiryPractice(reading.inquiry_practice, followupDraft?.practice);
     practice.append(node("p", "正式自测会判分并保存结果。", "line-note"));
     actions(practice, button("开始正式自测", () => openQuiz(knowledgeId, title, undefined, undefined,
       {omitExplanation: Boolean(next.omit_parent_answer), materials})));
@@ -288,10 +299,11 @@ function drawInquiry(question, response, knowledgeId, followups = [], context = 
   const next = {parent_id: knowledgeId, mode: isExplore ? "explore" : "answer"};
   const requiresTemporary = reading.requires_temporary_materials ?? reading.used_materials;
   const currentOriginalMaterials = materials.filter(item => !item.reference);
+  const viewState = () => ({value: follow.value, open: notes.open, practice: practicePanel?.readDraft()});
   const revisit = () => drawInquiry(question, response, knowledgeId, followups, context,
-    {...reading, omit_parent_answer: next.omit_parent_answer}, materials, {value: follow.value, open: notes.open});
+    {...reading, omit_parent_answer: next.omit_parent_answer}, materials, viewState());
   const omittedSource = reading.used_materials && !materials.length;
-  if (omittedSource || reading.omit_parent_answer) next.omit_parent_answer = true;
+  if (omittedSource || reading.omit_parent_answer || reading.archived_parent) next.omit_parent_answer = true;
   const branches = isExplore && followups.length ? section("继续探索") : null;
   const sources = node("div");
   const refreshSources = () => {
@@ -301,7 +313,9 @@ function drawInquiry(question, response, knowledgeId, followups = [], context = 
       refreshSources();
     }));
     if (branches) branches.hidden = Boolean(next.omit_parent_answer);
-    if (next.omit_parent_answer) sources.append(node("p", "追问将沿用原问题，略去上一条回答。", "line-note"));
+    if (next.omit_parent_answer) sources.append(node("p", reading.archived_parent
+      ? "此记录已归档。追问只沿用原问题；引用上一条回答前请先恢复知识记录。"
+      : "追问将沿用原问题，略去上一条回答。", "line-note"));
     if (materials.length) actions(sources, button("带上资料开始新问题", () => showHome(materials)));
     const pinned = (reading.material_versions || []).filter(source => !materials.some(item =>
       item.reference?.id === source.id && item.reference?.revision === source.revision));
@@ -312,7 +326,7 @@ function drawInquiry(question, response, knowledgeId, followups = [], context = 
         materials = [...materials, pinnedMaterial(item)];
         const allOriginalPins = reading.material_versions.every(ref => materials.some(entry => sameMaterialRef(entry.reference, ref)));
         const allOriginalTemporary = currentOriginalMaterials.length && currentOriginalMaterials.every(original => materials.includes(original));
-        if (allOriginalPins && (!requiresTemporary || allOriginalTemporary)) {
+        if (!reading.archived_parent && allOriginalPins && (!requiresTemporary || allOriginalTemporary)) {
           delete next.omit_parent_answer;
         }
         refreshSources();
@@ -331,16 +345,19 @@ function drawInquiry(question, response, knowledgeId, followups = [], context = 
   const draftKey = state.sessionKey && knowledgeId ? state.sessionKey + ":followup:" + knowledgeId : null;
   const savedFollowup = followupDraft || draftCache.read(draftKey);
   if (savedFollowup) {
-    notes.open = savedFollowup.open;
-    follow.value = savedFollowup.value;
+    notes.open = Boolean(savedFollowup.open);
+    follow.value = savedFollowup.value || "";
   }
   follow.addEventListener("input", () =>
     draftCache.write(draftKey, follow.value.trim() ? {value: follow.value, open: true} : null));
   actions(notes, button("提交追问", async () => {
-    if (!follow.value.trim()) return follow.focus();
-    await answer(follow.value.trim(), {...next, returnTo: revisit}, materials);
-    draftCache.write(draftKey, null);
-    follow.value = "";
+    const submitted = follow.value;
+    if (!submitted.trim()) return follow.focus();
+    await answer(submitted.trim(), {...next, returnTo: revisit}, materials);
+    if (follow.value === submitted) {
+      draftCache.write(draftKey, null);
+      follow.value = "";
+    }
   }, true));
   if (context.returnTo || context.parent_id) actions(result, button("返回上一级问题",
     context.returnTo || (() => openInquiry(context.parent_id))));
@@ -357,9 +374,10 @@ function drawInquiry(question, response, knowledgeId, followups = [], context = 
   if (!reading.used_materials && !response.includes("<<EN>>")) actions(more, button("翻译已保存的讲解", async () => {
     const localized = await api("network/translate", {id: knowledgeId});
     drawInquiry(question, localized.answer, knowledgeId, followups, context,
-      {...reading, omit_parent_answer: next.omit_parent_answer}, materials);
+      {...reading, omit_parent_answer: next.omit_parent_answer}, materials, viewState());
   }));
   result.append(notes, more);
+  context.decorate?.();
 }
 
 function focusLearningResult() {
@@ -768,6 +786,7 @@ async function restorePinnedMaterials() {
   }
 }
 
+$("#question").addEventListener("input", () => $("#question").setCustomValidity(""));
 $("#entry").addEventListener("input", saveHomeDraft);
 $("#materials").addEventListener("input", checkExcerptSize);
 $("#cache-excerpt").addEventListener("change", saveHomeDraft);
@@ -823,7 +842,13 @@ function chooseEntry(mode, content, materials) {
 $("#entry").addEventListener("submit", event => {
   event.preventDefault();
   const content = $("#question").value.trim();
-  if (!content) return;
+  if (!content) {
+    const field = $("#question");
+    field.setCustomValidity(translate("请先输入实际内容，不能只有空格。"));
+    field.reportValidity();
+    field.focus();
+    return;
+  }
   if (!checkExcerptSize()) {
     $("#material-row").open = true;
     $("#materials").focus();
@@ -835,8 +860,16 @@ $("#entry").addEventListener("submit", event => {
     return;
   }
   const materials = currentMaterials();
+  const submittedRevision = homeDraftRevision;
+  const stillCurrent = () => {
+    if (submittedRevision === homeDraftRevision) return true;
+    labelText(status, "输入已更新，请再次开始。");
+    $("#question").focus();
+    return false;
+  };
   perform(async () => {
     const mode = state.mode === "auto" ? (await api("knowledge/intent", {question: content})).mode : state.mode;
+    if (!stillCurrent()) return;
     if (mode === "ambiguous") {
       let suggestion = "answer";
       try {
@@ -844,10 +877,16 @@ $("#entry").addEventListener("submit", event => {
       } catch (error) {
         if (error.name === "AbortError") throw error;
       }
+      if (!stillCurrent()) return;
       show("选择这次学习方式");
-      result.append(node("p", "建议方式 · " + modes[suggestion][0]));
-      actions(result, ...["answer", "explore", "learn", "memory"].map(option =>
-        button(modes[option][0] + " · " + modes[option][2], () => chooseEntry(option, content, materials), option === suggestion)));
+      const recommendation = node("p");
+      recommendation.append(node("span", "建议方式"), " · ", node("span", modes[suggestion][0]));
+      result.append(recommendation);
+      actions(result, ...["answer", "explore", "learn", "memory"].map(option => {
+        const choice = button("", () => chooseEntry(option, content, materials), option === suggestion);
+        choice.append(node("span", modes[option][0]), " · ", node("span", modes[option][2]));
+        return choice;
+      }));
       focusLearningResult();
       return;
     }
