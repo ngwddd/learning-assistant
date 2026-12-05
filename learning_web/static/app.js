@@ -235,7 +235,7 @@ async function recent(before) {
       await recent();
     });
     remove.dataset.studyAria = removeLabel;
-    remove.dataset.ariaSubject = [title, ...identity].join(" · ");
+    remove.dataset.ariaSubject = [title, ...identity, entry.id.slice(0, 8)].join(" · ");
     remove.setAttribute("aria-label", translate(removeLabel) + " " + remove.dataset.ariaSubject);
     row.append(open);
     if (entry.kind === "course" && !entry.pending) {

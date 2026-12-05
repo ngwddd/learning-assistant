@@ -171,6 +171,7 @@ def check_history(page, post, root):
     names = page.locator("#recent .history-row button[data-study-aria]").evaluate_all(
         "xs=>xs.map(n=>n.getAttribute('aria-label'))")
     assert len(names) == len(set(names))
+    assert {name.rsplit(" · ", 1)[-1] for name in names} == {item["id"][:8] for item in first["history"]}
     post("workspace/hide", {"id": cursor, "kind": "inquiry"})
     assert [n["id"] for n in post("workspace/recent", {"before_id": cursor})["history"]] == [n["id"] for n in expected]
     expect(button(page, "加载更早的记录")).to_be_visible()
