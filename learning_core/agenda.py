@@ -33,7 +33,7 @@ def _course_tasks(store, cutoff, day):
                           "JOIN path p ON p.session_id=s.id AND p.status='active'"):
         if not any(item["code"] == row["node_code"] for item in loads(row["spec"]).get("nodes", [])):
             continue
-        if row["paused_until"] and row["paused_until"] >= day:
+        if row["paused_until"] and row["paused_until"] > day:
             continue
         try:
             due_at = retention.parse_time(row["due_at"])
@@ -132,7 +132,7 @@ def today(store, offset, zone=None):
             "new_memory_introduced": usage["introduced"], "new_memory_budget_scope": "recommendation",
             "spent_minutes": spent, "estimated_recall_minutes": (recorded_recall[1] or 0) * memory_minutes,
             "measured_recall_seconds": recorded_recall[0], "load_minutes": sum(item["minutes"] for item in ready),
-            "memory_due_within_7_days": len(retention.due(db, current + timedelta(days=7)))}
+            "memory_due_within_7_days": len(retention.due(db, current, forecast_until=current + timedelta(days=7)))}
 
 
 def change(db, args):

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import learning_clock
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from answer_verification import assurance, check_answer, validate_key
 from problem_identity import check_problem_context
 from errors import ToolError
@@ -63,6 +63,12 @@ class PracticeRecords:
         same = sum(1 for row in pending if row["node_code"] == node_code)
         if same >= PENDING_PER_NODE:
             raise ValueError("考点 %s 已经有 %d 道待做，先做一批再加" % (node_code, same))
+        if due_at:
+            try:
+                deadline = learning_clock.parse_iso(due_at)
+                due_at = deadline.isoformat(timespec="seconds")
+            except (ValueError, TypeError, OverflowError):
+                raise ToolError("E_SCHEMA", "复习到期时间应为有效的 ISO 日期时间") from None
         hints = list(hints or [])
         h = [*hints[:2], "\n".join(hints[2:])] if len(hints) >= 3 else hints + [""] * (3 - len(hints))
         tid = nid("k")
@@ -104,13 +110,20 @@ class PracticeRecords:
         """优先安排带内到期复习，再安排新题，累计工时不超过预算。"""
         per_task = max(2.0, float(per_task))
         quota = int(minutes // per_task)
-        current = now()
+        current = learning_clock.current().astimezone(timezone.utc)
         rows = self.main.execute(
-            "SELECT * FROM task WHERE session_id=? AND state='pending' AND due_at<=?"
-            " ORDER BY (kind='review') DESC, due_at, rowid",
-            (sid, current),
-        ).fetchall()
-        candidates = [dict(row) for row in rows]
+            "SELECT * FROM task WHERE session_id=? AND state='pending' ORDER BY rowid", (sid,))
+        ready = []
+        for row in rows:
+            try:
+                # Clock-only legacy values use the workstation's local timezone.
+                deadline = learning_clock.parse_iso(row["due_at"]).astimezone(timezone.utc)
+            except (ValueError, TypeError, OverflowError):
+                continue
+            if deadline <= current:
+                ready.append((row["kind"] != "review", deadline, dict(row)))
+        ready.sort(key=lambda entry: entry[:2])
+        candidates = [row for _, _, row in ready]
         if practice_nodes is not None:
             candidates = [task for task in candidates
                           if task["node_code"] in (review_nodes if task["kind"] == "review" else practice_nodes)]

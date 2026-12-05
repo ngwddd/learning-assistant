@@ -2,7 +2,7 @@
 
 from datetime import date, timedelta
 
-from storage.common import transaction
+from storage.common import content_digest, transaction
 from errors import ToolError
 import learning_clock
 from lessons import lesson_inventory, lesson_view
@@ -11,17 +11,32 @@ from lessons import lesson_inventory, lesson_view
 REVIEW_GAPS = (1, 2, 4)
 
 
+def definition_digest(card):
+    return content_digest([card["oneline"].strip(), card.get("contrast", "").strip()])
+
+
 def due_term_reviews(st, active, lessons, today):
     if not active:
         return []
     completed, history = {}, {}
-    for kind, body, day in st.lesson_events(active["session_id"], active["id"]):
+    versions = dict(active["spec"].get("lessons", {}))
+    for kind, body, day in st.lesson_events(active["session_id"], active["id"], include_edits=True):
         code = body["node_code"]
         if kind == "lesson_completed":
             completed.setdefault(code, date.fromisoformat(day[:10]))
+        elif kind == "lesson":
+            versions[code] = body["lesson"]
         else:
+            # Older receipts did not pin definitions. Infer them from the lesson
+            # in effect at that point, rather than applying them to later edits.
+            definitions = body.get("definitions", {})
+            if "definitions" not in body:
+                historical = lesson_view(active["spec"], code, versions.get(code))
+                definitions = {card["term"]: definition_digest(card)
+                               for card in (historical or {}).get("cards", [])}
             for term in body["terms"]:
-                history.setdefault((code, term), []).append(date.fromisoformat(body["date"]))
+                if term in definitions:
+                    history.setdefault((code, term, definitions[term]), []).append(date.fromisoformat(body["date"]))
 
     due = []
     for code, read_day in completed.items():
@@ -30,7 +45,7 @@ def due_term_reviews(st, active, lessons, today):
             continue
         cards = []
         for card in lesson.get("cards", []):
-            dates = history.get((code, card["term"]), [])
+            dates = history.get((code, card["term"], definition_digest(card)), [])
             if len(dates) >= len(REVIEW_GAPS):
                 continue
             due_day = (dates[-1] if dates else read_day) + timedelta(days=REVIEW_GAPS[len(dates)])
@@ -54,7 +69,8 @@ def confirm_term_reviews(st, active, code, requested):
         wanted = set(requested)
         terms = [card["term"] for card in cards if card["term"] in wanted]
         if terms:
-            st.record_term_reviews(sid, path_id, code, terms, today.isoformat())
+            definitions = {card["term"]: definition_digest(card) for card in cards if card["term"] in wanted}
+            st.record_term_reviews(sid, path_id, code, terms, today.isoformat(), definitions=definitions)
         reviewed = set(terms)
         return {"reviewed_terms": terms, "terms_not_due": [term for term in dict.fromkeys(requested)
                                                             if term not in reviewed]}

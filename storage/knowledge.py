@@ -82,15 +82,19 @@ def list_notes(db, args):
         "ORDER BY rowid DESC LIMIT ?", (*params, count+1))]
     return {"nodes": rows[:count], "next": rows[count-1]["id"] if len(rows) > count else None}
 
-def detail(db, ident):
+def detail(db, ident, *, memory_before_id=None):
     entry = get(db, ident)
     courses = [dict(row) for row in db.execute(
         "SELECT s.id,s.title,s.stage FROM knowledge_course c JOIN session s ON s.id=c.session_id "
         "WHERE c.note_id=? ORDER BY c.rowid DESC", (ident,))]
+    clause = "(json_extract(i.source,'$.knowledge_id')=? OR i.id=?)"
+    params = (ident, entry["memory_id"])
+    if memory_before_id:
+        clause += " AND i.rowid<(SELECT rowid FROM memory_item WHERE id=?)"
+        params += (memory_before_id,)
     memory = [dict(row) for row in db.execute(
         "SELECT i.id,i.batch,i.state,i.revision,c.front FROM memory_item i JOIN memory_content c ON i.id=c.item_id "
-        "AND i.revision=c.revision WHERE json_extract(i.source,'$.knowledge_id')=? OR i.id=? "
-        "ORDER BY i.rowid DESC LIMIT 25", (ident, entry["memory_id"]))]
+        f"AND i.revision=c.revision WHERE {clause} ORDER BY i.rowid DESC LIMIT 26", params)]
     basis = _load(entry.pop("memory_basis"), None)
     generation = _load(entry.pop("generation"), None)
     if generation is not None:
@@ -101,7 +105,8 @@ def detail(db, ident):
         current = db.execute("SELECT revision FROM memory_item WHERE id=?", (entry["memory_id"],)).fetchone()
         basis["current"] = bool(current and current[0] == basis["revision"])
     return {"note": {**entry, "source_status": "unverified_model", "memory_basis": basis,
-                     "generation": generation}, "courses": courses, "memory": memory}
+                     "generation": generation}, "courses": courses, "memory": memory[:25],
+            "memory_next": memory[24]["id"] if len(memory) > 25 else None}
 
 def preferences(db):
     row = db.execute("SELECT style,minutes,updated_at FROM learner_preference WHERE id=1").fetchone()

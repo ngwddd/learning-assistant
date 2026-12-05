@@ -52,7 +52,7 @@ ROUTES = {
     "learning/diagnostics": ({"session_id": ID, "node_code": ID}, ["session_id"]),
     "network/list": ({"parent_id": ID, "before_id": ID, "include_archived": FLAG, "limit": LIMIT,
                       "query": {"type": "string", "maxLength": 200}}, []),
-    "network/detail": ({"id": ID}, ["id"]),
+    "network/detail": ({"id": ID, "memory_before_id": ID}, ["id"]),
     "network/archive": ({"id": ID, "archive": FLAG}, ["id", "archive"]),
     "network/course": ({"id": ID, "session_id": ID, "goal": {"type": "string", "maxLength": 3000, "pattern": r"\S"}}, ["id"]),
     "profile/abilities": ({"limit": LIMIT, "before_id": ID}, []),

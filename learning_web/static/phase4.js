@@ -61,12 +61,12 @@ function cardLines(text, defaultKind = "front_back") {
   });
 }
 
-async function memoryDesk(seed = "", anchor = {}, batch) {
+async function memoryDesk(seed = "", anchor = {}, batch, focusId) {
   let current = batch;
   const items = await api("memory/items", {});
   show("记忆工作台");
   const panel = section("导入记忆项");
-  const title = input("记忆主题", panel, field => {field.value = seed ? seed.split("\n")[0].slice(0, 80) : "主动回忆";});
+  const title = input("记忆主题", panel, field => {field.value = anchor.title || (seed ? "资料记忆卡" : "主动回忆");});
   const material = input("粘贴资料或卡片", panel, field => {field.value = seed; field.rows = 6;}, "textarea");
   const count = input("候选数量", panel, field => {field.type = "number"; field.min = "1"; field.max = "50"; field.value = "20";});
   const confirmation = input("待确认的卡片", panel, field => {field.rows = 5;
@@ -85,13 +85,19 @@ async function memoryDesk(seed = "", anchor = {}, batch) {
     : () => {};
   panel.append(node("p", "录入草稿随当前标签页的隐私设置保留。", "line-note"));
   const candidates = node("section");
+  let extractedFrom = null;
+  material.addEventListener("input", () => candidates.replaceChildren());
   panel.append(candidates);
   actions(panel, button("从资料提取候选卡", async () => {
-    const reply = await api("memory/extract", {material: material.value.trim(), count: Number(count.value)});
+    const sourceText = material.value.trim();
+    const reply = await api("memory/extract", {material: sourceText, count: Number(count.value)});
+    if (material.value.trim() !== sourceText) return;
     const lines = reply.cards.map(card => [card.front, card.back, card.kind, card.tag, card.hint]
       .map(value => value.replace(/\s+/g, " ")).join("\t")).join("\n");
     candidates.replaceChildren(node("h3", "候选记忆卡"), inquiryText(lines));
     const apply = append => {
+      if (material.value.trim() !== sourceText) return;
+      extractedFrom = sourceText;
       confirmation.value = append ? [confirmation.value, lines].filter(Boolean).join("\n") : lines;
       confirmation.dispatchEvent(new Event("input", {bubbles: true}));
       candidates.replaceChildren();
@@ -111,13 +117,16 @@ async function memoryDesk(seed = "", anchor = {}, batch) {
       importError.scrollIntoView({block: "nearest"});
       return;
     }
+    if (confirmation.value && extractedFrom !== null && material.value.trim() !== extractedFrom &&
+        !confirm(translate("资料已变更，仍要导入从上一份资料提取的卡片吗？"))) return;
     const preview = await api("memory/preview_import", {cards});
     if (preview.duplicates.length) {
       const links = preview.duplicates.map(({line, same_as}) => line + " → " + same_as).join(", ");
       if (!confirm(translate("重复卡只导入一次，是否继续？") + " · " + preview.effective + " / " + cards.length +
           "\n" + translate("等值卡片序号") + " · " + links)) return;
     }
-    const pack = await api("memory/import", {...anchor, material_label: title.value.trim(), title: title.value.trim(), cards});
+    const {title: _sourceTitle, ...sourceIds} = anchor;
+    const pack = await api("memory/import", {...sourceIds, material_label: title.value.trim(), title: title.value.trim(), cards});
     clearImport();
     await memoryDesk("", {}, pack.batch);
     labelText(status, translate("有效记忆卡") + " · " + pack.imported + "/" + cards.length);
@@ -146,9 +155,15 @@ async function memoryDesk(seed = "", anchor = {}, batch) {
     start("reinforce", "补练辅助及证据不足项"), start("test", "乱序测试"), start("long", "复习到期项"), button("查看回忆结果", () => memoryResults(current)));
   result.append(recall);
   const list = section("管理记忆项");
+  let focusedSummary;
   for (const card of items.items) {
     const entry = node("details");
-    entry.append(node("summary", card.front + (card.tag ? " · " + card.tag : "")));
+    const summary = node("summary", card.front + (card.tag ? " · " + card.tag : ""));
+    entry.append(summary);
+    if (card.id === focusId) {
+      entry.open = true;
+      focusedSummary = summary;
+    }
     if (card.state === "archived") {
       entry.querySelector("summary").append(" · " + translate("已归档"));
       if (!card.merged_into) actions(entry, button("恢复记忆卡", async () => {
@@ -176,7 +191,11 @@ async function memoryDesk(seed = "", anchor = {}, batch) {
       await memoryDesk("", {}, current);
     }));
     if (card.state === "active") actions(entry, cardAction("pause", "暂停"));
-    if (card.state === "paused") actions(entry, cardAction("resume", "恢复"));
+    if (card.state === "paused") actions(entry, button("恢复", async () => {
+      await api("memory/change", {id: card.id, action: "resume",
+        ...(until.value && {until: accountWallTime(until.value, "23:59:59", 0, true).toISOString()})});
+      await memoryDesk("", {}, current);
+    }));
     const front = input("新问题", entry, field => {field.rows = 3; field.value = card.front;}, "textarea");
     const back = input("新答案（留空保留旧答案）", entry);
     const kind = selection("记忆类型", entry, [["front_back", "常规"], ["strict", "严格匹配"], ["cloze", "填空"],
@@ -215,13 +234,17 @@ async function memoryDesk(seed = "", anchor = {}, batch) {
     }));
     entry.append(merge);
     actions(entry, button("另存内容修订", async () => {
-      await api("memory/change", {id: card.id, action: "edit", front: front.value, ...(back.value.trim() && {back: back.value}),
-        kind: kind.value, tag: card.tag});
+      await api("memory/change", {id: card.id, action: "edit", base_revision: card.revision, front: front.value,
+        ...(back.value.trim() && {back: back.value}), kind: kind.value});
       await memoryDesk("", {}, current);
     }), cardAction("archive", "归档"));
     list.append(entry);
   }
   result.append(list);
+  if (focusedSummary) {
+    focusedSummary.focus({preventScroll: true});
+    focusedSummary.scrollIntoView({block: "center"});
+  }
 }
 
 async function memoryResults(batch, round) {
@@ -326,9 +349,9 @@ function savedRound() {
 function persistRound(round) {
   const key = recallStorageKey();
   if (!key) return;
-  const {id, queue, mode, batch, total, results, answer, eventIds} = round;
-  tabStorage.setItem(key, JSON.stringify({id, mode, batch, total, results, eventIds, expires: Date.now() + draftLifetime,
-    queue: queue.map(card => ({id: card.key || card.id, direction: card.direction}))}));
+  const {id, queue, mode, batch, total, results, answer, eventIds, openEvent} = round;
+  tabStorage.setItem(key, JSON.stringify({id, mode, batch, total, results, eventIds, openEvent, expires: Date.now() + draftLifetime,
+    queue: queue.map(card => ({id: card.key || card.id, direction: card.direction, revision: card.revision}))}));
   draftCache.write(key + ":answer", answer || null);
 }
 function resumeRecall() {
@@ -337,7 +360,8 @@ function resumeRecall() {
 }
 async function recallCard(queue, mode, batch, saved) {
   const round = saved || {id: crypto.randomUUID(), queue, mode, batch, total: queue.length, results: [], answer: ""};
-  const finish = () => {
+  const finish = async () => {
+    if (round.openEvent) await api("memory/recall", {event_id: round.openEvent, action: "abandon"});
     const key = recallStorageKey();
     if (key) {
       tabStorage.removeItem(key);
@@ -355,6 +379,7 @@ async function recallCard(queue, mode, batch, saved) {
     round.queue = remaining;
     round.results.push("unavailable");
     round.answer = "";
+    round.openEvent = undefined;
     persistRound(round);
     show("该记忆项已不可回忆");
     result.append(node("p", "已跳过此项，先前成绩保留。", "line-note"));
@@ -363,19 +388,24 @@ async function recallCard(queue, mode, batch, saved) {
   };
   let started;
   try {
-    started = await api("memory/start", {id: card.key || card.id, direction: card.direction,
-      mode, timezone_offset: offset()}, undefined, key + "-start");
+    started = round.openEvent
+      ? await api("memory/current_recall", {event_id: round.openEvent})
+      : await api("memory/start", {id: card.key || card.id, direction: card.direction, revision: card.revision,
+        mode, timezone_offset: offset()}, undefined, key + "-start");
   } catch (error) {
     if (error.code === "E_RECALL_UNAVAILABLE") return skipUnavailable();
     throw error;
   }
   if (started.status === "pending_review") return skipUnavailable();
+  round.openEvent = started.event_id;
+  persistRound(round);
   show(translate("主动回忆") + " " + (round.total - remaining.length) + " / " + round.total);
   if (started.card_label) result.append(node("p", started.card_label, "line-note"));
   result.append(node("p", started.prompt));
   const answer = input("你的答案", result, field => {field.rows = 3; field.value = round.answer;}, "textarea");
   answer.addEventListener("input", () => { round.answer = answer.value; persistRound(round); });
-  const feedback = node("p", "", "line-note");
+  const help = {hint: "这次回忆已使用提示。", reveal: "这次回忆已查看答案。"};
+  const feedback = node("p", help[started.assistance] || "", "line-note");
   result.append(feedback);
   const event = {event_id: started.event_id};
   const next = () => recallCard(round.queue, mode, batch, round);
@@ -400,6 +430,7 @@ async function recallCard(queue, mode, batch, saved) {
     (round.eventIds ||= [])[round.results.length - 1] = event.event_id;
     round.queue = remaining;
     round.answer = "";
+    round.openEvent = undefined;
     persistRound(round);
     answer.readOnly = true;
     feedback.textContent = translate(data.recent_answer_exposure && data.verdict === "assisted" ? "近期已查看答案，本次不计独立回忆" : explanation[data.verdict]) + (data.answer ? " · " + translate("参考答案") + " " + data.answer : "");
@@ -412,11 +443,21 @@ async function recallCard(queue, mode, batch, saved) {
   const toolbar = node("div");
   result.append(toolbar);
   actions(toolbar, button("提交回忆", () => submit("submit"), true), button("显示提示", async () => {
-    const data = await api("memory/recall", {...event, action: "hint"});
-    feedback.textContent = data.hint || "此项暂未设置提示。";
+    try {
+      const data = await api("memory/recall", {...event, action: "hint"});
+      feedback.textContent = data.hint ? translate(help.hint) + " " + data.hint : translate("此项暂未设置提示。");
+    } catch (error) {
+      if (error.code !== "E_RECALL_UNAVAILABLE") throw error;
+      return skipUnavailable();
+    }
   }), button("显示答案", async () => {
-    const data = await api("memory/recall", {...event, action: "reveal"});
-    feedback.textContent = data.answer;
+    try {
+      const data = await api("memory/recall", {...event, action: "reveal"});
+      feedback.textContent = translate(help.reveal) + " " + data.answer;
+    } catch (error) {
+      if (error.code !== "E_RECALL_UNAVAILABLE") throw error;
+      return skipUnavailable();
+    }
   }), button("跳过", () => submit("skip")), button("结束本轮", finish));
 }
 
@@ -652,7 +693,9 @@ async function todayDesk() {
     const panel = section(label);
     for (const item of tasks) {
       const row = node("div", "", "line-note");
-      row.append(node("p", item.title + " · " + item.minutes + " 分钟"));
+      const subject = item.kind === "memory" ? item.title + " · " + item.key.slice(-6) +
+        " · " + translate(item.direction === "reverse" ? "反向回忆" : "正向回忆") : item.title;
+      row.append(node("p", subject + " · " + item.minutes + " 分钟"));
       const disposition = (action, options = {}) => api("agenda/change", {task: item.id, action, ...zone(), ...options});
       if (item.disposition) {
         actions(row, button("恢复", async () => {await disposition("resume"); await todayDesk();}));
@@ -660,8 +703,8 @@ async function todayDesk() {
         const start = button("开始", () => item.kind === "memory" ? recallCard([item], "long", item.batch) :
           item.kind === "practice" ? practiceDesk({}, item.key) : openCourse(item.session_id, item.node_code), true);
         start.dataset.studyAria = "开始";
-        start.dataset.ariaSubject = item.title;
-        start.setAttribute("aria-label", translate("开始") + " " + item.title);
+        start.dataset.ariaSubject = subject;
+        start.setAttribute("aria-label", translate("开始") + " " + subject);
         actions(row, start);
         const extra = node("details");
         extra.append(node("summary", "更多操作"));

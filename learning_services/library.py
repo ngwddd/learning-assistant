@@ -44,7 +44,7 @@ def execute(store, route, args):
     if route == "network/list":
         return knowledge.list_notes(store.main, args)
     if route == "network/detail":
-        result = knowledge.detail(store.main, args["id"])
+        result = knowledge.detail(store.main, args["id"], memory_before_id=args.get("memory_before_id"))
         note = result["note"]
         note["answer"] = apply_inquiry_erratum(note["question"], note["answer"], note.get("generation")) or note["answer"]
         return result
