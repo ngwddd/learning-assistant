@@ -205,12 +205,14 @@ class LearningProgress:
         if not launch:
             return {}
         observed, identities, disputed, profession_attempts = {}, {}, {}, {}
-        latest, explanation, helped = {}, {}, set()
+        latest, explanation, helped, delayed_failures = {}, {}, set(), {}
         objectives = {node["code"]: objective_digest(node) for node in spec["nodes"]}
         objective_history = self.st.path_objective_history(sid)
         contacts = self.st.mastery_contacts(sid)
         goal = self.st.goal_get(sid) or {}
         course_domain = profile(goal)["domain"] if goal.get("terminal") else "general"
+        domains = {node["code"]: profile({"terminal": node["name"]})["domain"] for node in spec["nodes"]}
+        domains = {code: course_domain if domain == "general" else domain for code, domain in domains.items()}
         cutoff = learning_clock.current().astimezone(timezone.utc) - timedelta(days=EVIDENCE_FRESH_DAYS)
         for attempt, grade in (self._guided_assessments(sid, launch) if evaluated is None else evaluated):
             node = attempt["node_code"]
@@ -231,7 +233,21 @@ class LearningProgress:
             latest[node] = (attempt, grade)
             if attempt.get("task_kind") == "explain":
                 explanation[node] = (attempt, grade)
+                if grade != "ok":
+                    # Concept explanation is its own dimension; it does not
+                    # invalidate separately verified application work.
+                    continue
             if grade != "ok":
+                if grade == "fail" and attempt.get("task_queue_kind") == "review" and attempt.get("task_practice_role") != "transfer":
+                    kinds = APPLICATION_TASKS[domains[node]]
+                    application = [item for item in observed.get(node, []) if item.get("task_kind") in kinds]
+                    if application_basis(application)[0] and attempt.get("task_kind") in kinds:
+                        instant = learning_clock.parse_iso(attempt["created_at"]).astimezone(timezone.utc)
+                        recent = [learning_clock.parse_iso(item["created_at"]).astimezone(timezone.utc) for item in application]
+                        recent.extend(contact.astimezone(timezone.utc) for contact in contacts.get(node, []) if contact <= instant)
+                        interval = (instant - max(recent)).total_seconds()
+                        if interval >= 86400:
+                            delayed_failures[node] = (attempt, int(interval))
                 observed.pop(node, None)
                 identities.pop(node, None)
                 disputed.pop(node, None)
@@ -253,9 +269,7 @@ class LearningProgress:
         result = {}
         for node in spec["nodes"]:
             code = node["code"]
-            domain = profile({"terminal": node["name"]})["domain"]
-            if domain == "general":
-                domain = course_domain
+            domain = domains[code]
             successes = observed.get(code, [])
             attempts = [a for a in successes if a.get("task_kind") in APPLICATION_TASKS[domain]]
             independent, structures, families = application_basis(attempts)
@@ -264,12 +278,11 @@ class LearningProgress:
             delay_interval = None
             delay_record = transfer_record = None
             last_contact = None
-            known_contact = None
             practice_contexts = []
             node_contacts = sorted(contacts.get(code, []))
+            known_contact = node_contacts[-1] if node_contacts else None
             if attempts:
                 last_contact = datetime.fromisoformat(attempts[0]["created_at"]).astimezone(timezone.utc)
-                known_contact = node_contacts[-1] if node_contacts else None
             if independent:
                 practice_contexts.append(attempts[0]["task_problem_context"])
                 for attempt in attempts[1:]:
@@ -300,20 +313,18 @@ class LearningProgress:
                 status = "initial"
             if known_contact and last_contact:
                 last_contact = max(last_contact, known_contact)
-            # The planner's date arithmetic uses local naive time for compatibility.
-            delay = ((last_contact + timedelta(hours=24)).astimezone().replace(tzinfo=None)
-                     if last_contact else None)
+            delay = (last_contact + timedelta(hours=24)).astimezone(timezone.utc) if last_contact else None
             evidence = professional.get(code, {})
             verified_at = evidence.get("verified_at")
             professional_state = None
             if verified_at and (domain != "running" or evidence.get("method") == "training"):
-                baseline = datetime.fromisoformat(verified_at) + timedelta(days=1)
+                baseline = learning_clock.parse_iso(verified_at).astimezone(timezone.utc) + timedelta(days=1)
                 professional_contacts = sorted(contacts.get(code, []))
                 delay = min(baseline, delay) if delay else baseline
                 family = "professional_review:" + evidence["review_id"]
                 repeated, transferred, setback = None, None, None
                 for record, grade in profession_attempts.get((code, family), []):
-                    when = datetime.fromisoformat(record["created_at"])
+                    when = learning_clock.parse_iso(record["created_at"]).astimezone(timezone.utc)
                     seen = bisect_right(professional_contacts, when.astimezone(timezone.utc))
                     if seen and when.astimezone(timezone.utc) - professional_contacts[seen - 1] < timedelta(hours=24):
                         continue
@@ -360,13 +371,17 @@ class LearningProgress:
             latest_row = latest.get(code, ({}, None))[0]
             transfer_attempt = latest_row if latest_row.get("task_practice_role") == "transfer" else {}
             delayed_attempt = latest_row if latest_row.get("task_queue_kind") == "review" and not transfer_attempt else {}
+            delay_failure, fail_interval = delayed_failures.get(code, ({}, None))
+            delayed_counterevidence = bool(delay_failure and delay_failure.get("id") == latest_row.get("id"))
+            if delayed_counterevidence and delay_interval is None:
+                delay_interval = fail_interval
             application_attempt = latest_row if latest_row.get("task_kind") in APPLICATION_TASKS[domain] else {}
             vector = {
                 "R": None,
                 "U": explanation_result == "ok" if explanation_result in ("ok", "fail") else None,
                 "I": True if independent else False if failed and application_attempt else None,
                 "T": True if status == "transfer" else False if transfer_failed else None,
-                "D": True if status in ("delayed", "transfer") else False if failed and delayed_attempt else None,
+                "D": True if status in ("delayed", "transfer") else False if delayed_counterevidence else None,
             }
             basis = {"U": explanation.get(code, ({}, None))[0], "I": attempts[-1] if attempts else application_attempt,
                      "T": transfer_record or transfer_attempt, "D": delay_record or delayed_attempt}
@@ -433,14 +448,14 @@ class LearningProgress:
 
     def professional_retests(self, sid, spec, mastery=None):
         mastery = self.mastery(sid, spec) if mastery is None else mastery
-        current = learning_clock.current()
+        current = learning_clock.current().astimezone(timezone.utc)
         result = {}
         for code, item in mastery.items():
             evidence = item["professional_evidence"]
             if not evidence or evidence["transfer_attempt_id"] and item["status"] == "transfer":
                 continue
             transfer = bool(evidence["retest_attempt_id"] and item["evidence_vector"]["D"] is True)
-            due = current if transfer else datetime.fromisoformat(evidence["retest_at"])
+            due = current if transfer else learning_clock.parse_iso(evidence["retest_at"]).astimezone(timezone.utc)
             result[code] = {"available": due <= current, "available_at": due.isoformat(timespec="seconds"),
                             "current": item["status"], "required": "transfer" if transfer else "delayed",
                             "practice_role": "transfer" if transfer else "practice",
@@ -452,7 +467,7 @@ class LearningProgress:
         if not ((self.st.goal_get(sid) or {}).get("constraints") or {}).get("required_mastery"):
             return {}
         mastery = self.mastery(sid, spec) if mastery is None else mastery
-        now = learning_clock.current()
+        now = learning_clock.current().astimezone(timezone.utc)
         items = {}
         for code, gap in self.mastery_gaps(sid, spec, mastery).items():
             current = mastery[code]

@@ -252,7 +252,7 @@ function courseExample(course, allowPractice = true) {
   }, true)] : []), button("回看基础", () => courseBasics(course)));
 }
 
-async function coursePractice(course, retry, {retryPaused = false} = {}) {
+async function coursePractice(course, retry, {retryPaused = false, selectedTaskId} = {}) {
   const {sid, data, code, review} = course;
   const day = await api("learning/day", {session_id: sid});
   if (day.paused_until || (day.remaining_daily_minutes ?? day.remaining_weekly_minutes) === 0) {
@@ -274,14 +274,22 @@ async function coursePractice(course, retry, {retryPaused = false} = {}) {
   let task;
   if (review) {
     const current = await api("learning/review_tasks", courseScope(course));
-    task = current.tasks[0];
+    task = selectedTaskId ? current.tasks.find(item => item.id === selectedTaskId) : current.tasks[0];
   } else {
-    task = day.tasks.find(item => item.node_code === code);
+    task = day.tasks.find(item => item.node_code === code && (!selectedTaskId || item.id === selectedTaskId));
   }
-  if (task) return courseExercise(course, task);
+  if (task && !retry) return courseExercise(course, task);
   courseFrame(course, course.unit.name, review ? "复测" : "练习");
-  if (day.warnings?.length && !day.next_task) {
-    result.append(node("p", day.warnings[0], "lesson-copy"));
+  if (selectedTaskId) {
+    result.append(node("p", "已生成新的补练题，但暂不在当前学习安排中。请从今日学习继续。", "lesson-copy"));
+    actions(result, button("今日学习", () => todayDesk()), button("返回课程与讲解", () => openCourse(sid)));
+    return;
+  }
+  const waiting = day && (day.remaining_daily_minutes === 0 || day.warnings?.length && !day.next_task);
+  if (waiting) {
+    result.append(node("p", day.warnings?.[0] || "今天的学习时间已用完。下次可以从这里继续。", "lesson-copy"));
+    actions(result, button("回看例子", () => readCourseExample(course)));
+    return;
   }
   const failure = node("p", "", "practice-hint");
   failure.hidden = !retryPaused;
@@ -290,8 +298,9 @@ async function coursePractice(course, retry, {retryPaused = false} = {}) {
   result.append(failure);
   const generate = async () => {
     failure.hidden = true;
+    let response;
     try {
-      await api("learning/next_exercise", {...courseScope(course), review, ...(retry && {retry_task_id: retry})});
+      response = await api("learning/next_exercise", {...courseScope(course), review, ...(retry && {retry_task_id: retry})});
     } catch (error) {
       if (!["E_MODEL_OUTPUT", "E_SCHEMA", "E_EXERCISE_ALIGNMENT", "E_EXERCISE_DURATION"].includes(error.code)) throw error;
       failure.hidden = false;
@@ -300,7 +309,7 @@ async function coursePractice(course, retry, {retryPaused = false} = {}) {
       labelText(control, "重试生成");
       return;
     }
-    await coursePractice(course);
+    await coursePractice(course, undefined, retry ? {selectedTaskId: response.task_id} : {});
   };
   const control = button(retry ? "重试生成" : "开始练习", generate, true);
   control.hidden = !!retry && !retryPaused;

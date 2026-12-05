@@ -26,16 +26,26 @@ class AssessmentRecords:
             "SELECT prompt FROM task WHERE session_id=? AND node_code=? AND rowid<?",
             (sid, code, sequence))]
 
-    def activity_pending(self, sid, code, watermark):
-        return [dict(row) for row in self.main.execute(
-            "SELECT id,prompt FROM task WHERE session_id=? AND node_code=? AND rowid>? AND state='pending' "
-            "ORDER BY rowid", (sid, code, watermark))]
+    def activity_task_ids(self, sid, code):
+        return [row[0] for row in self.main.execute(
+            "SELECT id FROM task WHERE session_id=? AND node_code=? ORDER BY rowid", (sid, code))]
 
-    def activity_attempts(self, sid, code, watermark):
-        return [dict(row) for row in self.main.execute(
+    def activity_pending(self, sid, code, watermark, prior_task_ids=None):
+        previous = set(prior_task_ids or ())
+        rows = self.main.execute(
+            "SELECT id,prompt FROM task WHERE session_id=? AND node_code=? AND state='pending' "
+            "AND (? OR rowid>?) ORDER BY rowid",
+            (sid, code, prior_task_ids is not None, watermark))
+        return [dict(row) for row in rows if row["id"] not in previous]
+
+    def activity_attempts(self, sid, code, watermark, prior_task_ids=None):
+        previous = set(prior_task_ids or ())
+        rows = self.main.execute(
             "SELECT a.*,t.prompt,t.rowid AS task_seq FROM attempt a JOIN task t ON t.id=a.task_id "
-            "WHERE a.session_id=? AND t.session_id=? AND t.node_code=? AND t.rowid>? ORDER BY a.rowid",
-            (sid, sid, code, watermark))]
+            "WHERE a.session_id=? AND t.session_id=? AND t.node_code=? "
+            "AND (? OR t.rowid>?) ORDER BY a.rowid",
+            (sid, sid, code, prior_task_ids is not None, watermark))
+        return [dict(row) for row in rows if row["task_id"] not in previous]
 
     def method_events(self, sid, node_code):
         return self.main.execute(

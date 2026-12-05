@@ -82,7 +82,7 @@ def advance(store, sid, code, path, lesson, request, *, diagnosis=None, guidance
                  "path_version": path["version"], "node_code": code, "content_digest": digest,
                  "kind": "diagnostic", "assistance": 0, "error": None, "attempt_id": None, "failures": 0}
     if state["kind"] == "review_pending":
-        matched = next((a for a in store.activity_attempts(sid, code, state["watermark"])
+        matched = next((a for a in store.activity_attempts(sid, code, state["watermark"], state.get("prior_task_ids"))
                         if a["id"] == state["attempt_id"]), None)
         if not matched or matched["result"] != "ok" or not verified_attempt(matched):
             state.update(kind="remediation", error="insufficient_evidence")
@@ -90,7 +90,7 @@ def advance(store, sid, code, path, lesson, request, *, diagnosis=None, guidance
     if action == "view":
         result = _public(state, lesson, node)
         if state["kind"] == "independent_test":
-            result["tasks"] = store.activity_pending(sid, code, state["watermark"])
+            result["tasks"] = store.activity_pending(sid, code, state["watermark"], state.get("prior_task_ids"))
         return result
     if request.get("revision") != state["revision"] or action not in _public(state, lesson, node)["allowed_actions"]:
         raise ToolError("E_CONFLICT", "活动或路径已变化，请重新读取当前步骤")
@@ -101,7 +101,7 @@ def advance(store, sid, code, path, lesson, request, *, diagnosis=None, guidance
     if action == "recall" and not has_answer(request.get("answer")):
         raise ToolError("E_SCHEMA", "请先写下回忆内容")
     if action == "check":
-        attempts = store.activity_attempts(sid, code, state["watermark"])
+        attempts = store.activity_attempts(sid, code, state["watermark"], state.get("prior_task_ids"))
         if not attempts or not verified_attempt(attempts[-1]):
             raise ToolError("E_CONFLICT", "需要当前活动开始后新出的题目及已复核的作答")
         attempt = attempts[-1]
@@ -119,7 +119,10 @@ def advance(store, sid, code, path, lesson, request, *, diagnosis=None, guidance
     elif action in ("try", "skip") or action == "recall" and state["kind"] == "guided_question":
         state.pop("diagnosis", None)
         state.pop("guided_rounds", None)
-        state.update(kind="independent_test", assistance=0, watermark=store.task_watermark(sid))
+        # SQLite may reuse a deleted task's rowid. Preserve the identity of
+        # tasks that already existed instead of relying on the counter alone.
+        state.update(kind="independent_test", assistance=0, watermark=store.task_watermark(sid),
+                     prior_task_ids=store.activity_task_ids(sid, code))
     elif action == "teach":
         state.update(kind="worked_example" if state["failures"] >= 2 else "text_lesson", assistance=0)
     elif action == "recall":
