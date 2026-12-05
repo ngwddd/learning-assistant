@@ -2,6 +2,22 @@
 
 let studyLocale = deviceStorage.getItem("study-locale") === "en" ? "en" : "zh";
 const labelsEN = {
+  "缩短课程目标":"Shorten your course goal",
+  "这条提问可以继续阅读，但课程目标最多 3000 字符。请保留要学习的内容，删去不需要的背景。":"You can still read the original answer. Course goals are limited to 3,000 characters. Keep what you want to learn and remove unnecessary background.",
+  "课程目标":"Course goal","以修改后的目标生成课程":"Generate from this revised goal","返回原讲解":"Return to the original explanation",
+  "查看上次阶段检查":"Review the last stage check","上次阶段检查":"Last stage check","阶段检查通过。":"Stage check passed.",
+  "前往补练":"Go to additional practice","需要重新核对":"Review needed","未通过":"Not passed","证据不足":"Insufficient evidence",
+  "结课总结":"Course summary","确认结课":"Confirm course completion","返回课程":"Back to course",
+  "这是只读结课预览，课程状态还没有变更。":"This is a read-only preview. Course status has not changed.",
+  "课程已确认结课。":"Course completion confirmed.",
+  "练习次数":"Practice attempts","正确次数":"Correct answers","独立做对":"Correct without hints","覆盖能力点":"Topics covered",
+  "此阶段需由评审核对原始证据。文本模型不会读取原件，也不会自动判定通过。":"A reviewer must check the original evidence. The text model cannot read the file or pass this stage automatically.",
+  "原始图片":"Original image","登记原始图片":"Register the original image","请先选择原始图片。":"Select an original image first.",
+  "请选择不超过 1 MB 的 PNG、JPEG、GIF 或 WebP 原图。":"Choose a PNG, JPEG, GIF or WebP image up to 1 MB.",
+  "PNG、JPEG、GIF 或 WebP，最大 1 MB。原件保存在当前工作区，供人工核对；不会发送给文本模型。":"PNG, JPEG, GIF or WebP, up to 1 MB. The file stays in this workspace for manual review and is not sent to the text model.",
+  "原件已登记，尚未核对。把产物编号交给评审，通过 MCP 提交逐项观察。":"The file was registered but not reviewed. Give the evidence ID to the reviewer to submit observations through MCP.",
+  "产物编号":"Evidence ID","此阶段也需要音频，请另通过 MCP 登记。":"This stage also needs audio. Register the original audio through MCP.",
+  "请通过 MCP 登记原始音频，并提交逐项可核对的观察。":"Use MCP to register the original audio and submit observations for each criterion.",
   "已覆盖":"Covered","未覆盖":"Uncovered","独立测过":"Independently tested",
   "保持率基于本工作区已记录的知识接触。":"Retention uses recorded study exposures in this workspace.",
   "即时独立回忆":"Immediate independent recall","首次独立回忆":"First independent recall",

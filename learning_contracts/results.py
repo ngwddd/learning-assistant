@@ -54,6 +54,10 @@ def _state(value):
         result["path"] = _path(value["path"]) if value["path"] else None
     if value.get("graduation_validity"):
         result["graduation_validity"] = _pick(value["graduation_validity"], "status")
+    if value.get("latest_stage_feedback"):
+        feedback = value["latest_stage_feedback"]
+        result["latest_stage_feedback"] = {**_checkpoint_feedback(feedback),
+                                          "criteria": [_pick(item, "id criterion") for item in feedback["criteria"]]}
     if value.get("mastery"):
         result["professional_retests"] = {code: _pick(item["professional_evidence"], "type verified_at retest_at")
                                            for code, item in value["mastery"].items()
@@ -107,6 +111,8 @@ def public_result(route, value):
         return {"feedback": {**_pick(feedback, "attempt_id task_id node_code prompt answer judge reason created_at"),
                              "checks": [_pick(check, "id criterion required status evidence feedback")
                                         for check in feedback["checks"]]}}
+    if route == "learning/checkpoint_image":
+        return _pick(value, "artifact_id confirmed")
     if route.startswith(("practice/", "agenda/")) or (route.startswith("memory/") and route not in ("memory/save", "memory/list")):
         return value
     if route.startswith("domain/"):
@@ -166,6 +172,11 @@ def _usage(value):
                         "cost_usd_estimate final_response_cost_usd_estimate")
 
 
+def _checkpoint_feedback(value):
+    return {**_pick(value, "status"),
+            "results": {key: _pick(item, "status evidence") for key, item in value.get("results", {}).items()}}
+
+
 def _phase2(route, value):
     info = _pick(value, "ok stage path_id version status complete draft_id base_version expires cancelled "
                         "task_id hint text label exhausted level answer source_status revision_id assessment_origin mode "
@@ -210,11 +221,18 @@ def _phase2(route, value):
         check = value["checkpoint"]
         info["checkpoint"] = {**_pick(check, "task minutes retest_minutes"),
                               "criteria": [_pick(row, "id text detect criterion kind") for row in check.get("criteria", [])]}
+        info["checkpoint"]["sensory_evidence"] = check.get("sensory_evidence", {})
+        if check.get("latest"):
+            info["checkpoint"]["latest"] = _checkpoint_feedback(check["latest"])
+    if route == "learning/checkpoint":
+        info.update(_checkpoint_feedback(value))
     if "checkpoint_results" in value:
         info["checkpoint_results"] = {key: _pick(row, "status original_status recorded_at assessment_origin")
                                       for key, row in value["checkpoint_results"].items()}
     if "stats" in value:
-        info["stats"] = _pick(value["stats"], "attempts ok total clean verified pending_judge")
+        info["stats"] = _pick(value["stats"], "attempts ok total clean verified pending_judge independent_correct covered")
+    if route == "learning/graduate":
+        info.update(_pick(value, "preview review"))
     if "graduation_validity" in value:
         info["graduation_validity"] = _pick(value["graduation_validity"], "status")
     return info

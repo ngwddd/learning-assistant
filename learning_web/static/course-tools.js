@@ -1,22 +1,117 @@
 "use strict";
 
+async function graduationSummary(course, summary) {
+  const {sid} = course;
+  summary ||= await api("learning/graduate", {session_id: sid, preview: true});
+  courseFrame(course, "结课总结");
+  const confirmed = summary.graduation_validity?.status === "valid";
+  result.append(node("p", confirmed ? "课程已确认结课。" : "这是只读结课预览，课程状态还没有变更。", "line-note"));
+  if (summary.stats) {
+    const {attempts, ok, independent_correct: independent, covered} = summary.stats;
+    const stats = node("ul");
+    for (const [label, value] of [["练习次数", attempts], ["正确次数", ok],
+                                  ["独立做对", independent], ["覆盖能力点", covered]]) {
+      if (value != null) stats.append(node("li", translate(label) + " · " + value));
+    }
+    result.append(stats);
+  }
+  if (summary.review) {
+    const review = node("p");
+    review.textContent = summary.review;
+    result.append(review);
+  }
+  if (!confirmed) actions(result, button("确认结课", async () => {
+    await api("learning/week", {session_id: sid});
+    await api("learning/gate", {session_id: sid});
+    return graduationSummary(course, await api("learning/graduate", {session_id: sid}));
+  }, true));
+  actions(result, button("返回课程", () => openCourse(sid)));
+  focusLearningResult();
+}
+
+function stageFeedback(check, criteria) {
+  const panel = section("上次阶段检查");
+  panel.dataset.checkpointFeedback = "";
+  panel.tabIndex = -1;
+  const labels = {pass: "通过", fail: "未通过", undecidable: "证据不足", needs_review: "需要重新核对"};
+  panel.append(node("p", labels[check.status] || check.status, "line-note"));
+  const list = node("ul");
+  for (const [id, item] of Object.entries(check.results || {})) {
+    const bullet = node("li");
+    const criterion = criteria.find(entry => entry.id === id);
+    bullet.textContent = (criterion?.criterion || criterion?.text || id) + " · " +
+      translate(labels[item.status] || item.status) + (item.evidence ? "：" + item.evidence : "");
+    list.append(bullet);
+  }
+  panel.append(list);
+  return panel;
+}
+
+function stageMediaEvidence(block, gate, sid) {
+  const kinds = Object.values(gate.checkpoint.sensory_evidence);
+  block.append(node("p", "此阶段需由评审核对原始证据。文本模型不会读取原件，也不会自动判定通过。"));
+  if (!kinds.includes("image")) {
+    block.append(node("p", "请通过 MCP 登记原始音频，并提交逐项可核对的观察。", "line-note"));
+    return;
+  }
+  const picker = input("原始图片", block, field => {
+    field.type = "file";
+    field.accept = "image/png,image/jpeg,image/gif,image/webp";
+  });
+  block.append(node("p", "PNG、JPEG、GIF 或 WebP，最大 1 MB。原件保存在当前工作区，供人工核对；不会发送给文本模型。", "line-note"));
+  const receipt = node("div");
+  receipt.setAttribute("role", "status");
+  actions(block, button("登记原始图片", async () => {
+    const file = picker.files[0];
+    if (!file) throw new Error(translate("请先选择原始图片。"));
+    if (!file.size || file.size > 1048576) throw new Error(translate("请选择不超过 1 MB 的 PNG、JPEG、GIF 或 WebP 原图。"));
+    const data = await api("learning/checkpoint_image", {
+      session_id: sid, band_code: gate.band.code, data: await readUpload(file)
+    });
+    receipt.replaceChildren(node("p", "原件已登记，尚未核对。把产物编号交给评审，通过 MCP 提交逐项观察。"));
+    input("产物编号", receipt, field => {
+      field.value = data.artifact_id;
+      field.readOnly = true;
+    });
+  }, true));
+  block.append(receipt);
+  if (kinds.includes("audio")) block.append(node("p", "此阶段也需要音频，请另通过 MCP 登记。", "line-note"));
+}
+
 function checkpointBlock(gate, sid) {
   const block = section(gate.band.name + " · 阶段检查");
   block.append(node("p", gate.checkpoint.task || ""));
   const criteria = node("ul");
   for (const check of gate.checkpoint.criteria) criteria.append(node("li", check.criterion || check.text || check.id));
   block.append(criteria);
+  if (gate.checkpoint.latest) block.append(stageFeedback(gate.checkpoint.latest, gate.checkpoint.criteria));
+  if (Object.keys(gate.checkpoint.sensory_evidence || {}).length) {
+    stageMediaEvidence(block, gate, sid);
+    return block;
+  }
   const label = node("label", "能核对这些判据的成果或说明");
   const submission = node("textarea");
   submission.rows = 3;
   label.append(submission);
   block.append(label);
-  actions(block, button("提交阶段检查", async () => {
+  const submit = button("提交阶段检查", async () => {
     if (!submission.value.trim()) throw new Error("请先填写成果说明");
     const saved = await api("learning/checkpoint", {session_id: sid, band_code: gate.band.code, submission: submission.value.trim()});
-    await openCourse(sid);
-    status.textContent = {pass: "阶段检查通过。", fail: "阶段检查仍有不足。", undecidable: "需要补充阶段证据。"}[saved.status] || "";
-  }, true));
+    if (saved.status === "pass") {
+      await openCourse(sid);
+      labelText(status, "阶段检查通过。");
+      return;
+    }
+    block.querySelector("[data-checkpoint-feedback]")?.remove();
+    const feedback = stageFeedback(saved, gate.checkpoint.criteria);
+    block.append(feedback);
+    if (saved.status === "fail") {
+      submit.remove();
+      actions(feedback, button("前往补练", () => openCourse(sid), true));
+    }
+    feedback.focus();
+  }, true);
+  actions(block, submit);
   return block;
 }
 

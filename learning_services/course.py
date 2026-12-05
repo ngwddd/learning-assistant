@@ -17,6 +17,7 @@ from learning_core.requirements import need_session
 from learning_core.planning_workflow import _current_assessment_research
 
 from learning_ai import prompts, research  # research remains the legacy test/customization hook
+from .assessment import upload_checkpoint_image
 from .research import prepare_domain
 from storage import knowledge as knowledge_records, model_records as records
 from storage.common import _load, nid
@@ -174,6 +175,8 @@ def execute_local(store, route, args):
         return next_hint(store, args)
     if route == "learning/gate":
         return band_gate(store, args)
+    if route == "learning/checkpoint_image":
+        return upload_checkpoint_image(store, args)
     if route == "learning/week":
         return week_report(store, args)
     if route == "learning/graduate":
@@ -485,6 +488,8 @@ def prepare_model(app, route, args):
             check = gate.get("checkpoint") or {}
             if (gate.get("band") or {}).get("code") != args["band_code"] or not check.get("criteria"):
                 raise ToolError("E_CONFLICT", "请先完成当前阶段练习")
+            if check.get("sensory_evidence"):
+                raise ToolError("E_CONFLICT", "此阶段需人工核对原始图片或音频，文本模型不会核验原件。")
             if next(band for band in active["spec"]["bands"] if band["code"] == args["band_code"])["gate"].get("numeric_rules"):
                 raise ToolError("E_CONFLICT", "量化考核继续使用 MCP 提交原始量测")
             basis = method_execution.course_evidence(store, sid, active,

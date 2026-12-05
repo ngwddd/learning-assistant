@@ -475,7 +475,7 @@ def make_server(address, root, credentials, *, provider=None, origins=(), call_l
                 return self._reject_post(415, "E_SCHEMA")
             try:
                 size = int(self.headers.get("Content-Length", 0))
-                limit = ENCODED_LIMIT + 4096 if path == "/v1/library/extract" else _MAX_BODY
+                limit = ENCODED_LIMIT + 4096 if path in ("/v1/library/extract", "/v1/learning/checkpoint_image") else _MAX_BODY
                 if not 1 <= size <= limit or self.headers.get("Transfer-Encoding"):
                     return self._response(413, {"code": "E_SIZE"})
                 raw = self.rfile.read(size)

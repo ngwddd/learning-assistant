@@ -1,10 +1,63 @@
 """MCP adapters for assessment and artifact handling."""
 
+from base64 import b64decode
+from binascii import Error as Base64Error
+from hashlib import sha256
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+from artifact_files import media_kind
 from learning_core.coach import Coach
 from errors import ToolError
 from learning_core.requirements import need, need_session, require_current_plan
 from learning_policy import checkpoint_requires_record, has_observation
 from learning_core.assessment import band_gate, graduation, record_checkpoint
+
+
+def upload_checkpoint_image(st, args):
+    sid = args["session_id"]
+    need_session(st, sid)
+    active = st.path_active(sid)
+    if not active:
+        raise ToolError("E_CONFLICT", "先开始课程再提交原始证据。")
+    require_current_plan(st, sid, active["spec"])
+    scope = Coach(st).practice_scope(sid, active["spec"])
+    code = args["band_code"]
+    if not scope or scope["band_code"] != code or not scope["checkpoint_ready"]:
+        raise ToolError("E_CONFLICT", "请先完成当前阶段练习。")
+    band = next(item for item in active["spec"]["bands"] if item["code"] == code)
+    if "image" not in band["gate"].get("sensory_evidence", {}).values():
+        raise ToolError("E_CONFLICT", "本阶段不要求附上原始图片。")
+    try:
+        image = b64decode(args["data"], validate=True)
+    except (Base64Error, ValueError) as error:
+        raise ToolError("E_SCHEMA", "无法读取原始图片。") from error
+    if not 0 < len(image) <= 1048576 or media_kind(image[:32]) != "image":
+        raise ToolError("E_SCHEMA", "请选择不超过 1 MB 的 PNG、JPEG、GIF 或 WebP 原图。")
+    name = "阶段原图 " + code
+    digest = sha256(image).hexdigest()
+    registered = [item for item in st.list_artifacts(sid) if item["name"] == name
+                  and Path(item["path"]).name.startswith("stage-evidence-")]
+    for item in registered:
+        if item["sha256"] == digest:
+            try:
+                if st.local_input(item["path"]).is_file():
+                    return {"artifact_id": item["id"], "confirmed": False}
+            except FileNotFoundError:
+                continue
+    if len(registered) >= 8:
+        raise ToolError("E_CONFLICT", "此阶段已登记 8 份原图，请使用现有产物编号，或通过维护流程处理。")
+    temporary = None
+    try:
+        with NamedTemporaryFile(dir=st.root, prefix="stage-evidence-", suffix=".bin", delete=False) as output:
+            temporary = Path(output.name)
+            output.write(image)
+        artifact = st.attach_artifact(sid, name, str(temporary))
+    except (OSError, ToolError):
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+        raise
+    return {"artifact_id": artifact["artifact_id"], "confirmed": False}
 
 
 def verify_artifacts(st, args):

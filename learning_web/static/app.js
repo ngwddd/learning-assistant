@@ -349,7 +349,8 @@ function drawInquiry(question, response, knowledgeId, followups = [], context = 
     actions(branches, ...followups.slice(0, 3).map(item => button(item, () => answer(item, {...next, returnTo: revisit}, materials))));
     result.append(branches);
   }
-  actions(result, button("生成学习路径", () => newCourse(question, next.omit_parent_answer ? undefined : knowledgeId, materials), true));
+  actions(result, button("生成学习路径", () =>
+    courseFromInquiry(question, next.omit_parent_answer ? undefined : knowledgeId, materials, revisit), true));
   const more = node("details", "", "secondary-tools");
   more.append(node("summary", "复习与资料"));
   actions(more, button("开始 3 题自测", () => openQuiz(knowledgeId, inquiryTitle(question), undefined, undefined,
@@ -373,6 +374,29 @@ async function workspaceKey(key) {
   const namespace = await workspaceNamespace(token);
   workspace.signal.throwIfAborted();
   return namespace + ":" + key;
+}
+
+function courseFromInquiry(question, knowledgeId, materials, back) {
+  if (Array.from(question).length <= 3000) return newCourse(question, knowledgeId, materials);
+  show("缩短课程目标");
+  result.append(node("p", "这条提问可以继续阅读，但课程目标最多 3000 字符。请保留要学习的内容，删去不需要的背景。"));
+  const goal = input("课程目标", result, field => {
+    field.rows = 6;
+    field.value = question;
+  }, "textarea");
+  const count = node("p", "", "line-note");
+  count.setAttribute("role", "status");
+  result.append(count);
+  const generate = button("以修改后的目标生成课程", () => newCourse(goal.value.trim(), knowledgeId, materials), true);
+  const update = () => {
+    const size = Array.from(goal.value.trim()).length;
+    count.textContent = size + " / 3000";
+    generate.disabled = size === 0 || size > 3000;
+  };
+  goal.addEventListener("input", update);
+  update();
+  actions(result, generate, button("返回原讲解", back));
+  focusLearningResult();
 }
 
 async function newCourse(goal, knowledgeId, materials = []) {
