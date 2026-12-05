@@ -2,13 +2,13 @@
 
 from errors import ToolError
 from teaching_policy import TERM_PACING_FIELDS, validate_lesson_text, validate_term_pacing
-from storage.common import _json, _load, transaction
+from storage.common import _json, _load, content_digest, transaction
 from storage.history import node_identity
 
 
 class LessonRecords:
     def lesson_snapshot(self, sid, path_id):
-        drafts, completed = {}, set()
+        drafts, completed, revised = {}, set(), set()
         for row in self.main.execute(
             "SELECT kind, body FROM eval WHERE session_id=? AND kind IN ('lesson', 'lesson_completed')"
             " ORDER BY rowid DESC", (sid,)
@@ -19,7 +19,9 @@ class LessonRecords:
             code = value["node_code"]
             if row["kind"] == "lesson":
                 drafts.setdefault(code, value["lesson"])
-            else:
+                if value.get("supersedes_read"):
+                    revised.add(code)
+            elif code not in revised:
                 completed.add(code)
         return drafts, completed
 
@@ -60,14 +62,14 @@ class LessonRecords:
             "path_id": path_id, "node_code": code, "terms": terms, "date": date,
         })
 
-    def lesson_save(self, sid, path_id, code, lesson):
-        return self._write_lesson(sid, path_id, code, "lesson", {"lesson": lesson})
+    def lesson_save(self, sid, path_id, code, lesson, *, expected=None, editing=False):
+        return self._write_lesson(sid, path_id, code, "lesson", {"lesson": lesson}, expected=expected, editing=editing)
 
     def lesson_complete(self, sid, path_id, code, seconds, estimated):
         return self._write_lesson(sid, path_id, code, "lesson_completed",
                                   {"budget_charge_s": seconds, "time_is_estimated": estimated})
 
-    def _write_lesson(self, sid, path_id, code, kind, data):
+    def _write_lesson(self, sid, path_id, code, kind, data, *, expected=None, editing=False):
         with transaction(self.main, immediate=True):
             active = self.path_active(sid)
             if not active or active["id"] != path_id:
@@ -87,6 +89,11 @@ class LessonRecords:
                     data = {"lesson": lesson}
                 if overrides.get(code) == lesson:
                     return {"reused": True, "lesson": lesson}
+                if editing and (expected is not None and expected != content_digest(previous)
+                                or expected is None and code in overrides):
+                    raise ToolError("E_CONFLICT", "讲解内容已改变，请重新读回，并以 content_digest 作为 base_content_digest 提交")
+                if previous and any(previous.get(k) != lesson.get(k) for k in ("explanation", "example")):
+                    data = {**data, "supersedes_read": True}
                 validate_term_pacing(spec["nodes"], {**lessons, code: lesson})
             return {**self._insert_eval(sid, kind, {"path_id": path_id, "node_code": code, **data}), **data}
 

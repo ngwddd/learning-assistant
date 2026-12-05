@@ -1,7 +1,7 @@
 """HTTP contracts for the workspace knowledge network and capability profile."""
 
 from learning_core import knowledge
-from teaching_policy import corrected_inquiry
+from teaching_policy import apply_inquiry_erratum
 from . import review_ui
 
 from learning_contracts.library import ROUTES, READ_ONLY
@@ -14,7 +14,7 @@ def execute(store, route, args):
         ident = args["id"]
         result = knowledge.open_note(store.main, ident)
         note = result["note"]
-        cached = corrected_inquiry(note["question"], note["answer"]) or review_ui.translation(store.main, ident)
+        cached = apply_inquiry_erratum(note["question"], note["answer"], note.get("generation")) or review_ui.translation(store.main, ident)
         if cached:
             result["localized_answer"] = cached
         return result

@@ -108,6 +108,9 @@ def preferences(db):
     return dict(row) if row else {"style": "balanced", "minutes": None, "updated_at": None}
 
 def set_preferences(db, args):
+    current = preferences(db)
+    if current["style"] == args["style"] and current["minutes"] == args.get("minutes"):
+        return current
     db.execute("INSERT INTO learner_preference VALUES (1,?,?,?) ON CONFLICT(id) DO UPDATE SET "
                "style=excluded.style,minutes=excluded.minutes,updated_at=excluded.updated_at",
                (args["style"], args.get("minutes"), now()))

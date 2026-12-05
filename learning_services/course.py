@@ -1,7 +1,7 @@
 """Prototype Web commands over shared learning services."""
 
 import re
-from teaching_policy import corrected_inquiry, flat_turn_topic, FLAT_TURN_GUIDANCE
+from teaching_policy import corrected_inquiry, apply_inquiry_erratum, flat_turn_topic, FLAT_TURN_GUIDANCE
 from time import time
 
 from learning_core.coach import Coach
@@ -305,7 +305,7 @@ def prepare_model(app, route, args):
                 scope = knowledge_records.source_scope(store.main, parent)
                 if not parent["archived"] and not args.get("omit_parent_answer") and scope is not None and scope <= material_digests:
                     content = corrected_inquiry(parent["question"], parent["answer"]) or parent["answer"]
-                    context["parent"]["previous_model_answer"] = content.partition("<<EN>>")[0].rstrip()[:1800]
+                    context["parent"]["previous_model_answer"] = content.partition("<<EN>>")[0].rstrip()
                     inherited_sources = provenance.get("material_sources", [])
                 parent_digest = knowledge.content_digest([parent["question"], parent["answer"]])
             basis = knowledge.memory_basis(store.main, memory_id) if memory_id else None
@@ -365,7 +365,9 @@ def prepare_model(app, route, args):
                                                  "material_inherited_from": parent_id if inherited_sources else None,
                                                  "followups": answer["followups"],
                                                  **{key: answer[key] for key in ("title", "inquiry_practice") if key in answer}})
-            return {**answer, "knowledge_id": ident, "source_status": "unverified",
+            presented = dict(answer)
+            presented["answer"] = apply_inquiry_erratum(args["question"], answer["answer"], presented) or answer["answer"]
+            return {**presented, "knowledge_id": ident, "source_status": "unverified",
                     "used_materials": bool(source_ids), "material_versions": material_versions, "usage": usage}
         return save
     sid = args["session_id"]

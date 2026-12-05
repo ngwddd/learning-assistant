@@ -16,13 +16,14 @@ from storage import quiz_fingerprints
 from storage.common import nid
 from learning_core.teaching import get_lesson
 from .quiz_corrections import corrections
+from teaching_policy import corrected_inquiry
 
 
 def _history(db, before):
     rows = db.execute(
         """WITH entries AS (
           SELECT 'inquiry' AS kind,n.id,n.question,n.created_at,
-                 CASE WHEN q.note_id IS NOT NULL THEN 'memory' ELSE json_extract(n.generation,'$.mode') END AS mode,
+                 CASE WHEN q.note_id IS NOT NULL AND (json_extract(n.generation,'$.quiz_only') OR json_extract(n.generation,'$.mode') IS NULL) THEN 'memory' ELSE json_extract(n.generation,'$.mode') END AS mode,
                  json_extract(n.generation,'$.title') AS title,NULL AS started
           FROM knowledge_note n LEFT JOIN web_quiz q ON q.note_id=n.id WHERE n.archived=0
           UNION ALL
@@ -176,7 +177,9 @@ def execute(store, route, args):
                 db.execute("UPDATE web_quiz SET answers=? WHERE note_id=?", (json.dumps(entries), ident))
             _record_lesson_contact(store, ident)
     result = _project(ident, items, answers, errata)
-    result["material_versions"] = (json.loads(note["generation"]) if note["generation"] else {}).get("material_versions", [])
+    metadata = json.loads(note["generation"] or "{}")
+    result["material_versions"] = metadata.get("quiz_material_versions",
+                                               metadata.get("material_versions", []) if metadata.get("quiz_only") else [])
     scope = knowledge.source_scope(db, note)
     result["variant_available"] = scope is not None
     result["variant_needs_sources"] = bool(scope)
@@ -219,7 +222,7 @@ def _validate_generated(items, count, *, legacy=False):
 
 _QUANTITY = re.compile(
     r"(?<![0-9A-Za-z_.])([+-]?\d+(?:\.\d+)?)\s*(mol/l|mol|毫升|摩尔|分钟|千克|公斤|伏特|伏|欧姆|"
-    r"安培|厘米|千米|ohms?|grams?|minutes?|seconds?|摄氏度|华氏度|°[CF]|[℃℉]|Ω|km/h|m/s|(?-i:mA|MA|mV|MV)|kg|km|cm|ml|秒|克|升|[gvlaw])(?![A-Za-z])", re.I)
+    r"安培|厘米|千米|volts?|ohms?|grams?|minutes?|seconds?|摄氏度|华氏度|°[CF]|[℃℉]|Ω|km/h|m/s|(?-i:mA|MA|mV|MV)|kg|km|cm|ml|秒|克|升|[gvlaw])(?![A-Za-z])", re.I)
 _UNIT_LABELS = {
     "ohm": "ω", "ohms": "ω", "欧姆": "ω", "伏特": "v", "伏": "v", "安培": "a",
     "摩尔": "mol", "升": "l", "毫升": "ml", "克": "g", "gram": "g", "grams": "g",
@@ -233,7 +236,7 @@ def _quantities(text):
     result = set()
     for number, unit in _QUANTITY.findall(width_fold(text)):
         folded = unit.casefold()
-        canonical = {"伏": "V", "伏特": "V", "安培": "A", "欧姆": "Ω", "ohm": "Ω", "ohms": "Ω"}
+        canonical = {"volt": "V", "volts": "V", "伏": "V", "伏特": "V", "安培": "A", "欧姆": "Ω", "ohm": "Ω", "ohms": "Ω"}
         exact = quantity(number + " " + canonical.get(folded, unit))
         if exact is not None:
             result.add(exact)
@@ -263,7 +266,7 @@ def prepare(app, args, *, variant=False):
         raise ToolError("E_SCHEMA", "请只选择一个自测来源")
     if not ident and not direct_question and "session_id" not in args:
         raise ToolError("E_SCHEMA", "请输入问题或指定自测来源")
-    if (args.get("materials") or args.get("material_refs")) and not (direct_question or variant):
+    if (args.get("materials") or args.get("material_refs")) and not (direct_question or variant or ident):
         raise ToolError("E_SCHEMA", "资料仅用于新自测或变式复测")
     material_versions = []
     materials = list(args.get("materials", ()))
@@ -296,7 +299,12 @@ def prepare(app, args, *, variant=False):
                 ability = next(node for node in path["spec"]["nodes"] if node["code"] == args["node_code"])
                 source = {"question": ability["name"], "answer": lesson["explanation"]}
         items, answers = _quiz(store.main, ident) if ident else ([], {})
-        omit_explanation = args.get("omit_explanation") or ("id" in source and knowledge.source_scope(store.main, source) != set())
+        if "id" in source:
+            source = {**source, "answer": corrected_inquiry(source["question"], source["answer"]) or source["answer"]}
+            scope = knowledge.source_scope(store.main, source)
+        else:
+            scope = set()
+        omit_explanation = args.get("omit_explanation") or scope is None or not scope <= knowledge.material_scope(materials)
         previous = []
         count = args.get("count", 3)
         preserve = not variant and (args.get("scenario") == "original" or
@@ -370,7 +378,11 @@ def prepare(app, args, *, variant=False):
             if current["digest"] != ref["digest"]:
                 raise ToolError("E_CONFLICT", "资料版本已变更，请重新选择")
         if key:
-            _visible(store.main, key)
+            current_note = _visible(store.main, key)
+            if not variant and not _quiz(store.main, key)[0]:
+                metadata = json.loads(current_note.get("generation") or "{}")
+                metadata["quiz_material_versions"] = material_versions
+                store.main.execute("UPDATE knowledge_note SET generation=? WHERE id=?", (json.dumps(metadata), key))
         else:
             generation = ({"mode": "memory", "quiz_only": True, "used_materials": bool(materials),
                            "material_versions": material_versions, "material_digests": sorted(knowledge.material_scope(materials))} if direct_question else None)

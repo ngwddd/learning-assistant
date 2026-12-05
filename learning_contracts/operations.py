@@ -57,7 +57,7 @@ def operation_inputs(task_kinds):
                            'items': {'type': 'string', 'minLength': 1}},
           'elapsed_s': {'type': 'integer', 'minimum': 0}}, ['session_id', 'node_code']),
         'lesson_upsert': ({'session_id': {'type': 'string'}, 'node_code': {'type': 'string'}, 'base_version': {'type': 'integer', 'minimum': 1},
-          'teaching': LESSON}, ['session_id', 'node_code', 'base_version', 'teaching']),
+          'base_content_digest': {'type': 'string', 'pattern': '^[a-f0-9]{64}$'}, 'teaching': LESSON}, ['session_id', 'node_code', 'base_version', 'teaching']),
         'hint_next': ({'task_id': {'type': 'string'}}, ['task_id']),
         'explain': ({'task_id': {'type': 'string'}}, ['task_id']),
         'finish': ({'task_id': {'type': 'string'}, 'result': {'type': 'string', 'enum': ['ok', 'partial', 'fail', 'undecidable']}, 'elapsed_s': {'type': 'integer', 'minimum': 0}, 'note': {'type': 'string'}, 'answer': {'type': 'string'}, 'judge_reason': {'type': 'string'}, 'judged_by': {'type': 'string'}, 'wrap_up': {'type': 'boolean'}}, ['task_id']),

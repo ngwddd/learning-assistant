@@ -20,6 +20,17 @@ def exam_now():
     return datetime.now(timezone.utc)
 
 
+def exam_event_time(p):
+    instant = exam_now()
+    for key in ("created_at", "started_at"):
+        previous = p.get(key)
+        if previous:
+            stamp = parse_iso(previous)
+            if stamp.tzinfo:
+                instant = max(instant, stamp)
+    return instant.isoformat(timespec="milliseconds")
+
+
 def deadline(p):
     minutes = p["items"][0].get("duration_minutes", 0)
     if minutes and p["started_at"]:
@@ -121,7 +132,7 @@ def exam(store, route, args):
                 raise ToolError("E_CONFLICT", "学习路径已修改，请中止旧卷并重新组卷")
             if any(r["action"] == "void" for r in p["reviews"]) or any(exam_bank.retirement(i) for i in p["items"]):
                 raise ToolError("E_CONFLICT", "卷中有题目已退役，请中止并重新组卷")
-            p.update(status="active", started_at=exam_now().isoformat(timespec="milliseconds"))
+            p.update(status="active", started_at=exam_event_time(p))
         elif route in ("exam/save", "exam/submit") and p["status"] == "active":
             answers = {a["id"]: a["answer"] for a in args["answers"]}
             if len(answers) != len(args["answers"]) or not set(answers) <= ids:
@@ -135,10 +146,10 @@ def exam(store, route, args):
             if route == "exam/submit":
                 if not expired and not any(value.strip() for value in p["answers"].values()) and not args.get("confirm_blank"):
                     raise ToolError("E_CONFLICT", "试卷尚未作答，交空卷前请明确确认")
-                p.update(status="scored", ended_at=exam_now().isoformat(timespec="milliseconds"),
+                p.update(status="scored", ended_at=exam_event_time(p),
                          independent=int(args["independent"]) if "independent" in args else None)
         elif route == "exam/abort" and p["status"] in ("prepared", "active"):
-            p.update(status="aborted", ended_at=now())
+            p.update(status="aborted", ended_at=exam_event_time(p))
         elif route == "exam/appeal" and p["status"] == "scored" and args["item_id"] in ids:
             appeal = {"action": "appeal", "item_id": args["item_id"], "reason": args["reason"].strip()}
             if not any(all(review.get(key) == value for key, value in appeal.items()) for review in p["reviews"]):

@@ -626,9 +626,11 @@ async function openLessonQuiz(sid, nodeCode, title) {
   await openQuiz(prepared.id, title, prepared, () => openCourse(sid));
 }
 
-async function openQuiz(id, title, initial, back, {omitExplanation = false, count = 3, scenario} = {}) {
+async function openQuiz(id, title, initial, back, {omitExplanation = false, count = 3, scenario, materials = []} = {}) {
   let data = initial || await api("quiz/state", {id});
   if (!data.items.length) data = await api("quiz/prepare", {id, ...(count === 1 && {count}), ...(scenario && {scenario}),
+    material_refs: materials.filter(item => item.reference).map(item => item.reference),
+    materials: materialPayload(materials.filter(item => !item.reference)),
     ...(omitExplanation && {omit_explanation: true})});
   if (state.sessionKey) tabStorage.setItem(state.sessionKey + ":quiz", id);
   rememberActivity({type: "quiz", id, title});

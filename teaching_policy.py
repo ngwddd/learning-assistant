@@ -35,6 +35,17 @@ def corrected_inquiry(question, original):
             "a horizontal component. The original explanation remains in the historical record.")
 
 
+def apply_inquiry_erratum(question, answer, metadata):
+    correction = corrected_inquiry(question, answer)
+    if correction and metadata is not None and "inquiry_practice" in metadata:
+        metadata["inquiry_practice"] = {
+            "prompt_zh": "在水平路面转弯而不侧滑时，哪一个力指向圆心？",
+            "prompt_en": "In a steady turn on level ground, which force points toward the center?",
+            "solution_zh": FLAT_TURN_GUIDANCE,
+            "solution_en": "The tire-road static friction provides the inward force; the normal force is vertical."}
+    return correction
+
+
 def term_key(text):
     return "".join(normalize("NFKC", text).casefold().split())
 

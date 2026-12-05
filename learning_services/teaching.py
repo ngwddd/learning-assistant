@@ -19,5 +19,5 @@ def lesson_upsert(st, args):
     example = " ".join(lesson["example"]["prompt"].split()).casefold()
     if any(" ".join(task["prompt"].split()).casefold() == example for task in st.tasks_for_node(sid, code)):
         raise ToolError("E_SCHEMA", "讲解例题与待做题重复，换一个讲解例题")
-    saved = st.lesson_save(sid, path["id"], code, lesson)
+    saved = st.lesson_save(sid, path["id"], code, lesson, expected=args.get("base_content_digest"), editing=True)
     return {"ok": True, **saved, "lesson": lesson_view(path["spec"], code, saved["lesson"])}

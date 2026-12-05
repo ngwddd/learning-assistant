@@ -279,7 +279,7 @@ function drawInquiry(question, response, knowledgeId, followups = [], context = 
     const practice = inquiryPractice(reading.inquiry_practice);
     practice.append(node("p", "正式自测会判分并保存结果。", "line-note"));
     actions(practice, button("开始正式自测", () => openQuiz(knowledgeId, title, undefined, undefined,
-      {omitExplanation: materials.length > 0})));
+      {omitExplanation: Boolean(next.omit_parent_answer), materials})));
     result.append(practice);
   }
   const isExplore = context.mode === "explore";
@@ -342,7 +342,7 @@ function drawInquiry(question, response, knowledgeId, followups = [], context = 
   const more = node("details", "", "secondary-tools");
   more.append(node("summary", "复习与资料"));
   actions(more, button("开始 3 题自测", () => openQuiz(knowledgeId, inquiryTitle(question), undefined, undefined,
-    {omitExplanation: Boolean(next.omit_parent_answer || reading.used_materials)})),
+    {omitExplanation: Boolean(next.omit_parent_answer), materials})),
     button("相关视频", () => relatedVideos(revisit)));
   if (!reading.used_materials && !response.includes("<<EN>>")) actions(more, button("翻译已保存的讲解", async () => {
     const localized = await api("network/translate", {id: knowledgeId});
