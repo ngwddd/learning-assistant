@@ -6,6 +6,30 @@ let missingExcerpt = false;
 let intakeRevision = 0;
 let speechSession;
 const DICTATION_MS = 60_000;
+const MATERIAL_SUFFIXES = [".txt", ".md", ".csv", ".tsv", ".docx"];
+let pdfIntakeAvailable = false;
+
+function setPdfIntake(available) {
+  pdfIntakeAvailable = available;
+  $("#material-files").accept = [...MATERIAL_SUFFIXES, ...(available ? [".pdf"] : [])].join(",");
+  labelText($("#material-limits"), available
+    ? "最多 3 份，每份 1 MB。支持文本、表格文本、Word DOCX 和文字 PDF。可预览摘录并保存到资料库。"
+    : "最多 3 份，每份 1 MB。支持文本、表格文本和 Word DOCX。可预览摘录并保存到资料库。");
+}
+
+function materialCharacterCount(value) {
+  return Array.from(value).length;
+}
+
+function checkExcerptSize() {
+  const input = $("#materials");
+  const hint = $("#excerpt-size");
+  const tooLong = materialCharacterCount(input.value.trim()) > 3000;
+  hint.hidden = !tooLong;
+  labelText(hint, tooLong ? "摘录超过 3000 字符，原文未裁剪。请缩短或分段后再提交。" : "");
+  input.setAttribute("aria-invalid", String(tooLong));
+  return !tooLong;
+}
 
 function currentMaterials() {
   const inline = $("#materials").value.trim();
@@ -14,7 +38,7 @@ function currentMaterials() {
 
 function materialPayload(materials) {
   return materials.map(item => {
-    if (item.content.length > 3000) throw new Error(translate("每条摘录最多 3000 字符。较长资料可分段添加。"));
+    if (materialCharacterCount(item.content) > 3000) throw new Error(translate("每条摘录最多 3000 字符。较长资料可分段添加。"));
     return item.content;
   });
 }
@@ -52,6 +76,7 @@ function showIntakeMaterials() {
     const item = current[index];
     if (!item.filename) $("#materials").value = "";
     else stagedMaterials = stagedMaterials.filter(file => file.id !== item.id);
+    setMaterialStatus();
     renderStagedMaterials();
     saveHomeDraft();
   }));
@@ -81,18 +106,21 @@ function clearIntake(materials = []) {
   $("#material-files").value = "";
   stopVoiceSession();
   $("#voice-status").textContent = "";
-  $("#material-status").textContent = "";
+  setMaterialStatus();
   renderStagedMaterials();
 }
 
 function renderStagedMaterials() {
+  checkExcerptSize();
   showIntakeMaterials();
   const list = $("#material-draft");
   list.replaceChildren();
   for (const item of stagedMaterials) {
     const row = node("li");
     const preview = node("details");
-    preview.append(node("summary", materialLabel(item, stagedMaterials)), node("p", item.content, "answer"));
+    const original = node("p", "", "answer");
+    original.textContent = item.content;
+    preview.append(node("summary", materialLabel(item, stagedMaterials)), original);
     if (item.truncated) preview.append(node("p", "已截取前 3000 字。", "line-note"));
     if (item.page_limit) preview.append(node("p", "只读取 PDF 的前 12 页。", "line-note"));
     row.append(preview);
@@ -100,20 +128,25 @@ function renderStagedMaterials() {
     const partial = item.truncated || item.page_limit || item.warnings?.length;
     if (partial) row.append(node("p", item.truncated ? "只保存前 3000 字的摘录。" :
       item.page_limit ? "只保存已读取的前 12 页以内内容。" : "提取内容不完整，原文件不会保存。", "line-note"));
-    const save = button(item.saved ? "已保存" : partial ? "保存摘录到资料库" : "保存到资料库", async () => {
-      const title = partial ? item.filename.slice(0, 90) + (item.truncated ? " · 前 3000 字摘录" :
+    const save = button(item.saved ? "已保存" : item.saving ? "正在保存…" : partial ? "保存摘录到资料库" : "保存到资料库", async () => {
+      if (item.saved || item.saving) return;
+      item.saving = true;
+      const title = partial ? Array.from(item.filename).slice(0, 90).join("") + (item.truncated ? " · 前 3000 字摘录" :
         item.page_limit ? " · PDF 前 12 页以内" : " · Word 摘录") : item.filename;
       const extraction = {truncated: Boolean(item.truncated), ...(item.page_limit && {page_limit: item.page_limit}),
         ...(item.warnings?.length && {warnings: item.warnings})};
-      const saved = await api("library/save", {title, content: item.content, extraction}, undefined, item.id + "-save");
-      item.saved = true;
-      item.reference = {id: saved.id, revision: saved.revision};
-      if (stagedMaterials.includes(item)) {
-        renderStagedMaterials();
-        saveHomeDraft();
+      try {
+        const saved = await api("library/save", {title, content: item.content, extraction}, undefined, item.id + "-save");
+        item.saved = true;
+        item.reference = {id: saved.id, revision: saved.revision};
+        if (stagedMaterials.includes(item)) saveHomeDraft();
+      } finally {
+        item.saving = false;
+        if (stagedMaterials.includes(item)) renderStagedMaterials();
       }
     });
-    save.disabled = Boolean(item.saved);
+    save.disabled = Boolean(item.saved || item.saving);
+    if (item.saving) save.setAttribute("aria-busy", "true");
     actions(row, save);
     list.append(row);
   }
@@ -124,6 +157,7 @@ function addExtractionNotices(host, item) {
       word_formula_partial: "部分 Word 公式无法完整提取，请对照原文件。",
       word_header_footer: "Word 页眉和页脚需对照原件。",
       word_notes_omitted: "Word 注释需对照原件。",
+      word_comments_omitted: "Word 批注未导入，请对照原件。",
       word_numbering: "Word 自动编号需对照原件。",
       word_table_partial: "Word 深层表格需对照原件。",
       word_hidden_omitted: "已省略 Word 隐藏文字。",
@@ -147,32 +181,52 @@ function readUpload(file) {
   });
 }
 
+function setMaterialStatus(messages = []) {
+  const feedback = $("#material-status");
+  feedback.replaceChildren();
+  for (const [label, filename] of messages) {
+    const message = node("span", label);
+    if (filename) feedback.append(filename + " · ");
+    feedback.append(message, " ");
+  }
+  if (!messages.length && stagedMaterials.length) {
+    feedback.append(node("span", "文件已暂存，会用于本次学习。"));
+  }
+}
+
 async function stageFiles(files) {
   if (!files.length) return;
-  if (!state.token) throw new Error("请先连接工作区再添加文件");
+  if (!state.token) throw new Error(translate("请先连接工作区再添加文件"));
   const {workspace} = state;
   const revision = intakeRevision;
   const isCurrent = () => revision === intakeRevision && !workspace.signal.aborted;
-  const feedback = $("#material-status"), messages = [];
+  const messages = [];
   for (const file of files) {
     if (!isCurrent()) return;
     if (stagedMaterials.length >= 3) {
-      messages.push("暂存区最多保留 3 份资料。");
+      messages.push(["暂存区最多保留 3 份资料。"]);
       break;
     }
-    feedback.textContent = "正在读取 " + file.name;
     try {
+      const suffix = file.name.toLowerCase().match(/\.[^.]+$/)?.[0];
+      if (suffix === ".pdf" && !pdfIntakeAvailable) throw new Error("此工作区未启用 PDF 文本提取。");
+      if (!MATERIAL_SUFFIXES.includes(suffix) && suffix !== ".pdf") throw new Error("不支持此文件类型。");
       if (!file.size || file.size > 1048576) throw new Error("文件应为 1 字节至 1 MB");
-      if (Array.from(file.name).length > 120) throw new Error("文件名最多 120 个字符");
+      if (materialCharacterCount(file.name) > 120) throw new Error("文件名最多 120 个字符");
+      setMaterialStatus([["正在读取", file.name]]);
       const data = await readUpload(file);
       if (!isCurrent()) return;
       const digest = await requestHash(data);
       if (stagedMaterials.some(item => item.digest === digest)) {
-        messages.push(file.name + " · " + translate("此附件已暂存。"));
+        messages.push(["此附件已暂存。", file.name]);
         continue;
       }
       const excerpt = await api("library/extract", {filename: file.name, data});
       if (!isCurrent()) return;
+      if (stagedMaterials.some(item => item.digest === digest)) {
+        messages.push(["此附件已暂存。", file.name]);
+        continue;
+      }
       if (stagedMaterials.length >= 3) throw new Error("暂存区已满");
       stagedMaterials.push({id: crypto.randomUUID(), filename: file.name, digest, ...excerpt});
       if (missingAttachmentCount) missingAttachmentCount -= 1;
@@ -181,10 +235,10 @@ async function stageFiles(files) {
       saveHomeDraft();
     } catch (error) {
       if (!isCurrent()) return;
-      messages.push(file.name + " · " + error.message);
+      messages.push([error.message, file.name]);
     }
   }
-  feedback.textContent = messages.join(" ") || "文件已暂存，会用于本次学习。";
+  setMaterialStatus(messages);
 }
 
 function setupVoice() {

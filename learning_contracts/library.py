@@ -8,7 +8,7 @@ LIMIT = {"type": "integer", "minimum": 1, "maximum": 50}
 STYLE = {"type": "string", "enum": ["balanced", "examples", "practice", "theory"]}
 TITLE = {"type": "string", "maxLength": 120, "pattern": r"\S"}
 REVISION = {"type": "integer", "minimum": 1}
-EXTRACTION_WARNINGS = ("pdf_reading_order", "word_formula_partial", "word_header_footer", "word_hidden_omitted",
+EXTRACTION_WARNINGS = ("pdf_reading_order", "word_comments_omitted", "word_formula_partial", "word_header_footer", "word_hidden_omitted",
                        "word_links_omitted", "word_notes_omitted", "word_numbering", "word_style_partial",
                        "word_symbol_omitted", "word_table_partial", "word_text_box")
 QUIZ_SOURCES = {"material_refs": {"type": "array", "maxItems": 3, "items": {"type": "object",

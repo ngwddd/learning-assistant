@@ -318,7 +318,7 @@ function materialEditor(item, returnTo = materialLibrary) {
     result.append(comparison);
     for (const version of [current, item]) {
       const view = section(translate("版本") + " " + version.revision + " · " + (version.title || ""));
-      view.append(inquiryText(version.content));
+      view.append(inquiryText(version.content, "answer", undefined, {compactSteps: false}));
       comparison.append(view);
     }
     actions(comparison, button("恢复为新版本", async () => {
