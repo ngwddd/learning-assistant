@@ -242,7 +242,7 @@ function courseExample(course, allowPractice = true) {
   }, true)] : []), button("回看基础", () => courseBasics(course)));
 }
 
-async function coursePractice(course, retry) {
+async function coursePractice(course, retry, {retryPaused = false} = {}) {
   const {sid, data, code, review} = course;
   if (!review && data.practice?.method_nodes?.[code]) {
     const chain = await api("domain/execution", courseScope(course));
@@ -270,7 +270,8 @@ async function coursePractice(course, retry) {
     return;
   }
   const failure = node("p", "", "practice-hint");
-  failure.hidden = true;
+  failure.hidden = !retryPaused;
+  if (retryPaused) labelText(failure, "这道练习没能生成。可以重试，或回看例子。");
   failure.setAttribute("role", "status");
   result.append(failure);
   const generate = async () => {
@@ -287,9 +288,10 @@ async function coursePractice(course, retry) {
     await coursePractice(course);
   };
   const control = button(retry ? "重试生成" : "开始练习", generate, true);
-  control.hidden = !!retry;
-  actions(result, control, button("回看例子", () => readCourseExample(course, button("返回练习", () => coursePractice(course)))));
-  if (retry) {
+  control.hidden = !!retry && !retryPaused;
+  actions(result, control, button("回看例子", () => readCourseExample(course,
+    button("返回练习", () => coursePractice(course, retry, {retryPaused: !!retry})))));
+  if (retry && !retryPaused) {
     try { await generate(); } finally { control.hidden = false; }
   }
 }
@@ -302,6 +304,19 @@ async function savedFeedback(sid, attemptId, back) {
       undecidable: "现有证据不足"}[feedback.judge], "line-note"),
       inquiryText(feedback.prompt || ""), inquiryText(feedback.answer || "", "learner-answer"));
     if (feedback.reason) result.append(gradingFeedback(feedback));
+    if (feedback.task_id && feedback.judge !== "undecidable") {
+      const explanation = node("div");
+      const showSolution = button("查看本题解析", async () => {
+        const solved = await api("learning/explain", {session_id: sid, task_id: feedback.task_id});
+        const solution = inquiryText(solved.answer, "lesson-copy");
+        explanation.replaceChildren(solution);
+        solution.tabIndex = -1;
+        solution.focus();
+        showSolution.hidden = true;
+      });
+      actions(result, showSolution);
+      result.append(explanation);
+    }
   } else result.append(node("p", "还没有可查看的批改记录。"));
   actions(result, button("返回记录", back));
   focusLearningResult();

@@ -102,10 +102,21 @@ async function abilityProfile(beforeId) {
           " 小时，按系统留存的接触记录计算。", "line-note"));
       }
       if (ability.assistance_observed) row.append(node("p", "有辅助作答记录。", "line-note"));
-      if (ability.next_steps?.length) {
+      const entries = Object.entries(ability.evidence_details || {}).filter(([, entry]) => entry?.attempt_id && entry.task_id);
+      if (ability.next_steps?.length || entries.length) {
         const details = node("details");
         details.append(node("summary", "查看证据与补练建议"));
-        for (const item of ability.next_steps) {
+        const linked = new Set();
+        for (const [dimension, entry] of entries) {
+          if (linked.has(entry.attempt_id)) continue;
+          linked.add(entry.attempt_id);
+          const evidence = node("div");
+          evidence.append(node("p", translate(dimensions[dimension]) + (entry.last_at ? " · " + formatAccountTime(entry.last_at) : ""), "line-note"));
+          actions(evidence, button("查看作答证据",
+            () => savedFeedback(course.session_id, entry.attempt_id, () => abilityProfile(beforeId))));
+          details.append(evidence);
+        }
+        for (const item of ability.next_steps || []) {
           const summary = ability.evidence_details?.[item.dimension];
           details.append(node("p", translate(dimensions[item.dimension]) + " · " + translate(item.reason) +
             (summary?.last_at ? " 最近记录 " + formatAccountTime(summary.last_at) + "。" : "") +
@@ -124,8 +135,6 @@ async function abilityProfile(beforeId) {
           } else {
             actions(details, button("查看课程复测", () => openCourse(course.session_id, ability.code, {retest: true})));
           }
-          if (summary?.attempt_id && summary.task_id) actions(details, button("查看作答证据",
-            () => savedFeedback(course.session_id, summary.attempt_id, () => abilityProfile())));
         }
         row.append(details);
       }
