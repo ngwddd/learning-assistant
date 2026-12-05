@@ -85,7 +85,7 @@ def _state(value):
     if "pending_judgments" in value:
         result["pending_judgments"] = []
         for row in value["pending_judgments"]:
-            item = _pick(row, "task_id attempt_id node_code answer review_status reason")
+            item = _pick(row, "task_id attempt_id node_code answer prompt review_status reason")
             if item.get("attempt_id"):
                 item["next"] = {"path": "learning/evaluate", "arguments": {
                     "session_id": value["session_id"], "task_id": item["task_id"], "attempt_id": item["attempt_id"]}}

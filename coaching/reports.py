@@ -7,7 +7,7 @@ from collections import Counter
 from datetime import timedelta
 from answer_verification import assurance
 from errors import ToolError
-from learning_policy import verified_attempt
+from learning_policy import verified_attempt, daily_cap
 import learning_clock
 
 
@@ -60,7 +60,9 @@ class LearningReports:
         elif undecidable:
             tomorrow = "先补齐这几道题的作答证据。"
         elif total:
-            tomorrow = "接着做当前节点的题，保持每天 20–30 分钟。"
+            limit = daily_cap((self.st.goal_get(sid) or {}).get("constraints", {}))
+            tomorrow = ("接着做当前节点的题，每天不超过 %d 分钟。" % limit
+                        if limit else "接着做当前节点的题，保持每天 20–30 分钟。")
         else:
             tomorrow = "明天先做两道题热身。"
 
@@ -89,8 +91,12 @@ class LearningReports:
 
         weak = [("%s（%d 次没做对）" % (names.get(c, c), n))
                 for c, n in sorted(fails.items(), key=lambda kv: -kv[1])[:2]] or ["没有明显短板"]
-        if fails:
-            top = max(fails, key=fails.get)
+        active_fails = {c: n for c, n in fails.items() if c in names}
+        if not any(verified_attempt(a) for a in week):
+            weak = ["本周已核实的作答证据不足，暂不能判断短板。"]
+            advice = "先复核待评作答或完成一次可核验的练习，再决定下一步。"
+        elif active_fails:
+            top = max(active_fails, key=active_fails.get)
             advice = ("下周先把「%s」单独拉 20 分钟：看一眼解析，再做两道同类。"
                       "这一周错了 %d 次。" % (names.get(top, top), fails[top]))
         elif total and clean == total:
@@ -107,7 +113,7 @@ class LearningReports:
         delta = ("比上周：题量 %+d，独立做对 %+d" % (total - len(previous), clean - previous_clean)
                  if previous else "")
         hint_mix = ("独立 %d / 一级提示 %d / 二级及以上 %d ｜ 已判 %d / 待复核 %d / 自评 %d"
-                    % (clean, h1, h2, verified, pending, self_reports))
+                    % (sum(a["hint_level"] == 0 for a in week), h1, h2, verified, pending, self_reports))
         if undecidable:
             hint_mix += " ｜ 证据不足 %d 条" % undecidable
         if delta:

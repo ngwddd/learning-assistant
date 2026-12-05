@@ -31,6 +31,16 @@ class PlanningAuditTest(unittest.TestCase):
             "dims": dict(measurable=value, feasible=value, evidence=value, prereq=value, risk=value),
         })
 
+    def test_pending_only_week_reports_insufficient_evidence(self):
+        plan = self.client.ok("plan_launch", spreadsheet_plan(self.sid))
+        first = plan["first_session"]["tasks"][0]["id"]
+        self.client.ok("finish", {"task_id": first, "answer": "先核对每笔记录，再按月份分类。"})
+        report = self.client.ok("week_report", {"session_id": self.sid})
+        self.assertEqual(report["stats"]["verified"], 0)
+        self.assertEqual(report["stats"]["pending_judge"], 1)
+        self.assertIn("证据不足", str(report["card"]["fields"]))
+        self.assertNotIn("没有明显短板", str(report["card"]["fields"]))
+
     def test_updated_goal_requests_a_new_path_but_time_updates_do_not(self):
         launched = self.client.ok("plan_launch", spreadsheet_plan(self.sid))
         self.client.ok("goal_confirm", {"session_id": self.sid,

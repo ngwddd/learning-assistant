@@ -179,7 +179,7 @@ def _pending_judgments(pending, *, details):
     for row in pending[:10]:
         item = {"task_id": row["task_id"], "answer": row["answer"]}
         if details:
-            item.update(attempt_id=row["id"], node_code=row["node_code"], review_status="pending")
+            item.update(attempt_id=row["id"], node_code=row["node_code"], prompt=row["prompt"], review_status="pending")
             if row["judge"] == "undecidable":
                 item.update(review_status="needs_evidence", reason=row["judge_reason"])
         items.append(item)

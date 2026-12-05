@@ -34,13 +34,16 @@ function drawDiff(block, draft, sid, storage) {
   const delta = draft.diff.remaining_minutes_delta;
   box.append(node("p", "剩余 " + draft.diff.before_remaining + " → " + draft.diff.after_remaining +
     " 分钟（" + (delta > 0 ? "+" : "") + delta + "）", "line-note"));
+  const clearOwnDraft = () => {
+    if (tabStorage.json(storage)?.draft?.draft_id === draft.draft_id) tabStorage.removeItem(storage);
+  };
   actions(box, button("应用新版本", async () => {
     await api("plans/apply_replan", {draft_id: draft.draft_id});
-    tabStorage.removeItem(storage);
+    clearOwnDraft();
     await openCourse(sid);
   }, true), button("取消调节", async () => {
     await api("plans/cancel_replan", {draft_id: draft.draft_id});
-    tabStorage.removeItem(storage);
+    clearOwnDraft();
     box.remove();
   }));
   block.append(box);
@@ -98,6 +101,7 @@ function adjustment(bands, sid, pending, storage) {
       }
     }, true));
   }
+  let previousHistory;
   actions(block, button("查看路径历史", async () => {
     const data = await api("plans/history", {session_id: sid});
     const list = node("ul", "", "plain-list");
@@ -119,6 +123,8 @@ function adjustment(bands, sid, pending, storage) {
       }));
       list.append(item);
     }
+    previousHistory?.remove();
+    previousHistory = list;
     block.append(list);
   }));
   if (pending?.draft?.expires > Date.now() / 1000) drawDiff(block, pending.draft, sid, storage);
@@ -298,7 +304,8 @@ function domainWorkbench(info, current, sid) {
       const chain = await api("domain/execution", {session_id: sid, node_code: current});
       path.replaceChildren(methodSteps(chain, sid));
     }, true), button("应用学习方法", async () => {
-      const changed = await api("domain/method", {session_id: sid, node_code: current, method: methods.value});
+      const changed = await api("domain/method", {session_id: sid, node_code: current, method: methods.value,
+        ...(methods.value === strategy.method && strategy.case_id && {case_id: strategy.case_id})});
       await openCourse(sid);
       if (changed.archived_tasks) status.textContent = "旧待办已归档，下次练习按新方法生成。";
     }));
@@ -322,6 +329,7 @@ function domainWorkbench(info, current, sid) {
     subjects.value = strategy.subjects?.join("、") || "";
     const heading = node("label", "节点子领域");
     heading.append(subjects);
+    subjects.placeholder = "最多 6 项，每项不超过 80 字";
     const levels = node("select");
     for (const [key, name] of Object.entries({unknown:"待确认", beginner:"初学", intermediate:"进阶", expert:"熟练"})) {
       const option = node("option", name);
@@ -346,8 +354,9 @@ function domainWorkbench(info, current, sid) {
     }
     if (sourceSet.childElementCount > 1) profile.append(sourceSet);
     actions(profile, button("保存节点档案", async () => {
-      await api("domain/confirm", {session_id: sid, node_code: current, level: levels.value,
-        subjects: subjects.value.split(/[、,]/).map(item => item.trim().slice(0,80)).filter(Boolean).slice(0,6),
+      const tags = subjects.value.split(/[、,，]/).map(item => item.trim()).filter(Boolean);
+      if (tags.length > 6 || tags.some(tag => [...tag].length > 80)) throw new Error(subjects.placeholder);
+      await api("domain/confirm", {session_id: sid, node_code: current, level: levels.value, subjects: tags,
         source_ids: Array.from(sourceSet.querySelectorAll("input:checked"), item => item.value).slice(0,8)});
       await openCourse(sid);
     }));
