@@ -36,3 +36,5 @@ class LearningContinuityTest(unittest.TestCase):
                 self.assertEqual((schedule["weeks"], schedule["sessions_per_week"], schedule["session_minutes"]), (12, 2, 45))
             finally:
                 client.close()
+                client.proc.stdout.close()
+                client.proc.stderr.close()

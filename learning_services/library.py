@@ -46,7 +46,7 @@ def execute(store, route, args):
     if route == "network/detail":
         result = knowledge.detail(store.main, args["id"])
         note = result["note"]
-        note["answer"] = corrected_inquiry(note["question"], note["answer"]) or note["answer"]
+        note["answer"] = apply_inquiry_erratum(note["question"], note["answer"], note.get("generation")) or note["answer"]
         return result
     if route == "network/course":
         return knowledge.to_course(store, args)
