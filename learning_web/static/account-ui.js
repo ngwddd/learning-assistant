@@ -33,7 +33,8 @@ async function accountRequest(route, data, csrf, signal) {
 const accountChannel = typeof BroadcastChannel === "function" ? new BroadcastChannel("study-account") : null;
 
 function enforceDraftPolicy() {
-  draftCache.sweep({all: !sensitiveDraftAllowed(), persistedOnly: true});
+  const known = state.draftPolicyKnown !== false;
+  draftCache.sweep({all: known && !sensitiveDraftAllowed(), persistedOnly: true});
   $("#cache-excerpt").disabled = !sensitiveDraftAllowed();
   if (!sensitiveDraftAllowed()) $("#cache-excerpt").checked = false;
 }
@@ -80,7 +81,18 @@ async function privacyCenter() {
   show("账号与隐私");
   const settings = section("个人资料");
   const name = input("昵称", settings, field => {field.value = profile.display_name; field.maxLength = 64;});
+  const nameStatus = node("p", "", "line-note");
+  nameStatus.id = "account-display-name-help";
+  nameStatus.setAttribute("role", "status");
+  name.setAttribute("aria-describedby", nameStatus.id);
+  name.addEventListener("input", () => {
+    name.removeAttribute("aria-invalid");
+    labelText(nameStatus, "");
+  });
+  settings.append(nameStatus);
   const locale = selection("语言", settings, [["zh", "中文"], ["en", "English"]]);
+  let localeChanged = false;
+  locale.addEventListener("change", () => { localeChanged = true; });
   locale.value = profile.revision ? profile.locale : studyLocale;
   const timezoneHelp = node("p", "请输入有效的时区，例如 Asia/Kuala_Lumpur。", "line-note");
   timezoneHelp.id = "account-timezone-help";
@@ -95,11 +107,20 @@ async function privacyCenter() {
   draft.value = profile.draft_policy;
   settings.append(node("p", "模型服务会收到当前问题及你选择使用的资料。昵称和登录信息不用于生成。", "line-note"));
   actions(settings, button("保存设置", async () => {
+    if (/\p{C}/u.test(name.value)) {
+      name.setAttribute("aria-invalid", "true");
+      labelText(nameStatus, "昵称不能含隐藏控制字符。某些组合表情也含这些字符，请改用单个表情或文字。");
+      name.focus();
+      return;
+    }
+    const fields = [name, locale, timezone, draft];
+    fields.forEach(field => { field.disabled = true; });
     let updated;
     try {
       updated = await identityRequest("profile/update", {display_name: name.value, locale: locale.value,
         timezone: timezone.value.trim(), draft_policy: draft.value, revision: profile.revision});
     } catch (error) {
+      fields.forEach(field => { field.disabled = false; });
       if (error.message === timezoneHelp.textContent) timezone.focus();
       throw error;
     }
@@ -109,12 +130,13 @@ async function privacyCenter() {
       enforceDraftPolicy();
       accountChannel?.postMessage("privacy");
     }
-    if (updated.locale !== profile.locale || locale.value !== (profile.revision ? profile.locale : studyLocale)) {
+    if (updated.locale !== studyLocale && (localeChanged || updated.locale !== profile.locale || !profile.revision)) {
       studyLocale = updated.locale;
       deviceStorage.setItem("study-locale", studyLocale);
       applyStudyLanguage();
     }
-    return privacyCenter();
+    try { return await privacyCenter(); }
+    finally { fields.forEach(field => { field.disabled = false; }); }
   }, true));
   result.append(settings);
   const security = section("登录会话");

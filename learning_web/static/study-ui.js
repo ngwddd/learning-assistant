@@ -2,6 +2,10 @@
 
 let studyLocale = deviceStorage.getItem("study-locale") === "en" ? "en" : "zh";
 const labelsEN = {
+  "未能载入账号工作区":"Could not load your workspace",
+  "账号服务暂时不可用。登录状态没有被清除，可以重试。":"The account service is temporarily unavailable. Your sign-in was not cleared; try again.",
+  "重试连接工作区":"Retry loading your workspace",
+  "昵称不能含隐藏控制字符。某些组合表情也含这些字符，请改用单个表情或文字。":"Display names cannot contain invisible control characters. Some joined emoji contain them; use an individual emoji or plain text.",
   "已覆盖":"Covered","未覆盖":"Uncovered","独立测过":"Independently tested",
   "保持率基于本工作区已记录的知识接触。":"Retention uses recorded study exposures in this workspace.",
   "即时独立回忆":"Immediate independent recall","首次独立回忆":"First independent recall",
@@ -357,6 +361,7 @@ let localeRendered;
 function applyStudyLanguage() {
   document.documentElement.lang = studyLocale === "en" ? "en" : "zh-Hans";
   document.title = translate("学习助手");
+  updateVoiceLanguage();
   $("#locale").textContent = studyLocale === "en" ? "中文" : "English";
   document.querySelectorAll("[data-study-label]").forEach(element => {
     if (element.childElementCount === 0) element.textContent = translate(element.dataset.studyLabel);

@@ -2,7 +2,8 @@
 
 const draftLifetime = 30 * 60_000;
 
-function createDraftCache(storage, canPersist, {clock = Date.now, legacyHome = false, confirmPersistence} = {}) {
+function createDraftCache(storage, canPersist, {clock = Date.now, legacyHome = false, confirmPersistence,
+  pausePersistence = () => false} = {}) {
   const tabDrafts = new Map();
   const sensitiveKey = key => key.startsWith("study-web:") &&
     /:(?:answer:|practice:|material-edit:|followup:|exam-draft:|recall:answer$|course:content$|home$)/.test(key);
@@ -37,14 +38,14 @@ function createDraftCache(storage, canPersist, {clock = Date.now, legacyHome = f
       return entry.value;
     }
     tabDrafts.delete(key);
-    remove(key);
+    if (!pausePersistence()) remove(key);
     return null;
   }
 
   function write(key, value, {persistentValue = value, urgent = false} = {}) {
     if (!key) return false;
     tabDrafts.delete(key);
-    if (value == null || persistentValue == null || !canPersist()) remove(key);
+    if (value == null || persistentValue == null || !canPersist() && !pausePersistence()) remove(key);
     if (value == null) return false;
     const entry = {value, expires: confirmPersistence && !canPersist() ? Infinity : clock() + draftLifetime};
     tabDrafts.set(key, entry);
@@ -78,8 +79,10 @@ function createDraftCache(storage, canPersist, {clock = Date.now, legacyHome = f
       const recallPosition = key.startsWith("study-web:") && key.endsWith(":recall");
       if (!sensitiveKey(key) && !recallPosition) continue;
       if (recallPosition && persistedOnly) continue;
+      if (!all && pausePersistence() && !recallPosition) continue;
       const entry = load(key);
-      if (all || !(entry?.expires > now) || !recallPosition && (!canPersist() || !Object.hasOwn(entry, "value"))) {
+      if (all || !(entry?.expires > now) || !recallPosition &&
+          ((!canPersist() && !pausePersistence()) || !Object.hasOwn(entry, "value"))) {
         remove(key);
       }
     }

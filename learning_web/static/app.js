@@ -8,7 +8,8 @@ const sensitiveDraftAllowed = () => !accountMode ||
   state.draftPolicyKnown !== false && state.profile?.draft_policy === "same_tab_explicit";
 const draftCache = createDraftCache(tabStorage, sensitiveDraftAllowed, {
   legacyHome: !accountMode,
-  confirmPersistence: accountMode ? refreshDraftPolicy : undefined
+  confirmPersistence: accountMode ? refreshDraftPolicy : undefined,
+  pausePersistence: () => accountMode && Boolean(state.account) && state.draftPolicyKnown === false
 });
 let draftPolicyRequest;
 function refreshDraftPolicy() {
@@ -927,6 +928,7 @@ async function connectOnLoad() {
     $("#account-name").textContent = active.user.username;
     for (const id of ["#account-name", "#logout", "#logout-all", "#change-password", "#privacy-center"]) $(id).hidden = false;
     $("#connect").hidden = true;
+    $(".site-header").hidden = false;
     document.body.hidden = false;
     return perform(restoreWorkspace);
   }
@@ -941,11 +943,21 @@ async function connectOnLoad() {
   }
   if (state.token) await perform(restoreWorkspace);
 }
+function startWorkspace() {
+  return connectOnLoad().catch(error => {
+    if (!accountMode) return labelText(status, error.message);
+    if (error.name === "AbortError") return;
+    $(".site-header").hidden = true;
+    show("未能载入账号工作区");
+    document.body.hidden = false;
+    labelText(status, "");
+    result.append(node("p", "账号服务暂时不可用。登录状态没有被清除，可以重试。", "line-note"));
+    actions(result, button("重试连接工作区", startWorkspace, true));
+    focusLearningResult();
+  });
+}
 setupStudyUI();
-connectOnLoad().catch(error => {
-  if (accountMode) window.location.replace("/login");
-  else status.textContent = error.message;
-});
+startWorkspace();
 
 function clearOldBrowserState(keep = "") {
   for (const key of tabStorage.keys()) {
@@ -976,7 +988,7 @@ async function readAccount() {
 }
 
 async function checkAccount() {
-  if (!accountMode || !state.account) return;
+  if (!accountMode || !state.account || !state.profile) return;
   const before = state.workspace;
   try {
     const active = await readAccount();

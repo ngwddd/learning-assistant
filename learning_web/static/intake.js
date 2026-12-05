@@ -187,11 +187,18 @@ async function stageFiles(files) {
   feedback.textContent = messages.join(" ") || "文件已暂存，会用于本次学习。";
 }
 
+function updateVoiceLanguage() {
+  const language = $("#voice-language");
+  if (language && !language.dataset.explicit) language.value = studyLocale === "en" ? "en-US" : "zh-CN";
+}
+
 function setupVoice() {
   const control = $("#voice-input"), feedback = $("#voice-status"), language = $("#voice-language");
   const field = $("#question");
   $("#keyboard-voice").addEventListener("click", () => { field.focus(); labelText(feedback, "可点输入框并使用手机键盘上的麦克风。"); });
   language.hidden = !(window.SpeechRecognition || window.webkitSpeechRecognition) || !window.isSecureContext;
+  language.addEventListener("change", () => { language.dataset.explicit = "true"; });
+  updateVoiceLanguage();
   bindVoice(field, control, feedback, language);
   function attach() {
     for (const target of document.querySelectorAll("textarea:not([data-voice]), #result input:not([type]):not([data-voice]), #result input[type=text]:not([data-voice])")) {
@@ -209,17 +216,18 @@ function setupVoice() {
   }
   attach();
   new MutationObserver(() => {
-    if (speechSession && !usableVoiceField(speechSession.field)) stopVoiceSession();
+    if (speechSession && (!usableVoiceField(speechSession.field) || !usableVoiceField(speechSession.control))) stopVoiceSession();
     attach();
   }).observe(document.body, {childList: true, subtree: true, attributes: true,
-    attributeFilter: ["hidden", "disabled", "readonly"]});
+    attributeFilter: ["hidden", "disabled", "readonly", "open"]});
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) stopVoiceSession();
   });
 }
 
 function usableVoiceField(field) {
-  return field.isConnected && field.getClientRects().length > 0 && !field.disabled && !field.readOnly;
+  return field.isConnected && !field.closest("details:not([open])") &&
+    field.getClientRects().length > 0 && !field.disabled && !field.readOnly;
 }
 
 function stopVoiceSession(message = "") {
@@ -274,8 +282,15 @@ function bindVoice(field, control, feedback, language) {
         next = index + 1;
         const words = event.results[index][0].transcript.trim();
         if (!words) continue;
-        field.value = (field.value + (field.value ? " " : "") + words)
-          .slice(0, field.maxLength < 0 ? undefined : field.maxLength);
+        const start = field.selectionStart ?? field.value.length, end = field.selectionEnd ?? start;
+        const before = field.value.slice(0, start), after = field.value.slice(end);
+        const lead = before && !/\s$/.test(before) ? " " : "";
+        const tail = after && !/^\s/.test(after) ? " " : "";
+        const insert = lead + words + tail;
+        const room = field.maxLength < 0 ? insert.length : Math.max(0, field.maxLength - before.length - after.length);
+        const limited = insert.slice(0, room).replace(/[\uD800-\uDBFF]$/, "");
+        if (!limited.trim()) continue;
+        field.setRangeText(limited, start, end, "end");
         field.dispatchEvent(new Event("input", {bubbles: true}));
         received = true;
       }
