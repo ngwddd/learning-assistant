@@ -821,7 +821,15 @@ function resetWorkspace(token) {
 
 $("#access-form").addEventListener("submit", event => {
   event.preventDefault();
-  resetWorkspace($("#token").value.trim());
+  const input = $("#token");
+  const token = input.value.trim();
+  if (!token) {
+    input.value = "";
+    input.focus();
+    input.reportValidity();
+    return;
+  }
+  resetWorkspace(token);
   $("#token").value = "";
   $("#access-dialog").close();
   perform(restoreWorkspace);

@@ -51,6 +51,16 @@ def corrections(db, items):
             current = item_key(json.loads(original)[index])
             if current in keys:
                 found[current] = (reason, json.loads(replacement))
+    if items:
+        # An already opened repeat may hold a previous replacement, not the original.
+        # Match frozen content (not translated titles alone) before applying a newer correction.
+        candidates = {item_key(item) for item in items}
+        for former, reason, latest in db.execute(
+                "SELECT h.replacement,e.reason,e.replacement FROM quiz_erratum_history h "
+                "JOIN quiz_erratum e ON e.fingerprint=h.fingerprint"):
+            key = item_key(json.loads(former))
+            if key in candidates:
+                found.setdefault(key, (reason, json.loads(latest)))
     return found
 
 

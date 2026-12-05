@@ -221,6 +221,8 @@ def prepare(store, sid, active, spec, *, reason, historical=False, instruction=N
     previous_timing = spec["launch"]["time_plan"]
     rhythm = {"first_session_minutes": first_minutes,
               "sessions_per_week": spec["schedule"]["sessions_per_week"]}
+    if historical:
+        rhythm["weeks"] = spec["schedule"]["weeks"]
     if previous_timing.get("session_minutes_explicit"):
         rhythm["session_minutes"] = spec["schedule"]["session_minutes"]
     timing = course_timing(goal, rhythm, total, previous_timing.get("first_work_minutes", 0))

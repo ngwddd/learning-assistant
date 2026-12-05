@@ -118,6 +118,10 @@ def structure_fingerprint(prompt):
         template = re.sub(r"^(?:find|calculate|compute|determine)\s+", "", template)
         template = re.sub(r"instantaneous rate of change|derivative value", "derivative", template)
         template = re.sub(r"^(.+)的导数$", r"导数:\1", template)
+    if item.kind in ("prose", "choice"):
+        # Quantified amounts, not number-like characters in names or code identifiers.
+        template = re.sub(r"[零〇一二两三四五六七八九十百千万亿]+(?:点[零〇一二三四五六七八九]+)?"
+                          r"(?=元|角|分(?:钟|米|贝)|个|件|次|份|克|千克|米|升|小时|天|秒|辆|本|枚|颗|人)", "#", template)
     template = re.sub(r"\d+(?:[.,]\d+)?", "#", template)
     return item.kind, template
 

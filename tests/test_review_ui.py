@@ -134,6 +134,9 @@ class ReviewFlowTest(TestCase):
             second = {**replacement, "zh": replacement["zh"] + "请选出水平方向的力。"}
             register(store.main, ident, 0, "Clarify direction", second)
             self.assertEqual(corrections(store.main, [items[0]])[key][1], second)
+            from learning_contracts.review_quiz import item_key
+            self.assertEqual(corrections(store.main, [replacement])[item_key(replacement)][1], second)
+            self.assertFalse(corrections(store.main, [second]))
             self.assertEqual(store.main.execute("SELECT reason FROM quiz_erratum_history").fetchone()[0],
                              "Fixture correction")
             self.assertFalse(corrections(store.main, [{**items[0], "en": "Which normal force acts on a banked curve?"}]))
