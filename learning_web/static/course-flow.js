@@ -16,6 +16,17 @@ function courseFrame(course, title, step) {
   }));
   if (step) trail.append(node("span", step));
   result.prepend(trail);
+  if (course.data.latest_stage_feedback && title !== "阶段检查") {
+    const viewFeedback = button("查看上次阶段检查", () => {
+      const latest = course.data.latest_stage_feedback;
+      const previous = result.querySelector("[data-checkpoint-feedback]");
+      const feedback = stageFeedback(latest, latest.criteria);
+      if (previous) previous.replaceWith(feedback);
+      else viewFeedback.after(feedback);
+      feedback.focus();
+    });
+    trail.after(viewFeedback);
+  }
   if (course.unit) learningPoints(course.unit.name, course.lesson?.terms || [], course.unit.practice);
   focusLearningResult();
 }
@@ -149,12 +160,7 @@ async function openCourse(sid, focusReview, stage) {
   if (!unit) {
     courseFrame(course, title);
     if ((practice.complete || data.stage === "G") && !Object.keys(data.mastery_gaps || {}).length) {
-      actions(result, button("查看结课", async () => {
-        await api("learning/week", {session_id: sid});
-        await api("learning/gate", {session_id: sid});
-        const summary = await api("learning/graduate", {session_id: sid});
-        labelText(status, summary.graduation_validity?.status === "valid" ? "课程已确认结课。" : "请先完成复核。");
-      }, true));
+      actions(result, button("查看结课", () => graduationSummary(course), true));
     } else {
       const dates = Object.values(practice.mastery_practice || {}).map(item => item.available_at).filter(Boolean).sort();
       result.append(node("p", dates[0] ? translate("下次复测") + " · " + formatAccountTime(dates[0])

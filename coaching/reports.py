@@ -180,7 +180,8 @@ class LearningReports:
             stage = self.st.complete_session(sid, stats, basis=self.graduation_basis(sid, spec))
         validity = self.graduation_validity(sid, spec, complete=self._all_bands_closed(sid),
                                              mastery_gaps=mastery_gaps, stage=stage, plan_issues=plan_issues)
-        return {"card": card, "stage": stage, "stats": stats, "preview": preview,
+        return {"card": card, "stage": stage, "stats": {**stats, "independent_correct": len(clean),
+                                                        "covered": len(practiced)}, "review": review, "preview": preview,
                 "mastery_gaps": mastery_gaps, "graduation_validity": validity,
                 "graduation_history": self.st.graduation_history(sid)}
 

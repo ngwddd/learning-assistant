@@ -97,7 +97,8 @@ class Application:
                 studio.guard(store, route)
             return 200, intake.extract(args)
         activity_view = route == "learning/lesson" and args.get("activity", {}).get("action") == "view"
-        if route not in _WRITE or activity_view:
+        graduation_preview = route == "learning/graduate" and args.get("preview") is True
+        if route not in _WRITE or activity_view or graduation_preview:
             with self.store() as store:
                 studio.guard(store, route)
                 return 200, public_result(route, self._mutate(store, route, args))

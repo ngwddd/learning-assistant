@@ -130,7 +130,8 @@ def learning_state(st, session, *, summary_only=False, review_details=False):
     launch = spec.get("launch")
     changed_goal = plan_goal_changed(goal, spec)
     coach = Coach(st)
-    status = path_upgrade_status(active, st.checkpoint_results(sid, active["id"]))
+    checkpoint_results = st.checkpoint_results(sid, active["id"])
+    status = path_upgrade_status(active, checkpoint_results)
     evaluated = list(coach._guided_assessments(sid, launch)) if launch else None
     passed = (sorted(coach.method_aware_passes(sid, active, coach.practice_evidence(sid, launch, evaluated=evaluated)))
               if launch else coach.passed_nodes(sid))
@@ -166,11 +167,19 @@ def learning_state(st, session, *, summary_only=False, review_details=False):
     card = cards.path_plan(spec, {**audit, "risks": risks},
                            next_hint=("先读本节讲解，再开始第一道练习。" if launch.get("teaching_mode") == "guided" else
                                       "打开今天的学习任务。") if launch else "")
+    active_band = practice.get("band_code") if practice else None
+    latest = checkpoint_results.get(active_band)
+    feedback = None
+    if latest and latest["status"] != "pass":
+        band = next(item for item in spec["bands"] if item["code"] == active_band)
+        feedback = {**latest, "criteria": [{"id": "c%d" % i, "criterion": text}
+                                          for i, text in enumerate(band["gate"]["rubric"], 1)]}
     return {"ok": True, "session_id": sid, "session": session, "goal": goal, "card": card,
             "path": {"path_id": active["id"], "version": active["version"], "spec": spec},
             "practice": practice, "passed_nodes": passed, "mastery": mastery, "mastery_gaps": mastery_gaps, "graduation_validity": validity,
             "next_action": action, "assessment_needs_recompile": stale_assessment,
             "goal_changed": changed_goal, "upgrade": status,
+            "latest_stage_feedback": feedback,
             "pending_judgments": _pending_judgments(pending, details=review_details)}
 
 

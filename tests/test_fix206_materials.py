@@ -1,8 +1,9 @@
 """Targeted tests for audited study-material defects."""
 
-from base64 import b64encode
+from base64 import b64decode, b64encode
 from contextlib import closing
 from io import BytesIO
+from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from zipfile import ZipFile
@@ -110,3 +111,45 @@ class TextIntakeTests(TestCase):
                                                    "base_revision": 1, "content": "A,B\n3,4"})
             self.assertEqual(item, reopened)
             self.assertEqual(read_material(store.main, item["id"])["content"], content)
+
+
+class CourseEvidenceTests(TestCase):
+    def test_h037_image_upload_registers_evidence_but_does_not_grade(self):
+        from learning_ai.prompts import to_plan
+        from learning_core.assessment import record_checkpoint
+        from learning_core.plans import publish_plan
+        from tests.test_phase1_http import running
+        from tests.test_phase2 import WebModel, expect
+
+        model = WebModel()
+        with TemporaryDirectory() as root, running(root, model) as call:
+            sid = expect(call, "goals/open", {"raw_goal": "学习记账"})["session_id"]
+            scope = {"session_id": sid}
+            target = {**scope, "node_code": "n01"}
+            expect(call, "goals/confirm", {**scope, "terminal": "做出可核对的账单", "hours_week": 2})
+            candidate = model.generate("course_plan", "", {}, {}, max_output_tokens=2000).value
+            candidate["bands"][0]["checkpoint"]["sensory_evidence"] = {"c1": "image"}
+            workspace = Path(root) / "alpha"
+            with closing(Store(workspace)) as st, st.operation():
+                published = publish_plan(st, to_plan(sid, candidate, 0))
+            expect(call, "learning/lesson", {**target, "completed": True})
+            for task in (published["first_session"]["tasks"][0]["id"],
+                         expect(call, "learning/next_exercise", target)["task_id"]):
+                self.assertEqual(expect(call, "learning/submit", {**scope, "task_id": task, "answer": "15"})["result"], "ok")
+            gate = expect(call, "learning/gate", scope)
+            self.assertEqual(gate["checkpoint"]["sensory_evidence"], {"c1": "image"})
+            request = {**scope, "band_code": "B1"}
+            used = expect(call, "model/status", {})["requests"]
+            expect(call, "learning/checkpoint", {**request, "submission": "按原始凭证核对两笔费用。"}, 409)
+            png = ("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMB/axuLskAAAAASUVORK5CYII=")
+            first = expect(call, "learning/checkpoint_image", {**request, "data": png})
+            self.assertEqual(first, expect(call, "learning/checkpoint_image", {**request, "data": png}))
+            self.assertFalse(first["confirmed"])
+            self.assertEqual(expect(call, "model/status", {})["requests"], used)
+            with closing(Store(workspace)) as st, st.operation():
+                artifact = st.artifact_get(sid, first["artifact_id"])
+                self.assertEqual(Path(artifact["path"]).read_bytes(), b64decode(png))
+                self.assertNotIn("B1", st.checkpoint_results(sid))
+                result = record_checkpoint(st, {**request, "submission_artifact_id": first["artifact_id"],
+                    "results": [{"id": "c1", "status": "undecidable", "evidence": "图片只有一个样本像素，没有足够的可读凭证。"}]})
+                self.assertEqual(result["status"], "undecidable")
