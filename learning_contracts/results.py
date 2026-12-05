@@ -31,7 +31,8 @@ def _path(value):
 
 
 def _day(value):
-    return {**_pick(value, "ok minutes estimated_minutes remaining_daily_minutes quota next_action"),
+    return {**_pick(value, "ok minutes estimated_minutes remaining_daily_minutes remaining_weekly_minutes "
+                           "paused_until message quota next_action"),
             "warnings": _strings(value.get("warnings", [])),
             **({"next_task": _pick(value["next_task"], "node_code kind assessment_purpose practice_role minutes")}
                if value.get("next_task") else {}),

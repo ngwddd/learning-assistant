@@ -5,9 +5,10 @@ from teaching_policy import corrected_inquiry, apply_inquiry_erratum, flat_turn_
 from time import time
 
 from learning_core.coach import Coach
+from coaching.budget import daily_budget
 from coaching.practice import _public_task
 from errors import ToolError
-from learning_policy import verified_attempt
+from learning_policy import budget_seconds, verified_attempt
 from problem_identity import same_problem
 from learning_core.teaching import get_lesson
 from learning_core import domain, domain_checks, knowledge, method_execution, replanning, retention
@@ -23,6 +24,24 @@ from storage.common import _load, nid
 from learning_ai.provider import network_status
 
 from learning_contracts.course import ROUTES, READ_ONLY, MODEL
+
+
+def _exercise_budget(store, sid, spec):
+    if paused_until := store.is_paused(sid):
+        raise ToolError("E_CONFLICT", f"课程暂停至 {paused_until}。恢复后可以继续练习。")
+    budget = daily_budget(store, sid, spec, requested=None, extension_minutes=None)
+    remaining = budget["remaining_daily_minutes"]
+    if remaining is None:
+        remaining = budget["remaining_weekly_minutes"]
+    return remaining
+
+
+def _check_exercise_duration(minutes, remaining):
+    if remaining == 0:
+        raise ToolError("E_EXERCISE_DURATION", "今天可用的课程时间已用完，下次可以从这里继续。")
+    if minutes is not None and (minutes <= 0 or remaining is not None and minutes > remaining):
+        raise ToolError("E_EXERCISE_DURATION", f"生成的练习无法在剩余 {remaining} 分钟内完成，未保存。请重试生成短题。"
+                        if remaining is not None else "练习预计用时无效，未保存。请重试。")
 
 
 def _require_activity(store, args):
@@ -188,13 +207,18 @@ def execute_local(store, route, args):
         scope = Coach(store).practice_scope(sid, active["spec"])
         if code not in scope["review_nodes"]:
             raise ToolError("E_CONFLICT", "此复测未到期或已经暂停")
+        remaining = _exercise_budget(store, sid, active["spec"])
+        if remaining == 0:
+            return {"tasks": []}
         professional = scope["mastery_practice"].get(code, {}).get("professional_review_id")
         tasks = store.main.execute("SELECT * FROM task "
                                    "WHERE session_id=? AND node_code=? AND kind='review' AND state='pending' "
                                    "AND (? IS NULL OR json_extract(problem_context,'$.problem_family')=?) "
-                                   "ORDER BY rowid DESC LIMIT 1",
+                                   "ORDER BY rowid DESC",
                                    (sid, code, professional, f"professional_review:{professional}"))
-        return {"tasks": [_public_task(task) for task in tasks]}
+        task = next((item for item in tasks if remaining is None
+                     or budget_seconds(0, item["est_minutes"]) <= remaining * 60), None)
+        return {"tasks": [_public_task(task)] if task is not None else []}
     if route == "learning/sources":
         need_session(store, sid)
         items = store.research_list(sid)
@@ -433,6 +457,8 @@ def prepare_model(app, route, args):
             context = replanning.model_context(store, sid, active, anchor, chosen, args["instruction"])
             context["domain_strategy"] = domain.confirmed_profile(store, sid, store.goal_get(sid))
         elif route == "learning/next_exercise":
+            remaining = _exercise_budget(store, sid, active["spec"])
+            _check_exercise_duration(None, remaining)
             _require_activity(store, args)
             node = next((node for node in active["spec"]["nodes"] if node["code"] == args["node_code"]), None)
             kind = "review" if args.get("review", False) else "new"
@@ -497,6 +523,9 @@ def prepare_model(app, route, args):
         segment = prompts.replan_segment(answer, active["spec"]["launch"]["first_session_minutes"])
     elif route == "learning/next_exercise":
         instructions = prompts.TRANSFER if transfer else prompts.PRACTICE
+        if remaining is not None:
+            instructions += (f" 本次只出一道可在 {remaining} 分钟内完整作答的短题。"
+                             "缩小题目范围，不要只把预计用时写短。")
         if transfer:
             context["practice_role"] = "transfer"
         if diagnostic:
@@ -508,6 +537,7 @@ def prepare_model(app, route, args):
                              "保留必要条件，不能只重述原题或照搬讲解例题。")
         answer, usage = app.generate_checked_exercises("practice_question", instructions, context,
             prompts.TRANSFER_SCHEMA if transfer else prompts.EXERCISE_SCHEMA, 1250, lambda value: (value,))
+        _check_exercise_duration(answer["minutes"], remaining)
         if transfer and (example_prompt := (context["lesson"].get("example") or {}).get("prompt")) and same_problem(answer["prompt"], example_prompt):
             raise ToolError("E_EXERCISE_ALIGNMENT", "迁移题须与讲解例题采用不同情境")
         if previous:
@@ -534,6 +564,7 @@ def prepare_model(app, route, args):
                 "reuse_basis": {"anchor": anchor, "chosen": chosen, "instruction": args["instruction"],
                                 **{key: basis[key] for key in tracked}}})
         elif route == "learning/next_exercise":
+            _check_exercise_duration(answer["minutes"], _exercise_budget(store, sid, current["spec"]))
             _require_activity(store, args)
             exercise = prompts.exercise_args(answer)
             if context["node_strategy"]["method"] in ("proof", "code", "training"):

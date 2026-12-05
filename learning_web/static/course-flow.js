@@ -244,6 +244,14 @@ function courseExample(course, allowPractice = true) {
 
 async function coursePractice(course, retry) {
   const {sid, data, code, review} = course;
+  const day = await api("learning/day", {session_id: sid});
+  if (day.paused_until || (day.remaining_daily_minutes ?? day.remaining_weekly_minutes) === 0) {
+    courseFrame(course, course.unit.name, review ? "复测" : "练习");
+    result.append(node("p", day.paused_until ? day.message
+      : day.warnings?.[0] || "今天的学习时间已用完。下次可以从这里继续。", "lesson-copy"));
+    actions(result, button("回看例子", () => readCourseExample(course)));
+    return;
+  }
   if (!review && data.practice?.method_nodes?.[code]) {
     const chain = await api("domain/execution", courseScope(course));
     if (!chain.execution_passed) {
@@ -253,21 +261,17 @@ async function coursePractice(course, retry) {
       return;
     }
   }
-  let day, task;
+  let task;
   if (review) {
     const current = await api("learning/review_tasks", courseScope(course));
     task = current.tasks[0];
   } else {
-    day = await api("learning/day", {session_id: sid});
     task = day.tasks.find(item => item.node_code === code);
   }
   if (task) return courseExercise(course, task);
   courseFrame(course, course.unit.name, review ? "复测" : "练习");
-  const waiting = day && (day.remaining_daily_minutes === 0 || day.warnings?.length && !day.next_task);
-  if (waiting) {
-    result.append(node("p", day.warnings?.[0] || "今天的学习时间已用完。下次可以从这里继续。", "lesson-copy"));
-    actions(result, button("回看例子", () => readCourseExample(course)));
-    return;
+  if (day.warnings?.length && !day.next_task) {
+    result.append(node("p", day.warnings[0], "lesson-copy"));
   }
   const failure = node("p", "", "practice-hint");
   failure.hidden = true;
@@ -278,9 +282,10 @@ async function coursePractice(course, retry) {
     try {
       await api("learning/next_exercise", {...courseScope(course), review, ...(retry && {retry_task_id: retry})});
     } catch (error) {
-      if (!["E_MODEL_OUTPUT", "E_SCHEMA", "E_EXERCISE_ALIGNMENT"].includes(error.code)) throw error;
+      if (!["E_MODEL_OUTPUT", "E_SCHEMA", "E_EXERCISE_ALIGNMENT", "E_EXERCISE_DURATION"].includes(error.code)) throw error;
       failure.hidden = false;
-      labelText(failure, "这道练习没能生成。可以重试，或回看例子。");
+      labelText(failure, error.code === "E_EXERCISE_DURATION" ? error.message
+        : "这道练习没能生成。可以重试，或回看例子。");
       labelText(control, "重试生成");
       return;
     }
