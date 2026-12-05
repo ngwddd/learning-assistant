@@ -1,6 +1,7 @@
 """Operator-controlled erasure and replay from an external deletion ledger."""
 
 from contextlib import ExitStack
+from datetime import datetime, timezone
 from hashlib import sha256
 import json
 import os
@@ -153,8 +154,12 @@ def purge_approved(store, registry, username, request_id, location, ledger_id, *
         if (account["status"] != "disabled" or account["hold"] != request_id or account["request_id"] != request_id):
             raise ValueError("Account is not frozen for the supplied deletion request")
         ident, now = account["id"], int(time())
-        if not _ID.fullmatch(ident) or now < account["updated_at"] + RETENTION_SECONDS:
-            raise ValueError("Deletion retention window has not elapsed")
+        if not _ID.fullmatch(ident):
+            raise ValueError("Invalid account ID in the approved request")
+        eligible_at = account["updated_at"] + RETENTION_SECONDS
+        if now < eligible_at:
+            date = datetime.fromtimestamp(eligible_at, timezone.utc).isoformat()
+            raise ValueError(f"Deletion retention window has not elapsed; earliest purge: {date}")
         marker = entries.get(ident)
         if marker and marker["request_id"] != request_id:
             raise ValueError("Deletion ledger conflicts with the approved request")

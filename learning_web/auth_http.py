@@ -6,7 +6,7 @@ import json
 import sqlite3
 
 from errors import ToolError
-from .auth_service import AuthError
+from .auth_service import AuthError, password_minimum
 from . import account_profile
 
 
@@ -110,6 +110,8 @@ class AccountHTTP:
         except (json.JSONDecodeError, UnicodeError, RecursionError):
             return handler._response(400, {"code": "E_SCHEMA"})
         except ValueError:
-            return handler._response(400, {"code": "E_SCHEMA" if path in account_profile.WRITE_FIELDS else "E_PASSWORD_POLICY"})
+            if path in account_profile.WRITE_FIELDS:
+                return handler._response(400, {"code": "E_SCHEMA"})
+            return handler._response(400, {"code": "E_PASSWORD_POLICY", "minimum_length": password_minimum()})
         except (sqlite3.Error, OSError):
             return handler._response(503, {"code": "E_BUSY", "retry_after_s": 2})

@@ -149,7 +149,8 @@ CREATE TABLE IF NOT EXISTS tpl_review(
   key        TEXT NOT NULL,
   verdict    TEXT,
   reason     TEXT,
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  template_version INTEGER CHECK(template_version > 0)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_tpl_key_ver ON template(key, version);
 """
@@ -162,12 +163,15 @@ def apply_schema(conn, ddl):
 
 
 def migrate_tpl(conn):
-    """Add the review state to template libraries created before review tooling."""
+    """Add review state and preserve unknown versions for historical verdicts."""
     with conn:
         conn.execute("BEGIN IMMEDIATE")
         columns = {row[1] for row in conn.execute("PRAGMA table_info(template)")}
         if "status" not in columns:
             conn.execute("ALTER TABLE template ADD COLUMN status TEXT NOT NULL DEFAULT 'pending'")
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(tpl_review)")}
+        if "template_version" not in columns:
+            conn.execute("ALTER TABLE tpl_review ADD COLUMN template_version INTEGER CHECK(template_version > 0)")
 
 
 WEB_DDL = """

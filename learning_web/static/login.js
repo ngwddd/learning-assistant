@@ -7,7 +7,6 @@ const copy = {
   username: ["用户名", "Username"], password: ["密码", "Password"],
   show: ["显示", "Show"], hide: ["隐藏", "Hide"],
   newPassword: ["新密码", "New password"], currentPassword: ["当前密码", "Current password"],
-  passwordHelp: ["至少 8 个字符，避免常见密码。", "Use at least 8 characters and avoid common passwords."],
   confirmPassword: ["再次输入新密码", "Confirm new password"],
   mismatch: ["两次输入的密码不一致。", "The new passwords do not match."],
   capsLock: ["大写锁定已开启。", "Caps Lock is on."],
@@ -21,7 +20,7 @@ const copy = {
   changeIntro: ["验证当前密码后，设置新密码即可继续学习。", "Confirm your current password, then choose a new one to continue."],
   working: ["处理中…", "Working…"], missing: ["请填写表单中的必填项。", "Fill in the required fields."],
   denied: ["用户名或凭据不正确，或账号暂不可用。", "The username or credential is incorrect, or the account is unavailable."],
-  policy: ["请使用至少 8 个字符且不易猜测的新密码。", "Choose a hard-to-guess password of at least 8 characters."],
+  passwordTooLong: ["新密码最多 128 个字符。", "New passwords can contain at most 128 characters."],
   busy: ["服务暂时繁忙，请稍后再试。", "The service is busy. Try again shortly."],
   limit: ["尝试过于频繁，请稍后再试。", "Too many attempts. Please wait before trying again."],
   network: ["暂时无法连接。请检查网络并重试。", "Could not connect. Check your network and try again."],
@@ -32,14 +31,14 @@ const copy = {
 let language = deviceStorage.getItem("study-locale") === "en" ? 1 : 0;
 let theme = deviceStorage.getItem("study-theme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
 let mode = "signIn", session, message, retryUntil = 0, cooldown;
-let passwordMinimum = 15;
+let passwordMinimum = null;
 const form = field("login-form");
 const submitLogin = form.querySelector("[type=submit]");
 const username = field("login-name"), secret = field("login-secret"), replacement = field("new-secret");
 const confirmation = field("confirm-secret"), capsNotice = field("caps-notice");
 const t = key => ["passwordHelp", "policy"].includes(key)
-  ? copy[key][language].replace("8", String(passwordMinimum)) : copy[key][language];
-loadPasswordMinimum().then(minimum => { passwordMinimum = minimum; paint(); });
+  ? passwordPolicyMessage(passwordMinimum, language === 1) : copy[key][language];
+loadPasswordMinimum().then(minimum => { if (minimum != null) passwordMinimum = minimum; paint(); });
 
 function paint() {
   document.documentElement.lang = language ? "en" : "zh-Hans";
@@ -61,7 +60,8 @@ function setMode(next) {
   secret.value = "";
   secret.type = "password";
   secret.autocomplete = mode === "activate" ? "off" : "current-password";
-  secret.maxLength = mode === "activate" ? 256 : 128;
+  // A valid Unicode character can occupy two UTF-16 code units in the browser.
+  secret.maxLength = 256;
   field("show-secret").dataset.copy = "show";
   field("show-secret").setAttribute("aria-pressed", "false");
   replacement.value = confirmation.value = "";
@@ -132,8 +132,10 @@ form.onsubmit = async event => {
     paint();
     return;
   }
-  if (mode !== "signIn" && (replacement.value !== confirmation.value || [...replacement.value.trim()].length < passwordMinimum)) {
-    message = replacement.value !== confirmation.value ? "mismatch" : "policy";
+  const length = [...replacement.value].length;
+  if (mode !== "signIn" && (replacement.value !== confirmation.value || length > 128 ||
+      passwordMinimum != null && length < passwordMinimum)) {
+    message = replacement.value !== confirmation.value ? "mismatch" : length > 128 ? "passwordTooLong" : "policy";
     paint();
     (message === "mismatch" ? confirmation : replacement).focus();
     return;
@@ -150,6 +152,7 @@ form.onsubmit = async event => {
     secret.value = replacement.value = confirmation.value = "";
     window.location.replace("/app");
   } catch (error) {
+    if (error.message === "E_PASSWORD_POLICY" && error.minimum != null) passwordMinimum = error.minimum;
     message = ({E_AUTH: "denied", E_PASSWORD_POLICY: "policy", E_RATE_LIMIT: "limit", E_BUSY: "busy"})[error.message]
       || (error.status >= 500 ? "busy" : "network");
     if (error.retry > 0) {

@@ -1,9 +1,10 @@
 """Filesystem layout for deployed user workspaces."""
 
-from contextlib import closing
+from contextlib import closing, ExitStack
 from pathlib import Path
 import sqlite3
 from storage.security_gateway import connect
+from store import runtime_prepared
 
 
 def workspace_paths(root, names):
@@ -24,11 +25,15 @@ def databases(workspace):
     return files
 
 
-def ready(workspaces):
+def ready(workspaces, *, prepared_only=False):
     try:
         for workspace in workspaces:
-            for path in databases(workspace):
-                with closing(connect(path, mode="ro", timeout=1)) as db:
+            with ExitStack() as stack:
+                dbs = [stack.enter_context(closing(connect(path, mode="ro", timeout=1)))
+                       for path in databases(workspace)]
+                if prepared_only and not runtime_prepared(*dbs):
+                    return False
+                for db in dbs:
                     db.execute("PRAGMA schema_version").fetchone()
     except (sqlite3.Error, OSError, ValueError):
         return False

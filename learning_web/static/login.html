@@ -38,10 +38,10 @@
       </div>
       <div id="new-secret-group" hidden>
         <label for="new-secret" data-copy="newPassword">新密码</label>
-        <input id="new-secret" type="password" autocomplete="new-password" minlength="8" maxlength="128" aria-describedby="new-secret-help">
-        <p id="new-secret-help" class="line-note" data-copy="passwordHelp">至少 8 个字符，避免常见密码。</p>
+        <input id="new-secret" type="password" autocomplete="new-password" maxlength="256" aria-describedby="new-secret-help">
+        <p id="new-secret-help" class="line-note" data-copy="passwordHelp">请使用足够长且不易猜测的新密码。</p>
         <label for="confirm-secret" data-copy="confirmPassword">再次输入新密码</label>
-        <input id="confirm-secret" type="password" autocomplete="new-password" minlength="8" maxlength="128">
+        <input id="confirm-secret" type="password" autocomplete="new-password" maxlength="256">
       </div>
       <p class="line-note" id="caps-notice" data-copy="capsLock" hidden>大写锁定已开启。</p>
       <p class="login-feedback" id="login-feedback" role="status" aria-live="polite" hidden></p>

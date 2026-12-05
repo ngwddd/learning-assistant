@@ -1009,10 +1009,9 @@ $("#logout").addEventListener("click", () => perform(async () => {
 }, $("#logout")));
 let accountOperation;
 $("#privacy-center").addEventListener("click", () => perform(() => leaveActiveExam(privacyCenter), $("#privacy-center")));
-let accountPasswordMinimum = 15;
+let accountPasswordMinimum = null;
 if (accountMode) loadPasswordMinimum().then(minimum => {
-  accountPasswordMinimum = minimum;
-  for (const id of ["#account-new", "#account-confirm"]) $(id).minLength = minimum;
+  if (minimum != null) accountPasswordMinimum = minimum;
 });
 function showAccountDialog(operation, title) {
   accountOperation = operation;
@@ -1040,6 +1039,16 @@ $("#account-form").addEventListener("submit", async event => {
     confirmation.focus();
     return;
   }
+  if (changing) {
+    const length = [...replacement.value].length;
+    if (length > 128 || accountPasswordMinimum != null && length < accountPasswordMinimum) {
+      $("#account-message").textContent = length > 128 ?
+        (studyLocale === "en" ? "New passwords can contain at most 128 characters." : "新密码最多 128 个字符。") :
+        passwordPolicyMessage(accountPasswordMinimum, studyLocale === "en");
+      replacement.focus();
+      return;
+    }
+  }
   const data = {current_password: current.value, ...(changing && {new_password: replacement.value})};
   const controls = [...$("#account-form").querySelectorAll("input,button")].filter(control => !control.disabled);
   controls.forEach(control => { control.disabled = true; });
@@ -1052,10 +1061,12 @@ $("#account-form").addEventListener("submit", async event => {
     $("#account-dialog").close();
     labelText(status, "密码已修改，其他设备已退出。");
   } catch (error) {
-    const message = ({E_AUTH: "当前密码不正确或登录已过期。", E_PASSWORD_POLICY: "请使用不同且不易猜测的 8 字符以上密码。",
+    const message = ({E_AUTH: "当前密码不正确或登录已过期。",
       E_RATE_LIMIT: "尝试过于频繁，请稍后再试。"})[error.message] || "暂时无法完成，请稍后重试。";
-    if (error.message === "E_PASSWORD_POLICY") $("#account-message").textContent =
-      translate(message).replace("8", String(accountPasswordMinimum));
+    if (error.message === "E_PASSWORD_POLICY") {
+      if (error.minimum != null) accountPasswordMinimum = error.minimum;
+      $("#account-message").textContent = passwordPolicyMessage(accountPasswordMinimum, studyLocale === "en");
+    }
     else labelText($("#account-message"), message);
   } finally {
     controls.forEach(control => { control.disabled = false; });

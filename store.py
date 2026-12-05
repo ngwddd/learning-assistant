@@ -31,6 +31,15 @@ practice_slot practice_observation practice_cycle_change study_agenda study_pref
 RUNTIME_SCHEMA = "runtime_schema_3"
 
 
+def _runtime_signatures(main, templates):
+    return ":".join(str(db.execute("PRAGMA schema_version").fetchone()[0]) for db in (main, templates))
+
+
+def runtime_prepared(main, templates):
+    marker = main.execute("SELECT value FROM meta WHERE key=?", (RUNTIME_SCHEMA,)).fetchone()
+    return bool(marker and marker[0] == _runtime_signatures(main, templates))
+
+
 class Store(SessionRecords, PlanRecords, PracticeRecords, AssessmentRecords, EvidenceRecords, TemplateRecords,
             BackupRecords, LessonRecords):
     def __init__(self, root, *, input_roots=(), schema_cache=None, runtime=False, create=True, prepared_only=False):
@@ -105,15 +114,16 @@ class Store(SessionRecords, PlanRecords, PracticeRecords, AssessmentRecords, Evi
             apply_schema(self.tpl, TPL_DDL)
             self._migrate_tpl()
             self._remember_schema(self.tpl_path, self.tpl)
-        signatures = ":".join(str(db.execute("PRAGMA schema_version").fetchone()[0]) for db in (self.main, self.tpl))
+        self._stamp_runtime_schema()
+
+    def _stamp_runtime_schema(self):
+        signatures = _runtime_signatures(self.main, self.tpl)
         with self.main:
             self.main.execute("INSERT INTO meta VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value "
                               "WHERE meta.value<>excluded.value", (RUNTIME_SCHEMA, signatures))
 
     def prepared(self):
-        marker = self.main.execute("SELECT value FROM meta WHERE key=?", (RUNTIME_SCHEMA,)).fetchone()
-        signatures = ":".join(str(db.execute("PRAGMA schema_version").fetchone()[0]) for db in (self.main, self.tpl))
-        return bool(marker and marker[0] == signatures)
+        return runtime_prepared(self.main, self.tpl)
 
     def _restrict_runtime(self):
         restrict(self.main, STUDY_TABLES)
