@@ -365,7 +365,7 @@ def verify_material_scope(browser):
             page.locator("#result .current-materials").get_by_text(filename).wait_for()
             page.locator("#result summary").get_by_text("复习与资料", exact=True).click()
             page.get_by_role("button", name="相关视频").click()
-            page.get_by_role("button", name="返回记录").click()
+            page.get_by_role("button", name="返回讲解", exact=True).click()
             page.locator("#result .current-materials").get_by_text(filename).wait_for()
             follow("原题追问")
             assert marker in model.inquiries[-1]["learner_materials"]
