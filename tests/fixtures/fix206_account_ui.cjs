@@ -11,7 +11,7 @@ const run = vm.runInContext(`(async () => {
     return {tag, text, children: [], attrs: {}, value: '',
       append(...children) { this.children.push(...children); },
       replaceChildren(...children) { this.children = children; },
-      setAttribute(key, value) { this.attrs[key] = value; }, focus() {}};
+      setAttribute(key, value) { this.attrs[key] = value; }, addEventListener() {}, focus() {}};
   }
   const $ = () => dom(), section = text => dom('section', text), node = dom;
   const button = (text, click) => Object.assign(dom('button', text), {click});
