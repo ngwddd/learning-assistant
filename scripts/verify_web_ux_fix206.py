@@ -257,6 +257,12 @@ def check_dictation(browser, origin):
     page.locator(".voice-tools summary").click()
     expect(page.locator("#voice-input")).to_have_text("Start dictation")
     assert page.evaluate("window.recognition.aborted")
+    page.locator("#history-page").click()
+    page.locator("#material-library").click()
+    page.get_by_role("button", name="Add material", exact=True).click()
+    page.locator("#result textarea").fill("")
+    page.locator("#result .dictation").last.click()
+    assert page.evaluate("window.recognition.lang") == "en-US"
     page.close()
 
 def check_cookie_feedback(browser_type, origin):
