@@ -116,9 +116,8 @@ async function privacyCenter(savedProfile) {
   });
   settings.append(nameStatus);
   const locale = selection("语言", settings, [["zh", "中文"], ["en", "English"]]);
-  let localeChanged = false;
-  locale.addEventListener("change", () => { localeChanged = true; });
   locale.value = profile.revision ? profile.locale : studyLocale;
+  settings.append(node("p", "保存时会同时把所选语言应用到此页面。", "line-note"));
   const timezoneHelp = node("p", "请输入有效的时区，例如 Asia/Kuala_Lumpur。", "line-note");
   timezoneHelp.id = "account-timezone-help";
   const timezone = input("时区（IANA）", settings, field => {
@@ -155,7 +154,7 @@ async function privacyCenter(savedProfile) {
       enforceDraftPolicy();
       accountChannel?.postMessage("privacy");
     }
-    if (updated.locale !== studyLocale && (localeChanged || updated.locale !== profile.locale || !profile.revision)) {
+    if (updated.locale !== studyLocale) {
       studyLocale = updated.locale;
       deviceStorage.setItem("study-locale", studyLocale);
       applyStudyLanguage();
