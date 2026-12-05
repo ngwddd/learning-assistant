@@ -281,6 +281,7 @@ def prepare_model(app, route, args):
         if len(excerpts) + len(references) > 4:
             raise ToolError("E_SCHEMA", "最多选择四份资料")
         material_versions = []
+        pinned_contents = []
         parent_digest = None
         inherited_sources = []
         if relation:
@@ -292,6 +293,7 @@ def prepare_model(app, route, args):
                 source = knowledge_records.read_material(store.main, ref["id"], ref["revision"], for_planning=True)
                 material_versions.append({key: source[key] for key in ("id", "revision", "digest", "title")})
                 excerpts.append(source["content"])
+                pinned_contents.append(source["content"])
             if excerpts:
                 context["learner_materials"] = excerpts
             if material_versions:
@@ -344,6 +346,7 @@ def prepare_model(app, route, args):
             answer["followups"] = branches[:branch_limit]
 
         direct_source = bool(excerpts)
+        requires_temporary = not material_digests <= knowledge_records.material_scope(pinned_contents)
 
         def save(store):
             for source in material_versions:
@@ -361,6 +364,7 @@ def prepare_model(app, route, args):
                                                  "parent_digest": parent_digest, "mode": mode, "used_materials": bool(source_ids),
                                                  "material_sources": source_ids,
                                                  "material_versions": material_versions,
+                                                 "requires_temporary_materials": requires_temporary,
                                                  "material_digests": sorted(material_digests),
                                                  "material_inherited_from": parent_id if inherited_sources else None,
                                                  "followups": answer["followups"],
@@ -368,7 +372,8 @@ def prepare_model(app, route, args):
             presented = dict(answer)
             presented["answer"] = apply_inquiry_erratum(args["question"], answer["answer"], presented) or answer["answer"]
             return {**presented, "knowledge_id": ident, "source_status": "unverified",
-                    "used_materials": bool(source_ids), "material_versions": material_versions, "usage": usage}
+                    "used_materials": bool(source_ids), "material_versions": material_versions,
+                    "requires_temporary_materials": requires_temporary, "usage": usage}
         return save
     sid = args["session_id"]
     if route in ("domain/profile", "domain/research"):

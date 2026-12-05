@@ -87,6 +87,12 @@
           <input type="file" id="material-files" accept=".txt,.md,.csv,.tsv,.docx" multiple hidden>
         </div>
         <p id="material-limits" class="line-note" data-study-label="最多 3 份，每份 1 MB。支持文本、表格文本和 Word DOCX。可预览摘录并保存到资料库。">最多 3 份，每份 1 MB。支持文本、表格文本和 Word DOCX。可预览摘录并保存到资料库。</p>
+        <label for="material-encoding">文本或表格文件编码</label>
+        <select id="material-encoding">
+          <option value="" data-study-label="默认（表格自动识别 Unicode）">默认（表格自动识别 Unicode）</option>
+          <option value="gb18030">GB18030</option>
+          <option value="windows-1252">Windows-1252</option>
+        </select>
         <p id="material-status" class="line-note" role="status"></p>
         <ul id="material-draft" class="plain-list"></ul>
       </details>

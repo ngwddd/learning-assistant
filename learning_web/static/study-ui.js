@@ -28,6 +28,14 @@ const labelsEN = {
   "暂存区最多保留 3 份资料。":"You can stage up to 3 files.",
   "暂存区已满":"The attachment area is full.",
   "无法读取文件":"Unable to read the file.",
+  "文件编码无法识别，请明确选择编码或另存为 UTF-8。":"The encoding could not be identified. Choose it explicitly or save the file as UTF-8.",
+  "文本或表格文件编码":"Text or spreadsheet encoding",
+  "默认（表格自动识别 Unicode）":"Default (automatically detect Unicode for spreadsheets)",
+  "正文已完整替换，不再沿用原文件的提取提示":"This is a complete replacement. Do not carry over the original file's extraction notices.",
+  "同一份资料只能选择一个版本用于课程。":"Select one version of a material per course.",
+  "正在恢复已选资料版本，恢复后即可提交。":"Restoring selected material revisions. Wait before submitting.",
+  "部分已选资料版本暂不可用。仍保留原引用，可重试或明确不使用。":"Some selected revisions are unavailable. The original references were kept; retry or choose to continue without them.",
+  "重试恢复资料版本":"Retry loading revisions",
   "已截取前 3000 字。":"Only the first 3,000 characters were extracted.",
   "只读取 PDF 的前 12 页。":"Only the first 12 PDF pages were read.",
   "只保存前 3000 字的摘录。":"Only the first 3,000 characters will be saved.",
@@ -693,7 +701,11 @@ async function openQuiz(id, title, initial, back, {omitExplanation = false, coun
   show(title);
   const panel = node("div", "", "quiz-page");
   result.append(panel);
+  let variantFields = [];
+  let variantExcerpts = [];
   function render(focus = false) {
+    if (variantFields.length) variantExcerpts = variantFields.map(field => field.value);
+    variantFields = [];
     panel.replaceChildren();
     const items = activeItems();
     const variant = retest && data.retest.kind === "variant";
@@ -716,19 +728,25 @@ async function openQuiz(id, title, initial, back, {omitExplanation = false, coun
       if (data.variant_available === false) panel.append(node("p", translate("请选择原资料重新创建自测。"), "line-note"));
       else if (!data.retest?.items.some(item => !item.retired && item.selected == null)) {
         const refs = (data.material_versions || []).map(({id, revision}) => ({id, revision}));
-        const fields = [];
+        const fields = variantFields;
         if (data.variant_needs_sources) {
           const sources = section("原自测资料");
-          const addExcerpt = () => {
-            if (refs.length + fields.length < 4) fields.push(input("原始摘录", sources, field => {field.maxLength = 3000;}, "textarea"));
+          const addExcerpt = (value = "") => {
+            if (refs.length + fields.length < 4) fields.push(input("原始摘录", sources, field => {
+              field.maxLength = 3000;
+              field.value = value;
+            }, "textarea"));
           };
-          if (!refs.length) addExcerpt();
-          if (refs.length < 4) actions(sources, button("添加原始摘录", addExcerpt));
+          if (variantExcerpts.length) variantExcerpts.forEach(addExcerpt);
+          else if (!refs.length) addExcerpt();
+          if (refs.length < 4) actions(sources, button("添加原始摘录", () => addExcerpt()));
           panel.append(sources);
         }
         actions(panel, button("生成变式题", async () => {
           const materials = fields.map(field => field.value.trim()).filter(Boolean);
           data = await api("quiz/variant", {id, ...(refs.length && {material_refs: refs}), ...(materials.length && {materials})});
+          variantFields = [];
+          variantExcerpts = [];
           retest = true;
           index = position();
           render(true);

@@ -88,9 +88,15 @@ function showMissingAttachments() {
   status.replaceChildren();
   if (missingAttachmentCount) status.append(node("p", translate("刷新后需要重新选择附件") + " · " + missingAttachmentCount, "line-note"));
   if (missingExcerpt) status.append(node("p", "上次的摘录未缓存。请重新粘贴，或明确不再使用。", "line-note"));
-  if (missingAttachmentCount || missingExcerpt) actions(status, button("不使用缺少的资料", () => {
+  if (restoringMaterialRefs) status.append(node("p", "正在恢复已选资料版本，恢复后即可提交。", "line-note"));
+  else if (pendingMaterialRefs.length) {
+    status.append(node("p", "部分已选资料版本暂不可用。仍保留原引用，可重试或明确不使用。", "line-note"));
+    actions(status, button("重试恢复资料版本", restorePinnedMaterials));
+  }
+  if (!restoringMaterialRefs && (missingAttachmentCount || missingExcerpt || pendingMaterialRefs.length)) actions(status, button("不使用缺少的资料", () => {
     missingAttachmentCount = 0;
     missingExcerpt = false;
+    pendingMaterialRefs = [];
     showMissingAttachments();
     saveHomeDraft();
   }));
@@ -101,9 +107,12 @@ function clearIntake(materials = []) {
   stagedMaterials = materials.filter(item => item.filename).map(item => ({...item}));
   missingAttachmentCount = 0;
   missingExcerpt = false;
+  pendingMaterialRefs = [];
+  restoringMaterialRefs = false;
   showMissingAttachments();
   $("#materials").value = materials.find(item => !item.filename)?.content || "";
   $("#material-files").value = "";
+  $("#material-encoding").value = "";
   stopVoiceSession();
   $("#voice-status").textContent = "";
   setMaterialStatus();
@@ -199,11 +208,12 @@ async function stageFiles(files) {
   if (!state.token) throw new Error(translate("请先连接工作区再添加文件"));
   const {workspace} = state;
   const revision = intakeRevision;
+  const encoding = $("#material-encoding").value;
   const isCurrent = () => revision === intakeRevision && !workspace.signal.aborted;
   const messages = [];
   for (const file of files) {
     if (!isCurrent()) return;
-    if (stagedMaterials.length >= 3) {
+    if (stagedMaterials.length + pendingMaterialRefs.length >= 3) {
       messages.push(["暂存区最多保留 3 份资料。"]);
       break;
     }
@@ -221,13 +231,14 @@ async function stageFiles(files) {
         messages.push(["此附件已暂存。", file.name]);
         continue;
       }
-      const excerpt = await api("library/extract", {filename: file.name, data});
+      const useEncoding = encoding && [".txt", ".csv", ".tsv"].includes(suffix);
+      const excerpt = await api("library/extract", {filename: file.name, data, ...(useEncoding && {encoding})});
       if (!isCurrent()) return;
       if (stagedMaterials.some(item => item.digest === digest)) {
         messages.push(["此附件已暂存。", file.name]);
         continue;
       }
-      if (stagedMaterials.length >= 3) throw new Error("暂存区已满");
+      if (stagedMaterials.length + pendingMaterialRefs.length >= 3) throw new Error("暂存区已满");
       stagedMaterials.push({id: crypto.randomUUID(), filename: file.name, digest, ...excerpt});
       if (missingAttachmentCount) missingAttachmentCount -= 1;
       showMissingAttachments();

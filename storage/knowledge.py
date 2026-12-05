@@ -131,14 +131,19 @@ def save_material(db, args):
         if row["archived"] or row["revision"] != args.get("base_revision"):
             raise ToolError("E_CONFLICT", "资料已归档或版本已更改，请重新打开")
         old_scope = read_material_scope(db, ident, row["revision"])
-        if extraction is None:
+        normalized = lambda text: text.replace("\r\n", "\n").replace("\r", "\n")
+        same_content = normalized(row["content"]) == normalized(args["content"])
+        if args.get("full_replacement"):
+            if same_content or extraction is not None:
+                raise ToolError("E_SCHEMA", "清除摘录提示需要用完整新正文替换。")
+        elif extraction is None:
             extraction = old_scope
         elif old_scope:
             warnings = sorted(set(old_scope.get("warnings", [])) | set(extraction.get("warnings", [])))
             extraction = {**old_scope, **extraction, "truncated": extraction["truncated"] or old_scope["truncated"],
                           **({"warnings": warnings} if warnings else {})}
-        if (row["title"], row["content"]) == (args["title"], args["content"]) and extraction == old_scope:
-            return {"id": ident, "revision": row["revision"], "digest": digest}
+        if row["title"] == args["title"] and same_content and extraction == old_scope:
+            return {"id": ident, "revision": row["revision"], "digest": content_digest(row["content"])}
         revision = row["revision"] + 1
         db.execute("UPDATE learner_material SET title=?,revision=? WHERE id=?", (args["title"], revision, ident))
     else:

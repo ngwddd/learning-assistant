@@ -1,11 +1,21 @@
 """Targeted tests for audited study-material defects."""
 
 from base64 import b64encode
+from contextlib import closing
 from io import BytesIO
+from tempfile import TemporaryDirectory
 from unittest import TestCase
 from zipfile import ZipFile
 
 from learning_services.intake import extract
+from errors import ToolError
+from storage.knowledge import read_material, save_material
+from store import Store
+
+
+def upload(filename, body, encoding=None):
+    return {"filename": filename, "data": b64encode(body).decode("ascii"),
+            **({"encoding": encoding} if encoding else {})}
 
 
 def package(parts):
@@ -65,3 +75,38 @@ class WordIntakeTests(TestCase):
         result = extract(package({"word/document.xml": self.doc(body), "word/styles.xml": styles}))
         self.assertEqual(result["content"].splitlines(), ["〔Word 自动编号〕 First", "Second"])
         self.assertEqual(result["warnings"], ["word_numbering"])
+
+
+class TextIntakeTests(TestCase):
+    def test_s097_ambiguous_csv_needs_an_explicit_legacy_encoding(self):
+        text = "Müller,mañana\n"
+        legacy = text.encode("cp1252")
+        with self.assertRaisesRegex(ToolError, "文件编码无法识别"):
+            extract(upload("names.csv", legacy))
+        self.assertEqual(extract(upload("names.csv", legacy, "windows-1252"))["content"], text.rstrip())
+        self.assertEqual(extract(upload("names.csv", text.encode("utf-8")))["content"], text.rstrip())
+
+    def test_s098_tabular_boundaries_preserve_empty_cells(self):
+        text = "\tPosition\tSpeed\r\nTime\t10\t5\r\nEnd\t\t"
+        self.assertEqual(extract(upload("data.tsv", text.encode("utf-8")))["content"], text)
+        self.assertEqual([len(row.split("\t")) for row in text.splitlines()], [3, 3, 3])
+
+    def test_s084_explicit_replacement_separates_current_and_old_extract_scope(self):
+        with TemporaryDirectory() as root, closing(Store(root)) as store:
+            item = save_material(store.main, {"title": "Notes", "content": "Partial body",
+                                              "extraction": {"truncated": True}})
+            update = {"id": item["id"], "base_revision": item["revision"], "title": "Notes"}
+            with self.assertRaises(ToolError):
+                save_material(store.main, {**update, "content": "Partial body", "full_replacement": True})
+            save_material(store.main, {**update, "content": "Final summary", "full_replacement": True})
+            self.assertNotIn("extraction", read_material(store.main, item["id"]))
+            self.assertTrue(read_material(store.main, item["id"], 1)["extraction"]["truncated"])
+
+    def test_s106_crlf_LF_roundtrip_is_a_noop(self):
+        with TemporaryDirectory() as root, closing(Store(root)) as store:
+            content = "A,B\r\n3,4"
+            item = save_material(store.main, {"title": "Lab measurements", "content": content})
+            reopened = save_material(store.main, {"title": "Lab measurements", "id": item["id"],
+                                                   "base_revision": 1, "content": "A,B\n3,4"})
+            self.assertEqual(item, reopened)
+            self.assertEqual(read_material(store.main, item["id"])["content"], content)

@@ -119,7 +119,8 @@ class DeploymentTest(TestCase):
         args = {"filename": "table.docx", "data": b64encode(document.getvalue()).decode("ascii")}
         self.assertEqual(extract(args)["content"], "表格第 1 行 | 项目 | （空） | 合计")
         text = "科目,成绩\n数学,90"
-        args = {"filename": "grades.csv", "data": b64encode(text.encode("gb18030")).decode("ascii")}
+        args = {"filename": "grades.csv", "data": b64encode(text.encode("gb18030")).decode("ascii"),
+                "encoding": "gb18030"}
         self.assertEqual(extract(args)["content"], text)
 
     def test_word_equations_and_layout_are_preserved_or_flagged(self):

@@ -405,22 +405,26 @@ def extract(args):
             finally:
                 _PDF_SLOTS.release()
         else:
-            encoding = "utf-16" if data.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig"
+            chosen = args.get("encoding")
+            if chosen and suffix not in (".txt", ".csv", ".tsv"):
+                raise ToolError("E_SCHEMA", "仅文本、CSV 和 TSV 可以指定文件编码。")
+            encoding = ({"utf-8": "utf-8-sig", "windows-1252": "cp1252", "gb18030": "gb18030"}[chosen]
+                        if chosen else "utf-16" if data.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig")
             try:
                 text = data.decode(encoding)
             except UnicodeDecodeError:
-                if suffix == ".md" or encoding == "utf-16":
-                    raise
+                if chosen or suffix != ".txt" or encoding == "utf-16":
+                    raise ToolError("E_SCHEMA", "文件编码无法识别，请明确选择编码或另存为 UTF-8。") from None
                 try:
                     text = data.decode("gb18030")
                 except UnicodeDecodeError as error:
                     raise ToolError("E_SCHEMA", "文件编码无法识别，请转换为 UTF-8 后重新上传") from error
     except (ValueError, KeyError, RuntimeError, BadZipFile, Base64Error, ElementTree.ParseError) as error:
         raise ToolError("E_SCHEMA", "文件无法读取，请检查格式、编码或密码保护") from error
-    text = text.strip()
+    text = text.strip("\r\n") if suffix in (".csv", ".tsv") else text.strip()
     if not text and suffix == ".pdf":
         raise ToolError("E_SCHEMA", "PDF 前 12 页未检出可选文本。若正文在后续页，请拆分后上传；若是扫描件，请先 OCR")
-    if not text or "\0" in text:
+    if not text.strip() or "\0" in text:
         raise ToolError("E_SCHEMA", "未提取到文字。扫描件请先进行 OCR")
     return {"content": text[:EXCERPT_LIMIT], "truncated": len(text) > EXCERPT_LIMIT,
             "page_limit": 12 if suffix == ".pdf" else None, **({"warnings": warnings} if warnings else {})}

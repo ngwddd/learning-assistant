@@ -287,6 +287,8 @@ function drawInquiry(question, response, knowledgeId, followups = [], context = 
   const notes = node("details", "", "secondary-tools");
   notes.append(node("summary", "继续追问"));
   const next = {parent_id: knowledgeId, mode: isExplore ? "explore" : "answer"};
+  const requiresTemporary = reading.requires_temporary_materials ?? reading.used_materials;
+  const currentOriginalMaterials = materials.filter(item => !item.reference);
   const revisit = () => drawInquiry(question, response, knowledgeId, followups, context,
     {...reading, omit_parent_answer: next.omit_parent_answer}, materials, {value: follow.value, open: notes.open});
   const omittedSource = reading.used_materials && !materials.length;
@@ -304,17 +306,25 @@ function drawInquiry(question, response, knowledgeId, followups = [], context = 
     if (materials.length) actions(sources, button("带上资料开始新问题", () => showHome(materials)));
     const pinned = (reading.material_versions || []).filter(source => !materials.some(item =>
       item.reference?.id === source.id && item.reference?.revision === source.revision));
-    for (const source of pinned) actions(sources, button(translate("带此版本追问") + " · v" + source.revision, async () => {
-      const item = await api("library/detail", {id: source.id, revision: source.revision});
-      if (item.archived) throw new Error(translate("该资料版本当前不可用于追问。"));
-      materials = [...materials, pinnedMaterial(item)];
-      if (reading.material_versions.every(ref => materials.some(entry => entry.reference?.id === ref.id && entry.reference?.revision === ref.revision))) {
-        delete next.omit_parent_answer;
-      }
-      refreshSources();
-      notes.open = true;
-      follow.focus();
-    }));
+    for (const source of pinned) {
+      const choose = button("带此版本追问", async () => {
+        const item = await api("library/detail", {id: source.id, revision: source.revision});
+        if (item.archived) throw new Error(translate("该资料版本当前不可用于追问。"));
+        materials = [...materials, pinnedMaterial(item)];
+        const allOriginalPins = reading.material_versions.every(ref => materials.some(entry => sameMaterialRef(entry.reference, ref)));
+        const allOriginalTemporary = currentOriginalMaterials.length && currentOriginalMaterials.every(original => materials.includes(original));
+        if (allOriginalPins && (!requiresTemporary || allOriginalTemporary)) {
+          delete next.omit_parent_answer;
+        }
+        refreshSources();
+        notes.open = true;
+        follow.focus();
+      });
+      const sourceName = node("span");
+      sourceName.textContent = " · " + (source.title || source.id) + " · v" + source.revision;
+      choose.append(sourceName);
+      actions(sources, choose);
+    }
   };
   refreshSources();
   result.append(sources);
@@ -376,8 +386,18 @@ async function newCourse(goal, knowledgeId, materials = []) {
     job = {id: crypto.randomUUID(), goal, knowledgeId, revision: 0};
   }
   if (materials.length) {
-    job.hadTemporary = true;
-    courseMaterials.set(job.id, materialPayload(materials));
+    const refs = materials.filter(item => item.reference).map(item => item.reference);
+    if (refs.length) {
+      if (new Set(refs.map(ref => ref.id)).size !== refs.length) {
+        throw new Error(translate("同一份资料只能选择一个版本用于课程。"));
+      }
+      job.materialRefs = refs;
+    }
+    const temporary = materials.filter(item => !item.reference);
+    if (temporary.length) {
+      job.hadTemporary = true;
+      courseMaterials.set(job.id, materialPayload(temporary));
+    }
   }
   saveCourseJob(storage, job);
   await resumeJob(job, storage);
@@ -649,6 +669,13 @@ function rememberActivity(activity) {
 }
 
 let homeDraftRevision = 0;
+let pendingMaterialRefs = [];
+let restoringMaterialRefs = false;
+
+function sameMaterialRef(left, right) {
+  return !!left && !!right && left.id === right.id && left.revision === right.revision;
+}
+
 function saveHomeDraft() {
   const key = homeDraftKey();
   if (!key) return;
@@ -657,7 +684,7 @@ function saveHomeDraft() {
   notice.hidden = true;
   const question = $("#question").value, materials = $("#materials").value;
   const cacheExcerpt = $("#cache-excerpt").checked && sensitiveDraftAllowed();
-  const references = stagedMaterials.filter(item => item.reference).map(item => item.reference);
+  const references = [...stagedMaterials.filter(item => item.reference).map(item => item.reference), ...pendingMaterialRefs];
   const attachmentCount = stagedMaterials.filter(item => !item.reference).length + missingAttachmentCount;
   if (question.trim() || materials.trim() || state.mode !== "auto" || attachmentCount || missingExcerpt || references.length) {
     const attachments = stagedMaterials.filter(item => !item.reference);
@@ -696,22 +723,41 @@ async function restoreHomeDraft() {
   showMissingAttachments();
   $("#material-row").open = Boolean(materials || missingExcerpt || missingAttachmentCount || references.length);
   setEntryMode(mode || "auto");
+  pendingMaterialRefs = references.slice(0, 3);
+  await restorePinnedMaterials();
+  return true;
+}
+
+async function restorePinnedMaterials() {
+  if (restoringMaterialRefs || !pendingMaterialRefs.length) return;
   const view = state.view;
-  for (const reference of references.slice(0, 3)) {
-    try {
-      const item = await api("library/detail", reference);
-      view.signal.throwIfAborted();
-      if (item.archived) throw new Error("Archived");
-      stagedMaterials.push(pinnedMaterial(item));
-    } catch (error) {
-      if (error.name === "AbortError") throw error;
-      missingAttachmentCount += 1;
+  const revision = intakeRevision;
+  restoringMaterialRefs = true;
+  showMissingAttachments();
+  try {
+    for (const reference of pendingMaterialRefs) {
+      try {
+        const item = await api("library/detail", reference);
+        view.signal.throwIfAborted();
+        if (revision !== intakeRevision) return;
+        if (item.archived) continue;
+        if (!stagedMaterials.some(entry => sameMaterialRef(entry.reference, reference))) {
+          stagedMaterials.push(pinnedMaterial(item));
+        }
+        pendingMaterialRefs = pendingMaterialRefs.filter(entry => !sameMaterialRef(entry, reference));
+      } catch (error) {
+        if (error.name === "AbortError") throw error;
+        // Keep the exact reference on temporary failure (rather than replacing it with an unknown file).
+      }
+    }
+  } finally {
+    if (revision === intakeRevision) {
+      restoringMaterialRefs = false;
+      renderStagedMaterials();
+      showMissingAttachments();
+      saveHomeDraft();
     }
   }
-  renderStagedMaterials();
-  showMissingAttachments();
-  saveHomeDraft();
-  return true;
 }
 
 $("#entry").addEventListener("input", saveHomeDraft);
@@ -775,7 +821,7 @@ $("#entry").addEventListener("submit", event => {
     $("#materials").focus();
     return;
   }
-  if (missingAttachmentCount || missingExcerpt) {
+  if (missingAttachmentCount || missingExcerpt || pendingMaterialRefs.length || restoringMaterialRefs) {
     $("#material-row").open = true;
     $("#missing-attachments").focus();
     return;
@@ -842,7 +888,7 @@ $("#access-form").addEventListener("submit", event => {
   $("#access-dialog").close();
   perform(restoreWorkspace);
 });
-function showHome(materials = []) {
+function showHome(materials = [], {append = false} = {}) {
   $("#settings-menu").open = false;
   result.replaceChildren();
   $("#learning-points").replaceChildren();
@@ -854,7 +900,24 @@ function showHome(materials = []) {
   studyPage("home");
   rememberActivity({type: "home"});
   return perform(async () => {
-    if (!materials.length) await restoreHomeDraft();
+    if (append) {
+      await restoreHomeDraft();
+      for (const material of materials) {
+        if (stagedMaterials.some(entry => sameMaterialRef(entry.reference, material.reference))) continue;
+        const remaining = pendingMaterialRefs.filter(ref => !sameMaterialRef(ref, material.reference));
+        if (stagedMaterials.length + remaining.length >= 3) {
+          $("#material-row").open = true;
+          throw new Error(translate("暂存区最多保留 3 份资料。"));
+        }
+        stagedMaterials.push(material);
+        pendingMaterialRefs = remaining;
+      }
+      $("#material-row").open = true;
+      renderStagedMaterials();
+      showMissingAttachments();
+      saveHomeDraft();
+      $("#question").focus();
+    } else if (!materials.length) await restoreHomeDraft();
     else saveHomeDraft();
     if (state.sessionKey) await showExamResume();
   });
