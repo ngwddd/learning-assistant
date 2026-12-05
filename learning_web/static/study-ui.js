@@ -2,6 +2,12 @@
 
 let studyLocale = deviceStorage.getItem("study-locale") === "en" ? "en" : "zh";
 const labelsEN = {
+  "建议方式":"Suggested mode",
+  "只从学习记录隐藏此问答。仍可在知识网络查找。继续？":"Hide only from study history? This question will still be available in the knowledge network.",
+  "请先输入实际内容，不能只有空格。":"Enter a question or learning goal, not just spaces.",
+  "输入已更新，请再次开始。":"Your input changed. Start again to use the updated text.",
+  "返回讲解":"Back to explanation",
+  "此记录已归档。追问只沿用原问题；引用上一条回答前请先恢复知识记录。":"This record is archived. Follow-ups use only the original question. Restore the record to use its previous answer.",
   "未能载入账号工作区":"Could not load your workspace",
   "账号服务暂时不可用。登录状态没有被清除，可以重试。":"The account service is temporarily unavailable. Your sign-in was not cleared; try again.",
   "重试连接工作区":"Retry loading your workspace",
@@ -610,21 +616,34 @@ function inquiryLanguages(response) {
   return container;
 }
 
-function inquiryPractice(practice) {
+function inquiryPractice(practice, draft) {
   const panel = section("先答一道题");
   panel.classList.add("practice-block");
   panel.append(node("p", "随堂自查，不计入掌握度。", "line-note"));
   panel.append(inquiryLanguages(practice.prompt_zh + "\n<<EN>>\n" + practice.prompt_en));
-  const field = input("你的答案", panel, control => { control.rows = 2; }, "textarea");
+  const field = input("你的答案", panel, control => { control.rows = 2; control.value = draft?.answer || ""; }, "textarea");
   const solution = node("div", "", "practice-solution");
-  solution.hidden = true;
+  solution.id = "inquiry-practice-explanation";
+  solution.tabIndex = -1;
+  solution.hidden = !draft?.revealed;
   solution.append(node("h3", "参考解析"), inquiryLanguages(practice.solution_zh + "\n<<EN>>\n" + practice.solution_en));
-  const reveal = () => { solution.hidden = false; };
-  actions(panel, button("查看参考解析", () => {
-    if (!field.value.trim()) throw new Error(translate("请先填写答案"));
+  const reveal = () => {
+    solution.hidden = false;
+    for (const control of buttons) control.setAttribute("aria-expanded", "true");
+    solution.focus({preventScroll: true});
+    solution.scrollIntoView({block: "nearest", behavior: "instant"});
+  };
+  const buttons = [button("查看参考解析", () => {
+    if (!field.value.trim()) { field.focus(); throw new Error(translate("请先填写答案")); }
     reveal();
-  }, true), button("直接看解析", reveal));
+  }, true), button("直接看解析", reveal)];
+  for (const control of buttons) {
+    control.setAttribute("aria-controls", solution.id);
+    control.setAttribute("aria-expanded", String(!solution.hidden));
+  }
+  actions(panel, ...buttons);
   panel.append(solution);
+  panel.readDraft = () => ({answer: field.value, revealed: !solution.hidden});
   return panel;
 }
 
@@ -634,7 +653,7 @@ async function openInquiry(id, title) {
   if (generation.quiz_only) return openQuiz(id, title || inquiryTitle(data.note.question), undefined, () => showHome());
   const mode = generation.mode === "explore" ? "explore" : "answer";
   drawInquiry(data.note.question || title, data.localized_answer || data.note.answer, id, generation.followups || [],
-    {mode, parent_id: data.note.parent_id}, generation);
+    {mode, parent_id: data.note.parent_id}, {...generation, archived_parent: Boolean(data.note.archived)});
   focusLearningResult();
 }
 
@@ -873,6 +892,6 @@ function videoSearch() {
 function relatedVideos(back) {
   show("相关视频");
   result.append(videoSearch());
-  actions(result, button("返回记录", back));
+  actions(result, button("返回讲解", back));
   focusLearningResult();
 }

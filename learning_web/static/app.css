@@ -249,6 +249,7 @@ button[aria-busy=true]::after, .status[data-study-label="处理中…"]::before 
 #learning-points ul { padding-inline-start: 1rem; font-size: .88rem; }
 .history-row { box-shadow: var(--shadow); padding: .35rem .45rem; }
 .history-row button:first-child span:last-child { color: var(--muted); font-size: .82em; }
+.history-subtitle { display: block; margin-block-start: .25rem; overflow-wrap: anywhere; }
 .quiz-options button { background: var(--surface); padding-inline: 1rem; }
 .quiz-options button.correct-option { background: var(--tint); border-color: var(--edge); }
 .current-materials { padding: .7rem .8rem; margin-block: .75rem; border: 1px solid var(--edge); border-radius: .75rem; background: var(--tint); font-size: .86rem; }

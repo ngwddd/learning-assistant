@@ -25,18 +25,25 @@ def _history(db, before):
           SELECT 'inquiry' AS kind,n.id,n.question,n.created_at,
                  CASE WHEN q.note_id IS NOT NULL AND (json_extract(n.generation,'$.quiz_only') OR json_extract(n.generation,'$.mode') IS NULL) THEN 'memory' ELSE json_extract(n.generation,'$.mode') END AS mode,
                  json_extract(n.generation,'$.title') AS title,NULL AS started
-          FROM knowledge_note n LEFT JOIN web_quiz q ON q.note_id=n.id WHERE n.archived=0
+          FROM knowledge_note n LEFT JOIN web_quiz q ON q.note_id=n.id
+            WHERE n.archived=0 AND NOT COALESCE(json_extract(n.generation,'$.history_hidden'),0)
           UNION ALL
           SELECT 'course',s.id,NULL,s.created_at,NULL,s.title,EXISTS(SELECT 1 FROM path p WHERE p.session_id=s.id)
           FROM session s WHERE s.id NOT IN (SELECT session_id FROM web_hidden_course)
-        ), cursor AS (SELECT created_at,id FROM entries WHERE id=:before)
+        ), cursor AS (
+            SELECT created_at,id FROM knowledge_note WHERE id=:before
+            UNION ALL SELECT created_at,id FROM session WHERE id=:before
+          )
         SELECT * FROM entries WHERE :before IS NULL OR (created_at,id)<(SELECT created_at,id FROM cursor)
         ORDER BY created_at DESC,id DESC LIMIT 26""", {"before": before}).fetchall()
     history = []
     for row in rows[:25]:
         entry = {key: row[key] for key in ("kind", "id", "created_at")}
         if row["kind"] == "inquiry":
-            entry.update(title=row["title"] or topic_label(row["question"]), mode=row["mode"])
+            question = " ".join((row["question"] or "").split())
+            preview = question if len(question) <= 120 else question[:72].rstrip() + "…" + question[-47:].lstrip()
+            entry.update(title=row["title"] or topic_label(row["question"]), mode=row["mode"],
+                         question_preview=preview)
         else:
             entry.update(title=row["title"], started=row["started"], pending=not bool(row["started"]))
         history.append(entry)
@@ -132,7 +139,8 @@ def execute(store, route, args):
             db.execute("INSERT OR IGNORE INTO web_hidden_course VALUES (?)", (ident,))
         else:
             knowledge.get(db, ident)
-            db.execute("UPDATE knowledge_note SET archived=1 WHERE id=?", (ident,))
+            db.execute("UPDATE knowledge_note SET generation=json_set(COALESCE(generation,'{}'),"
+                       "'$.history_hidden',1) WHERE id=?", (ident,))
         return {"id": ident, "hidden": True}
     note = _visible(db, ident)
     if route == "quiz/rounds":
