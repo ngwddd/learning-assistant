@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS recall_event (
 CREATE INDEX IF NOT EXISTS idx_recall_long_submitted ON recall_event(submitted_at)
  WHERE mode='long' AND verdict NOT IN ('skipped','superseded');
 CREATE INDEX IF NOT EXISTS idx_recall_item ON recall_event(item_id,revision,direction,mode);
+CREATE INDEX IF NOT EXISTS idx_recall_started ON recall_event(started_at);
 CREATE TABLE IF NOT EXISTS memory_schedule (
  item_id TEXT NOT NULL, revision INTEGER NOT NULL, direction TEXT NOT NULL, due_at TEXT NOT NULL, level INTEGER NOT NULL,
  last_at TEXT NOT NULL, last_event TEXT NOT NULL, algorithm TEXT NOT NULL, PRIMARY KEY (item_id,revision,direction),

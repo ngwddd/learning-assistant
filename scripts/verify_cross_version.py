@@ -81,7 +81,8 @@ def verify(tree_ref, version, *, same_schema, portable=False):
                         # SQLite schema cookies belong to this restored pair, not to the old snapshot.
                         assert store.prepared()
                         for rows in (before_rows, after_rows):
-                            rows["meta"] = [marker for marker in rows["meta"] if marker[0] != "runtime_schema_3"]
+                            rows["meta"] = [marker for marker in rows["meta"]
+                                            if marker[0] not in {"runtime_schema_3", "runtime_schema_4"}]
                     assert before_rows == after_rows
                     added = set(store.table_names(scope)) - set(tables)
                     expected = ({"web_receipt", "web_draft", "web_model_run", "web_memory", "memory_item", "memory_content", "recall_event",
@@ -96,7 +97,7 @@ def verify(tree_ref, version, *, same_schema, portable=False):
                         added -= expected_ui
                     exam_versions = ('0.2.7', '0.2.9', '0.3.0', '0.3.2', '0.3.3', '0.3.8', '0.3.9',
                                      '0.4.0', '0.4.1', '0.4.2', '0.4.3', '0.4.4-rc1.post1', '0.4.4-rc2',
-                                     '0.4.4', '0.4.5-rc2', '0.4.5', '0.4.5.post2')
+                                     '0.4.4', '0.4.5-rc2', '0.4.5', '0.4.5.post2', '0.4.6-rc1')
                     expected_exam = {'exam_paper'} if scope == 'main' and version not in exam_versions else set()
                     added_v43 = {"learner_material_scope", "quiz_prompt_fingerprint", "learner_material_warning"} - set(tables) if scope == "main" else set()
                     assert added == (set() if same_schema else expected) | expected_exam | added_v43
@@ -151,6 +152,7 @@ with client(dest) as mcp:
 
 
 if __name__ == "__main__":
+    verify("v0.4.6-rc1", "0.4.6-rc1", same_schema=True, portable=True)
     verify("v0.4.5.post2", "0.4.5.post2", same_schema=True, portable=True)
     verify("v0.4.5", "0.4.5", same_schema=True, portable=True)
     verify("a22fc1a012bacfa46e954180e745edbf290a170d", "0.4.5-rc2", same_schema=True, portable=True)

@@ -9,7 +9,7 @@ from uuid import uuid4
 
 from storage.memory import (_read, aligned_recall_rows, complete_course_deck, due_candidates, item_revisions,
                             pending_review, pending_recall, mark_answer_shown, recently_exposed_cards, record_course_contact, schedule, supersede, supersede_open_recall)
-from storage.memory import active_memory_peers, memory_hold_deadlines, recall_record, reverse_prompt_seen, update_card_tag
+from storage.memory import active_memory_peers, memory_hold_deadlines, recall_record, recent_bidirectional_prompts, update_card_tag
 from problem_identity import objective_digest
 from teaching_policy import term_key
 from learning_contracts.vocabulary import KINDS
@@ -464,12 +464,15 @@ def require_available(db, item, direction, current):
         raise ToolError("E_RECALL_UNAVAILABLE", "这项回忆已暂停或延后")
 
 
-def lately_revealed(db, item, direction):
+def lately_revealed(db, item, event):
     current = now()
     since, until = stamp(current - RECENT_REVEAL_WINDOW), stamp(current)
-    # The reverse prompt shows the very answer tested by the forward direction, and vice versa.
-    if item["kind"] == "bidirectional" and reverse_prompt_seen(db, item["id"], item["revision"], direction, since, until):
-        return True
+    prompt, answer = (item["front"], item["back"]) if event["direction"] == "forward" else (item["back"], item["front"])
+    # The other card can store the same pair in either order.
+    for row in recent_bidirectional_prompts(db, since, until, event["id"]):
+        shown, hidden = (row["front"], row["back"]) if row["direction"] == "forward" else (row["back"], row["front"])
+        if matches(shown, answer, item["kind"]) and matches(hidden, prompt, item["kind"]):
+            return True
     rows = recently_exposed_cards(db, since, until)
     for row in rows:
         kind = "strict" if "strict" in (row["kind"], item["kind"]) else item["kind"]
@@ -516,7 +519,7 @@ def evidence(db, ident, action, args):
     answer = args.get("answer", "").strip()
     if action != "skip" and not answer:
         raise ToolError("E_SCHEMA", "请填写回忆答案，或明确选择跳过")
-    prior_reveal = action != "skip" and event["assistance"] == "none" and lately_revealed(db, item, event["direction"])
+    prior_reveal = action != "skip" and event["assistance"] == "none" and lately_revealed(db, item, event)
     if action == "skip":
         answer = ""
         verdict = "skipped"

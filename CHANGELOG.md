@@ -2,7 +2,7 @@
 
 | 版本 / Version | 交付 / Delivery |
 | --- | --- |
-| 0.4.6 | Final 交付归档，新增上一正式部署版本的恢复回归，修复连接错误导致的草稿中断。 / Final archive, recovery from the previous production version, and preservation of draft state when a connection attempt fails. |
+| 0.4.6 | Final 交付归档，补全恢复回归，保留失败连接后的草稿，修复跨卡组反向提示的证据归属。 / Final archive, recovery regressions, draft preservation after failed connection, and cross-deck recall evidence. |
 | 0.4.5.post2 | 集中维护与浏览器专项，修复同名历史记录的无障碍识别。 / Maintenance, targeted browser checks and accessible history controls. |
 | 0.4.5 | 回忆证据、误结实践、资料版本与历史判分。 / Recall evidence, practice corrections and source lineage. |
 | 0.4.0–0.4.4 | 独立账号、隐私、备份与架构监控。 / Account identity, privacy, recovery and code governance. |

@@ -4,6 +4,22 @@ from tests.test_phase2 import expect, running
 
 
 class MemoryFixRegression(unittest.TestCase):
+    def test_reverse_prompt_exposure_across_decks_expires(self):
+        from datetime import datetime, timedelta, timezone
+        from unittest.mock import patch
+
+        start = datetime(2026, 1, 10, tzinfo=timezone.utc)
+        with TemporaryDirectory() as root, running(root, None) as call:
+            first = {"front": "Helsinki", "back": "Finland", "kind": "bidirectional"}
+            second = {"front": "Finland", "back": "Helsinki", "kind": "bidirectional"}
+            with patch("learning_clock.current", return_value=start):
+                _, (visible,) = self._add(call, "First deck", [first])
+                _, (tested,) = self._add(call, "Second deck", [second])
+                expect(call, "memory/start", {"id": visible["id"], "direction": "forward", "mode": "quick"})
+                self.assertEqual(self._recall(call, tested, "Helsinki")[1]["verdict"], "assisted")
+            with patch("learning_clock.current", return_value=start + timedelta(minutes=17)):
+                self.assertEqual(self._recall(call, tested, "Helsinki")[1]["verdict"], "correct")
+
     def _add(self, call, title, cards):
         batch = expect(call, "memory/import", {"title": title, "cards": cards})["batch"]
         return batch, expect(call, "memory/items", {"batch": batch})["items"]

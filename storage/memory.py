@@ -160,9 +160,12 @@ def memory_hold_deadlines(db, time):
                            "AND disposition IN ('skip','defer','pause') AND until>?", (time,)))
 
 
-def reverse_prompt_seen(db, ident, revision, direction, since, until):
-    return db.execute("SELECT 1 FROM recall_event WHERE item_id=? AND revision=? AND direction<>? "
-                      "AND started_at BETWEEN ? AND ? LIMIT 1", (ident, revision, direction, since, until)).fetchone() is not None
+def recent_bidirectional_prompts(db, since, until, exclude_event):
+    return db.execute(
+        "SELECT DISTINCT e.direction,c.front,c.back FROM recall_event e JOIN memory_content c "
+        "ON c.item_id=e.item_id AND c.revision=e.revision "
+        "WHERE e.started_at BETWEEN ? AND ? AND e.id<>? AND c.kind='bidirectional'",
+        (since, until, exclude_event))
 
 
 def recall_record(db, ident):

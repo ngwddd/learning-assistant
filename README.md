@@ -51,7 +51,7 @@ Set `STUDY_WEB_CLIENTS` to a JSON object that maps each workspace name to a dist
 ```sh
 git clone https://github.com/ngwddd/learning-assistant.git
 cd learning-assistant
-git checkout v0.4.6-rc1
+git checkout v0.4.6
 python -m pip install .
 study-path-http --root ./workspaces
 ```

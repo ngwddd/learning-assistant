@@ -28,7 +28,7 @@ web_quiz web_quiz_retest quiz_prompt_fingerprint quiz_erratum quiz_erratum_histo
 memory_item memory_content recall_event memory_schedule practice_plan practice_cycle
 practice_slot practice_observation practice_cycle_change study_agenda study_preferences exam_paper
 """.split())
-RUNTIME_SCHEMA = "runtime_schema_3"
+RUNTIME_SCHEMA = "runtime_schema_4"
 
 
 def _runtime_signatures(main, templates):
