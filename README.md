@@ -51,19 +51,16 @@ Set `STUDY_WEB_CLIENTS` to a JSON object that maps each workspace name to a dist
 ```sh
 git clone https://github.com/ngwddd/learning-assistant.git
 cd learning-assistant
-git checkout v0.4.3
+git checkout v0.4.6-rc1
 python -m pip install .
 study-path-http --root ./workspaces
 ```
 
 [打开本地工作台 / Open the local workspace](http://127.0.0.1:8770/)
 
-维护候选版见 [V0.4.4 RC2 整改与验收记录](docs/0.4.4-rc2.md) 和 [RC1 历史追踪](docs/0.4.4-rc1.md)。
-目标版本的维护命令和正式发布验收见 [V0.4.4 发布准备记录](docs/0.4.4.md)。
+## 收官归档 / Final archive
 
-See the [V0.4.4 RC2 maintenance and verification notes](docs/0.4.4-rc2.md) and the [RC1 findings register](docs/0.4.4-rc1.md).
-V0.4.5 正式维护版 · [发布说明 / Release notes](docs/0.4.5.md)
-See the [V0.4.4 release readiness notes](docs/0.4.4.md) for maintenance commands and stable-release gates.
+[项目作品集 / Portfolio](docs/PORTFOLIO.md) · [架构 / Architecture](docs/ARCHITECTURE.md) · [版本历程 / Changelog](CHANGELOG.md) · [验收报告 / Audit](docs/FINAL-AUDIT.md) · [性能 / Benchmarks](docs/BENCHMARK.md) · [维护与恢复 / Maintenance](docs/MAINTENANCE.md) · [已知边界 / Limitations](docs/LIMITATIONS.md)
 
 网页和 MCP 共用学习服务，每个工作区通过 SQLite 保存课程、作答和进度。独立托管可用 Railway 或 Render。 [部署手册](docs/DEPLOYMENT.md) · [代码结构](docs/COUPLING.md)
 

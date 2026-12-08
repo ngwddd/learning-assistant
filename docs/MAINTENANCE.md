@@ -22,3 +22,10 @@ The monthly workflow publishes machine-readable inventories, coverage and benchm
 CI 输出 Python 限定名称的静态调用候选、SQL 表达式摘要以及 JavaScript/CSS 清单。动态属性、闭包和选择器须人工复核。即使数量不变，修改 Core 的 SQL 参数表达式也需要更新摘要并核对行为测试；表达式引用外部变量时仍需检查其定义。覆盖率门槛现覆盖记忆、重规划和备份恢复。Windows 对运行中断线执行十次回归，保留每次 CI 尝试的原始结果。
 
 Run `npm ci --prefix scripts/web-audit --ignore-scripts` and `node scripts/web-audit/inventory.mjs maintenance-web.json` for the front-end inventory. The runtime has no npm dependency. For tenant capacity comparisons, use the memory benchmark with `--workspaces 4 --mixed --workers 10`; each tenant starts with its own copy of the complete synthetic dataset.
+## 冻结后的接手、恢复与停服 / Handover, recovery and shutdown
+
+1. 下载已发布的源码及 Wheel，保留提交、制品摘要和对应 CI。密钥及数据备份存入维护者管理的独立安全位置。
+2. 升级或停服前先制作账号与全部工作区的协调备份。把删除账本、可信清单摘要和备份分开保管。使用隔离目录执行恢复演练，核对身份绑定、已删除账号、学习记录和模型账本，再决定切换流量。
+3. 退役时先处理仍需保留或导出的用户数据，然后降低入口访问权限，确认存档保留政策，再暂停服务。保留生产数据卷的决定由维护者记录。
+
+Keep a verified release, independent backup storage and deletion evidence. Restore into isolation and check account bindings, deletion holds, learning records and model accounting before changing the service. See [account operations](ACCOUNTS.md) and [hosted rehearsal](PHASE-7-REHEARSAL.md).

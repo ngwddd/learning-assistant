@@ -944,7 +944,7 @@ function resetWorkspace(token) {
   for (const id of ["#go", "#refresh", "#usage"]) { $(id).disabled = false; $(id).removeAttribute("aria-busy"); }
 }
 
-$("#access-form").addEventListener("submit", event => {
+$("#access-form").addEventListener("submit", async event => {
   event.preventDefault();
   const input = $("#token");
   const token = input.value.trim();
@@ -954,10 +954,36 @@ $("#access-form").addEventListener("submit", event => {
     input.reportValidity();
     return;
   }
-  resetWorkspace(token);
-  $("#token").value = "";
-  $("#access-dialog").close();
-  perform(restoreWorkspace);
+  const dialog = $("#access-dialog");
+  const feedback = $("#access-status");
+  const control = event.currentTarget.querySelector('[type="submit"]');
+  if (control.disabled) return;
+  const request = new AbortController();
+  const abort = () => request.abort();
+  dialog.addEventListener("close", abort, {once: true});
+  control.disabled = true;
+  labelText(feedback, "处理中…");
+  try {
+    const response = await fetch("/v1/workspace/recent", {
+      method: "POST", body: "{}", signal: request.signal,
+      headers: {"Content-Type": "application/json", Authorization: "Bearer " + token}
+    });
+    if (request.signal.aborted || !dialog.open || input.value.trim() !== token) return;
+    if (!response.ok) {
+      labelText(feedback, response.status === 401 ? "工作区令牌不可用" : "连接中断。请稍后重试同一操作。");
+      return;
+    }
+    resetWorkspace(token);
+    input.value = "";
+    dialog.close();
+    perform(restoreWorkspace);
+  } catch (error) {
+    if (!request.signal.aborted) labelText(feedback, "连接中断。请稍后重试同一操作。");
+  } finally {
+    dialog.removeEventListener("close", abort);
+    control.disabled = false;
+    if (!dialog.open || feedback.dataset.studyLabel === "处理中…") labelText(feedback, "");
+  }
 });
 function showHome(materials = [], {append = false} = {}) {
   $("#settings-menu").open = false;
