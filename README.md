@@ -4,7 +4,7 @@
 
 **Turn a learning goal into a path with lessons, worked examples, and practice.**
 
-[简体中文](#简体中文) · [English](#english) · [私有体验站 / Private preview](https://learning-assistant-production-1e109be9.up.railway.app/) · [版本发布 / Releases](https://github.com/ngwddd/learning-assistant/releases) · [MIT](LICENSE)
+[简体中文](#简体中文) · [English](#english) · [版本发布 / Releases](https://github.com/ngwddd/learning-assistant/releases) · [MIT](LICENSE)
 
 ## 简体中文
 
@@ -20,7 +20,7 @@
 
 ### 开始使用
 
-- **网页体验**需要已有账号或工作区凭据。 [打开私有体验站](https://learning-assistant-production-1e109be9.up.railway.app/)
+- **网页体验**需要已有账号或工作区凭据。 访问地址仅向受邀用户提供。
 - **本地网页**需要 Python 3.10 或更高版本。安装后配置工作区令牌与服务端模型密钥，再运行下方命令。
 - **MCP + Skill**适用于支持 MCP stdio 的模型客户端。启动命令用 `study-path`，传入 `--root` 和工作区绝对路径。客户端支持 Skill 时，导入整个 [`skill/`](skill/) 目录。 [客户端配置](docs/USER-GUIDE.md)
 
@@ -40,7 +40,7 @@ Try “I want to learn databases from scratch. I have 15 minutes per session.”
 
 ### Get started
 
-- **Private web preview** requires an existing account or workspace credential. [Open the preview](https://learning-assistant-production-1e109be9.up.railway.app/)
+- **Private web preview** requires an existing account or workspace credential. Access details are shared privately with invited users.
 - **Local web workspace** requires Python 3.10 or later. Install the package, configure a workspace token and a server-side model key, then use the commands below.
 - **MCP + Skill** works with MCP stdio clients. Use `study-path` with `--root` and an absolute workspace path. If the client supports Skills, import the full [`skill/`](skill/) directory. [Client setup (Chinese)](docs/USER-GUIDE.md)
 
